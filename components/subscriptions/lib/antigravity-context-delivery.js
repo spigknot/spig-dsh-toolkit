@@ -248,16 +248,23 @@ async function offloadToolResults({ context, renderContext, contextDir, limitByt
 	// only the chosen one is rendered.
 	const fullBytes = utf8(renderContext(context));
 	const targetBytes = Math.max(0, limitBytes - reserveForPointer);
+	// Bounded probes: archive saturation and line-number widths can make the
+	// measured cost non-monotonic. Keep only a measured fit; the caller can
+	// still page the active task if this search finds none.
 	let chosen;
-	for (let count = 1; count <= toolIndices.length; count += 1) {
+	let low = 1;
+	let high = toolIndices.length;
+	// Probe the largest result alone first: adding earlier results can crowd
+	// it out of the archive entirely, even when this first prefix fits.
+	let count = 1;
+	while (low <= high) {
 		const candidate = buildToolResultsArchive(context, toolIndices.slice(0, count), archivePath, { archiveLimitBytes, limitBytes, reader, bodies });
-		if (!candidate) continue;
-		let candidateBytes = fullBytes;
-		for (const [idx, stub] of candidate.stubs) candidateBytes += utf8(stub) - utf8(context[idx].text);
-		if (candidateBytes <= limitBytes) {
-			chosen = candidate;
-			if (candidateBytes <= targetBytes) break;
-		}
+		let candidateBytes = candidate ? fullBytes : Infinity;
+		for (const [idx, stub] of candidate?.stubs ?? []) candidateBytes += utf8(stub) - utf8(context[idx].text);
+		if (candidateBytes <= limitBytes && (!chosen || candidateBytes <= targetBytes)) chosen = candidate;
+		if (candidateBytes <= targetBytes) high = count - 1;
+		else low = count + 1;
+		count = low + Math.floor((high - low) / 2);
 	}
 	if (!chosen || utf8(renderContext(chosen.nextContext)) > limitBytes) return undefined;
 
@@ -307,9 +314,13 @@ const INDEX_DIGITS = '9999999';
  */
 function taskUnits(pool) {
 	const units = [];
+	const latestStanding = new Set(STANDING_SOURCES.map((kind) => pool.findLast((part) => part.sourceKind === kind)));
 	let open;
 	for (const part of pool) {
-		const movable = part.tool || part.role === 'assistant' || (!part.tail && part.role === 'user' && NOTICE_SOURCES.has(part.sourceKind));
+		const pageableInjection = part.sourceKind === 'compact-checkpoint' || part.sourceKind === 'skill-catalog'
+			|| (STANDING_SOURCES.includes(part.sourceKind) && !latestStanding.has(part));
+		const movable = part.tool || part.role === 'assistant' || (part.role === 'user'
+			&& (pageableInjection || (!part.tail && NOTICE_SOURCES.has(part.sourceKind))));
 		if (!movable) {
 			units.push({ fixed: true, parts: [part] });
 			open = undefined;
@@ -400,7 +411,7 @@ function truncateSection(section, room) {
 		kept.push(line);
 		used += cost;
 	}
-	if (kept.length < 3) return undefined;
+	if (kept.length < 5) return undefined;
 	return { ...section, lines: [...kept, marker(total - used), ''], truncated: true };
 }
 
@@ -467,6 +478,7 @@ async function pageCurrentTask({ prompt, turns, last, contextDir, limitBytes, ar
 	let standing = standingAll;
 	let floor = measure(new Map(), standing);
 	if (floor > limitBytes && standing.length > 0) {
+		warn(onWarn, `Antigravity byte limit moved standing context out of the prompt: ${standing.map((part) => part.sourceKind).join(', ')}.`);
 		standing = [];
 		floor = measure(new Map(), standing);
 	}

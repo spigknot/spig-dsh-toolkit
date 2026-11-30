@@ -642,6 +642,38 @@ test('a small archive byte limit keeps the newest current-task items and names o
 	for (const [, section] of result.text.matchAll(/archive section "([^"]+)"/gu)) assert.match(archive, new RegExp(`^## ${section}$`, 'mu'));
 });
 
+test('pages the first active task after compaction within the ACP byte cap', async (t) => {
+	const { deliverAcpContext } = await import('../components/subscriptions/lib/antigravity-context-delivery.js');
+	const block = (name, size) => `${name}\n` + 'context line with multibyte é\n'.repeat(Math.ceil(size / 30));
+	const request = { messages: [
+		user(block('CHECKPOINT', 34_000), 'compact-checkpoint'),
+		user(block('CATALOG', 35_000), 'skill-catalog'),
+		user(block('CURRENT-RULES', 15_000), 'agent-instructions'),
+		user(block('CURRENT-RUNTIME', 35_000), 'runtime-context'),
+		user('ACTIVE-REQUEST continue the audit'), user('ACTIVE-SKILL instructions', 'skill-invocation'),
+		toolResult('call_active', block('RESULT', 20_000)),
+	] };
+	const bridge = { tag: 'dsh_tc_0123456789ab', header: 'Protocol '.repeat(4_000), names: ['read'] };
+	const events = [];
+	const { text, archivePath } = await deliverAcpContext(request, {
+		contextDir: await tempContext(t), limitBytes: 150_000, bridge, onBudget: (event) => events.push(event),
+	}).catch((error) => assert.fail(`${events.at(-1)?.reasonCode}: ${error.message}`));
+	assert.ok(utf8(text) <= 150_000);
+	for (const marker of ['ACTIVE-REQUEST', 'ACTIVE-SKILL', 'CURRENT-RULES', 'CURRENT-RUNTIME']) assert.ok(text.includes(marker), marker);
+	assert.match(await readFile(archivePath, 'utf8'), /CHECKPOINT|CATALOG/u);
+});
+
+test('keeps a fitting largest-only offload when earlier results crowd it out', async (t) => {
+	const { deliverAcpContext } = await import('../components/subscriptions/lib/antigravity-context-delivery.js');
+	const bridge = { tag: 'dsh_tc_0123456789ab', header: 'Tool protocol', names: ['read'] };
+	const request = { messages: [toolResult('call_first', 'a'.repeat(3_800)), toolResult('call_second', 'b'.repeat(3_600)), toolResult('call_largest', 'z'.repeat(8_000))] };
+	const result = await deliverAcpContext(request, { contextDir: await tempContext(t), incremental: true, bridge, limitBytes: 8_500, archiveLimitBytes: 4_050 });
+	assert.ok(utf8(result.text) <= 8_500);
+	const archive = await readFile(result.archivePath, 'utf8');
+	assert.match(archive, /z{1000}/u);
+	assert.doesNotMatch(archive, /a{1000}/u);
+});
+
 test('the tool-results archive respects its byte limit with multibyte output and truncation markers', async (t) => {
 	const { deliverAcpContext } = await import('../components/subscriptions/lib/antigravity-context-delivery.js');
 	const bridge = { tag: 'dsh_tc_0123456789ab', header: 'Tool protocol', names: ['read'] };
