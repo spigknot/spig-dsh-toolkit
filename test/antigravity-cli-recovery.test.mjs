@@ -64,6 +64,20 @@ test('the DSH turn boundary protects the initiating request even after a text-on
 	assert.deepEqual(chooseCompactionRange(entries, MAX_AGY_PROMPT_BYTES, 11), { start: 9, end: 10 });
 });
 
+test('recovery protects the initiating request across internal continuations without a turn marker', () => {
+	const history = [user('old request')[1], assistant('old answer')[1], user('CURRENT REQUEST')[1], assistant('intermediate progress')[1]];
+	const entriesFor = (suffix) => [...history, ...suffix].map((message, seq) => ({ seq, message }));
+	for (const kind of ['subagent-settled', 'tool-jobs', 'agent-message', 'schedule', 'user-approval', 'goal', 'tool-goal']) {
+		const notice = user('continue the task', kind)[1];
+		const entries = entriesFor([notice]);
+		assert.equal(activeTailStart(entries), 2, kind);
+		assert.deepEqual(chooseCompactionRange(entries), { start: 0, end: 1 }, kind);
+		assert.equal(activeTailStart(entriesFor([notice, user('new request')[1]])), 4, kind);
+		assert.equal(activeTailStart(entriesFor([notice, user('retry this', 'retry')[1]])), 4, kind);
+		assert.equal(activeTailStart(entriesFor([notice, user('', 'retry')[1]])), 2, kind);
+	}
+});
+
 test('a 450 kB history is summarized oldest-first in spans that each fit the route, never touching the request', async () => {
 	const session = fakeSession([
 		system('Follow the rules.'),
@@ -83,6 +97,23 @@ test('a 450 kB history is summarized oldest-first in spans that each fit the rou
 	}
 	assert.deepEqual(session.surface.nodes.slice(-3), tail, 'request and its context kept verbatim and in place');
 	assert.ok(surfaceBytes(entries()) <= MAX_AGY_PROMPT_BYTES);
+});
+
+test('continues after a historical system message without re-summarizing a lone checkpoint', async () => {
+	const session = fakeSession([
+		system('head'), user('first question'), assistant('first answer'), system('reissued rules'),
+		user('x'.repeat(150_000)), assistant('done'), user('NOW'),
+	]);
+	const spans = [];
+	const compaction = { async compactRegion(start, end) {
+		spans.push([start, end]);
+		const message = start === end ? session.eventAt(start).message
+			: user(start === 1 ? 'first summary' : 'later summary', 'compact-checkpoint')[1];
+		session.replace(start, end, message);
+	} };
+	assert.equal(await compactHistoryForAgy({ agent: { session }, compaction, budget: 152_000, chunkBudget: 180_000 }), 2);
+	assert.deepEqual(spans, [[1, 2], [4, 5]]);
+	assert.deepEqual(session.surface.nodes.filter((seq) => seq < 7), [0, 3, 6]);
 });
 
 test('with a large-window summarizer the whole history is summarized in one round', async () => {

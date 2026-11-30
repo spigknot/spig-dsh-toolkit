@@ -375,6 +375,16 @@ export function isExplicitUserRequest(message) {
 	return message?.role === 'user' && userKind(message) === 'user';
 }
 
+// These are actionable when rendering a prompt, but do not prove that a
+// new human request superseded the one that started the active trajectory.
+const CONTINUATION_SOURCES = new Set([
+	'subagent-settled', 'tool-jobs', 'agent-message', 'schedule', 'user-approval', 'goal', 'tool-goal',
+]);
+
+function isInitiatingRequest(message) {
+	return isExplicitUserRequest(message) && !CONTINUATION_SOURCES.has(message.source?.kind);
+}
+
 function isEmptyRetry(message) {
 	return message?.source?.kind === 'retry' && !messageText(message, { estimate: true }).trim();
 }
@@ -416,12 +426,12 @@ export function safeToolCuts(messages) {
 /** Shared conservative anchor when the projected messages have no turn markers. */
 export function activeRequestStart(messages) {
 	const boundary = messages.findLastIndex(isConclusiveAssistant) + 1;
-	const firstRequest = messages.findIndex((message, index) => index >= boundary && isExplicitUserRequest(message));
+	const firstRequest = messages.findIndex((message, index) => index >= boundary && isInitiatingRequest(message));
 	if (firstRequest !== -1 && !isEmptyRetry(messages[firstRequest])) return boundary;
 	// An empty retry or tool continuation still depends on the initiating request,
 	// even if it sits behind a text-only assistant message.
 	for (let index = boundary - 1; index >= 0; index -= 1) {
-		if (isExplicitUserRequest(messages[index]) && !isEmptyRetry(messages[index])) return index;
+		if (isInitiatingRequest(messages[index]) && !isEmptyRetry(messages[index])) return index;
 	}
 	return 0;
 }

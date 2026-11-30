@@ -436,6 +436,21 @@ test('an oversized active tool trajectory is not recoverable by compacting earli
 	assert.equal(calls.length, 0);
 });
 
+test('a subagent notification after a text step cannot make the initiating request compactable', async () => {
+	const { spawn, calls } = fakeSpawn(() => {});
+	const agy = createAgy({ spawn, bin: 'agy-under-test', fixOf: () => false });
+	await assert.rejects(agy.run({ model: 'test', messages: [
+		{ role: 'user', content: 'old question' },
+		{ role: 'assistant', content: 'old answer' },
+		{ role: 'user', source: { kind: 'user' }, content: 'x'.repeat(150_000) },
+		{ role: 'assistant', content: 'intermediate progress' },
+		{ role: 'user', source: { kind: 'subagent-settled' }, content: 'subagent finished' },
+		{ role: 'assistant', content: [{ type: 'tool-call', id: 'A', name: 'read', arguments: {} }] },
+		{ role: 'tool', toolCallId: 'A', content: 'é'.repeat(20_000) },
+	] }), { code: 'INVALID_REQUEST', message: /active trajectory.*UTF-8 bytes/iu });
+	assert.equal(calls.length, 0);
+});
+
 test('late bridge correction overflow does not spawn or request surface recovery', async () => {
 	const options = { model: 'test', sessionId: 'cli-correction', tools: [{ name: 'read', description: 'Read', parameters: { type: 'object' } }],
 		messages: [{ role: 'user', content: 'current request' }] };

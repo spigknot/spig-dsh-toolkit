@@ -76,19 +76,32 @@ export function chooseCompactionRange(entries, budget = MAX_AGY_PROMPT_BYTES, tu
 	const messages = entries.map((entry) => entry.message);
 	const cuts = safeToolCuts(messages);
 	const tail = activeTailStart(entries, turnStartSeq);
-	let first = 0;
-	while (first < tail && (messages[first]?.role === 'system' || !cuts[first])) first += 1;
 	const head = messages[0]?.role === 'system' ? estimateMessageBytes([messages[0]]) : 0;
 	const room = budget - AGY_PROMPT_OVERHEAD_BYTES - SUMMARY_RESERVE_BYTES - head;
-	let end = -1;
-	let used = 0;
-	for (let index = first; index < tail; index += 1) {
-		if (messages[index]?.role === 'system') break;
-		used += estimateMessageBytes([messages[index]]);
-		if (used > room) break;
-		if (cuts[index + 1]) end = index;
+	let first = 0;
+	while (first < tail) {
+		if (messages[first]?.role === 'system' || !cuts[first]) {
+			first += 1;
+			continue;
+		}
+		// A summarized island separated by a system message cannot grow into
+		// the next span. Leave its checkpoint intact rather than summarizing it again.
+		if (messages[first]?.source?.kind === 'compact-checkpoint' && first + 1 < tail
+			&& messages[first + 1]?.role === 'system' && cuts[first + 1]) {
+			first += 2;
+			continue;
+		}
+		let end = -1;
+		let used = 0;
+		for (let index = first; index < tail; index += 1) {
+			if (messages[index]?.role === 'system') break;
+			used += estimateMessageBytes([messages[index]]);
+			if (used > room) break;
+			if (cuts[index + 1]) end = index;
+		}
+		return end < first ? null : { start: entries[first].seq, end: entries[end].seq };
 	}
-	return end < first ? null : { start: entries[first].seq, end: entries[end].seq };
+	return null;
 }
 
 /**
