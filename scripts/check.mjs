@@ -46,6 +46,9 @@ for (const file of syntaxTargets) {
 const importTargets = [
 	'components/subscriptions/lib/antigravity-acp-client.js',
 	'components/subscriptions/lib/antigravity-acp-transport.js',
+	'components/subscriptions/lib/antigravity-budget.js',
+	'components/subscriptions/lib/antigravity-budget-event.js',
+	'components/subscriptions/lib/antigravity-budget-metrics.js',
 	'components/subscriptions/lib/antigravity-cli-adapter.js',
 	'components/subscriptions/lib/antigravity-cli-catalog.js',
 	'components/subscriptions/lib/antigravity-cli-local.js',
