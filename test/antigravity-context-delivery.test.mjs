@@ -680,7 +680,8 @@ test('keeps a fitting largest-only offload when earlier results crowd it out', a
 test('a priority result remains readable when only the second legacy prefix fits', async (t) => {
 	const { deliverAcpContext } = await import('../components/subscriptions/lib/antigravity-context-delivery.js');
 	const contextDir = await tempContext(t);
-	const tool = (id, n) => toolResult(id, id.repeat(n));
+	const fact = 'FACT: priority result verified';
+	const tool = (id, n) => toolResult(id, id === 'a' ? fact + id.repeat(n - fact.length) : id.repeat(n));
 	const bridge = { tag: 'dsh_tc_0123456789ab', names: ['read'], header: 'Bridge' };
 	const request = { messages: [tool('c', 6000), tool('b', 7000), tool('a', 8000), tool('d', 1000)] };
 	const limits = { limitBytes: 9000, archiveLimitBytes: 13100 };
@@ -703,10 +704,35 @@ test('a priority result remains readable when only the second legacy prefix fits
 		const lines = archive.split('\n');
 		assert.ok(+from >= 1 && +to >= +from && +to <= lines.length);
 		const page = lines.slice(+from - 1, +to).join('\n');
+		assert.ok(page.includes(fact));
 		const recoveredBytes = /a{5000,}/u.exec(page)?.[0].length ?? 0;
 		assert.ok(recoveredBytes >= 5000, 'the advertised range must return the priority data');
 		t.diagnostic(`prompt=${utf8(text)}/${limits.limitBytes}; arquivo=${utf8(archive)}/${limits.archiveLimitBytes}; recuperados=${recoveredBytes}; pedido humano=${current !== undefined}`);
 	}
+});
+
+test('two results share a tight archive without losing the fact at byte 1800', async (t) => {
+	const { deliverAcpContext } = await import('../components/subscriptions/lib/antigravity-context-delivery.js');
+	const contextDir = await tempContext(t);
+	const fact = 'ONLY_FACT_9037';
+	const current = 'continue';
+	const { text, archivePath } = await deliverAcpContext({ messages: [toolResult('b', 'b'.repeat(6000)),
+		toolResult('a', 'a'.repeat(1800) + fact + 'a'.repeat(6200 - fact.length)), user(current)] }, {
+		contextDir, incremental: true, nativeRead: false, bridge: { header: 'B', names: ['read'], tag: 'dsh_tc_0123456789ab' },
+		limitBytes: 4000, archiveLimitBytes: 8200,
+	});
+	assert.ok(utf8(text) <= 4000 && text.endsWith(current));
+	const stub = text.split('\n\n').find(part => part.startsWith('Tool result: [id=a]'));
+	const ref = stub?.match(/saved to: (.+) \(lines (\d+)-(\d+)\)/u);
+	assert.ok(ref, 'result a must be recoverable through its own bridge reference');
+	assert.equal(ref[1], archivePath);
+	assert.equal(dirname(ref[1]), contextDir);
+	const hint = /offset=(\d+), limit=(\d+)/u.exec(stub);
+	assert.equal(hint[1], ref[2]);
+	const archive = await readFile(ref[1], 'utf8');
+	assert.ok(utf8(archive) <= 8200);
+	assert.ok(archive.split('\n').slice(+hint[1] - 1, +hint[1] - 1 + +hint[2]).join('\n').includes(fact));
+	t.diagnostic(`prompt=${utf8(text)}/4000; archive=${utf8(archive)}/8200`);
 });
 
 test('the tool-results archive respects its byte limit with multibyte output and truncation markers', async (t) => {

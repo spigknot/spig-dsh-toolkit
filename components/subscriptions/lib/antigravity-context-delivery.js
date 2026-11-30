@@ -172,7 +172,7 @@ const TOOL_ARCHIVE_HEADER = ['# Antigravity tool results archive', '', 'Tool out
 const MIN_ARCHIVED_BODY_BYTES = 256;
 
 /**
- * Append tool results in priority order, without relocating earlier sections, within
+ * Append tool results in the supplied order, without relocating earlier sections, within
  * `archiveLimitBytes` counted on the final file: header, headings, bodies,
  * truncation markers and newlines. A result that does not fit even truncated
  * stays inline, so every stub names lines that exist.
@@ -231,11 +231,18 @@ async function offloadToolResults({ context, renderContext, contextDir, limitByt
 		candidates.push({ idx, inlineBytes: utf8(part.text), header, body, normalized, normalizedBytes: utf8(normalized) });
 	}
 	if (candidates.length === 0) return undefined;
-	candidates.sort((a, b) => b.inlineBytes - a.inlineBytes || a.idx - b.idx);
+	const priority = [...candidates].sort((a, b) => b.inlineBytes - a.inlineBytes || a.idx - b.idx);
 
 	const directory = resolve(contextDir);
 	const archivePath = join(directory, `agy-tool-results-${randomUUID()}.md`);
-	const chosen = planToolResultsArchive(context, renderContext, archivePath, { archiveLimitBytes, limitBytes, reader, reserveForPointer, candidates });
+	const plan = (order) => planToolResultsArchive(context, renderContext, archivePath, {
+		archiveLimitBytes, limitBytes, reader, reserveForPointer, candidates: order,
+	});
+	// Prefer the largest results. If one exhausts the archive and leaves too much
+	// inline, try conversation order before generic paging: a complete earlier
+	// result plus a readable prefix of the larger one can fit both budgets.
+	// At most two linear plans after sorting; only the winner is written.
+	const chosen = plan(priority) ?? (priority.some((item, i) => item !== candidates[i]) ? plan(candidates) : undefined);
 	if (!chosen || utf8(renderContext(chosen.nextContext)) > limitBytes) return undefined;
 
 	signal?.throwIfAborted();
