@@ -84,6 +84,31 @@ test('compaction calls go to the chosen model; everything else is untouched', as
 	assert.equal(routed.reasoningEffort, undefined, 'the conversation effort is not carried to another model');
 });
 
+test('summary sizing prices only the selected span and never mutates or raises an existing cap', async () => {
+	const instruction = 'You are now acting as a compaction engine for this AI coding assistant.';
+	const msg = (role, text) => ({ role, content: [{ type: 'text', text }] });
+	const region = msg('user', 'FACT');
+	const tail = msg('user', instruction);
+	const seen = [];
+	let listener;
+	const ctx = { on: (_, cb) => { listener = cb; }, get: () => ({ estimateMessage: m => { seen.push(m); return 4000; } }) };
+	installCompactionRouting(ctx, { store: { get: () => undefined } });
+	const options = { purpose: 'compaction', maxTokens: 8192, messages: [msg('system', 'header'), region, tail] };
+	const runtime = fakeRuntime();
+	await drain(listener.call(runtime, options, nextMarker));
+	assert.deepEqual(seen, [region]);
+	const [bounded] = runtime.calls;
+	assert.equal(bounded.maxTokens, 1936);
+	assert.equal(bounded.messages[1], region);
+	assert.match(bounded.messages.at(-1).content[0].text, /1548 output tokens/u);
+	assert.equal(tail.content[0].text, instruction);
+	for (const other of [bounded, { ...options, maxTokens: 256 }, { ...options, purpose: undefined },
+		{ ...options, messages: [region, msg('user', 'custom summary')] }]) {
+		assert.equal((await drain(listener.call(runtime, other, nextMarker)))[0].from, 'next');
+	}
+	assert.equal(runtime.calls.length, 1);
+});
+
 test('the chosen reasoning effort goes to the summary call only', async (t) => {
 	const store = new CompactionModelStore((await tempStore(t)).path);
 	await store.set({ provider: 'deepseek', model: 'deepseek-v4.1-flash', scope: 'all', effort: 'low' });

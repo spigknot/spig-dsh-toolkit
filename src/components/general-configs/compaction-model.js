@@ -93,6 +93,32 @@ export class CompactionModelStore {
 	}
 }
 
+/** Size only the stock DSH summary envelope: optional system head, selected span,
+ * then an anonymous instruction. Unknown envelopes or tiny spans keep DSH's cap.
+ * This is a generation target, not the convergence check: DSH still prices the
+ * actual framed checkpoint, including for adapters that ignore maxTokens.
+ */
+function withSummaryBudget(options, meter) {
+	const messages = options.messages;
+	if (!meter || !Array.isArray(messages)) return options;
+	const tail = messages.at(-1);
+	const block = tail?.content?.[0];
+	if (tail?.role !== 'user' || tail.source || tail.content?.length !== 1 || block?.type !== 'text'
+		|| !block.text.startsWith('You are now acting as a compaction engine for this AI coding assistant.')) return options;
+	let span = 0;
+	for (const message of messages.slice(messages[0]?.role === 'system' ? 1 : 0, -1)) {
+		// Image pricing is route-dependent; the fixed estimate is not the span price.
+		if (!Array.isArray(message.content) || message.content.some(item => item.type === 'image')) return options;
+		span += meter.estimateMessage(message);
+	}
+	// Leave room for checkpoint framing and tokenizer differences. Don't force a
+	// tiny output cap on the structured checkpoint (DSH rejects truncated output).
+	const cap = Math.floor((span - 128) / 2);
+	if (!Number.isSafeInteger(cap) || cap < 512 || cap >= (options.maxTokens ?? Infinity)) return options;
+	const note = `\nKeep the checkpoint under ${Math.floor(cap * 0.8)} output tokens; prioritize the facts needed to resume and finish within that budget.`;
+	return { ...options, maxTokens: cap, messages: [...messages.slice(0, -1), { ...tail, content: [{ ...block, text: block.text + note }] }] };
+}
+
 /** Whether a compaction call from `provider` should go to `target`. */
 function routes(target, options) {
 	if (target === undefined || options?.purpose !== 'compaction') return false;
@@ -107,8 +133,14 @@ function routes(target, options) {
  */
 export function installCompactionRouting(ctx, { store, onWarn = () => {} }) {
 	return ctx.on('llm/stream', function (options, next) {
+		if (options.purpose !== 'compaction') return next();
 		const target = store.get();
-		if (!routes(target, options)) return next();
+		if (!routes(target, options)) {
+			const budgeted = withSummaryBudget(options, ctx.get?.('tokenMeter'));
+			// next() cannot take replacement options. The lowered cap makes this
+			// re-entry idempotent: the inner listener calls next() exactly once.
+			return budgeted === options ? next() : this.stream(budgeted);
+		}
 		const runtime = this;
 		return (async function* () {
 			let maxTokens = options.maxTokens;
