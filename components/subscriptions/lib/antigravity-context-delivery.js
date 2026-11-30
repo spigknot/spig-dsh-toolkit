@@ -3,7 +3,7 @@ import { mkdir, readdir, realpath, writeFile as fsWriteFile } from 'node:fs/prom
 import { join, resolve } from 'node:path';
 import { AGY_TEXT_LIMITS, measureAgyText, utf8Bytes as utf8 } from './antigravity-budget.js';
 import { createRequestCorrelation, emitAgyBudget, noopBudget } from './antigravity-budget-metrics.js';
-import { AgyCliError, finalPrompt, measurePromptBuckets, renderPrompt, splitPrompt } from './antigravity-cli-local.js';
+import { AgyCliError, finalPrompt, renderMeasuredPrompt, renderPrompt, splitPrompt } from './antigravity-cli-local.js';
 
 const ARCHIVE_FILENAME = /^agy-(?:context|tool-results)-[a-f\d-]{36}\.md$/;
 const archiveQueues = new Map();
@@ -558,7 +558,7 @@ async function planAcpDelivery(request, { contextDir, incremental, onWarn, write
 	// With the DSH tool bridge, history shows calls and results in the bridge
 	// format; the header opens a new agy session only (an incremental turn
 	// continues a session that already has it).
-	const split = splitPrompt(request, bridge === undefined ? undefined : { bridge });
+	const split = splitPrompt(request, { bridge, measure: true });
 	let prompt = split;
 	const header = bridge !== undefined && !incremental ? bridge.header : undefined;
 	const reader = archiveReader(bridge, nativeRead);
@@ -568,10 +568,10 @@ async function planAcpDelivery(request, { contextDir, incremental, onWarn, write
 	}), fix, header);
 	let activeContext = prompt.context;
 	let render = renderFor(activeContext);
-	const text = render();
+	const { prompt: text, utf8Buckets } = renderMeasuredPrompt(split, fix, header);
 	const { textBytes, fits } = measureAgyText(text, 'acp', limitBytes);
 	metrics.fullTextBytes = textBytes;
-	metrics.utf8Buckets = measurePromptBuckets(request.messages ?? [], { system: request.system ?? split.instructions ?? '', bridge, bridgeHeader: header ?? '', totalBytes: textBytes });
+	metrics.utf8Buckets = utf8Buckets;
 	// Essential core: instructions, head, current context and the request, without older history.
 	// Documented fallback when the adaptation does not compute a tighter floor.
 	metrics.essentialBytes = utf8(finalPrompt(renderPrompt({ instructions: split.instructions, head: split.head, history: [], context: split.context, requests: split.requests }), fix, header));

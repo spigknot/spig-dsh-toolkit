@@ -323,18 +323,27 @@ function bridgeResultText(id, isError, content, names) {
 	return `[id=${String(id)}${name === undefined ? '' : ` name=${name}`}${isError === true ? ' ERROR' : ''}]\n${texts.join('\n')}`;
 }
 
-function messageText(message, { estimate = false, bridge, names } = {}) {
+function messageText(message, { estimate = false, bridge, names, emit } = {}) {
 	const blocks = Array.isArray(message?.content) ? message.content : typeof message?.content === 'string' ? [{ type: 'text', text: message.content }] : [];
-	if (bridge !== undefined && message?.role === 'tool' && message.toolCallId !== undefined) return bridgeResultText(message.toolCallId, message.isError, blocks, names);
+	if (bridge !== undefined && message?.role === 'tool' && message.toolCallId !== undefined) {
+		const text = bridgeResultText(message.toolCallId, message.isError, blocks, names);
+		emit?.('toolResults', text);
+		return text;
+	}
 	const texts = [];
+	const push = (text, kind) => {
+		if (texts.length) emit?.('framing', '\n');
+		emit?.(kind, text == null ? '' : String(text));
+		texts.push(text);
+	};
 	for (const block of blocks) {
 		const type = block?.type;
 		if (bridge !== undefined && type === 'tool-call' && message?.role === 'assistant') {
-			texts.push(bridgeCallText(block, bridge.tag));
+			push(bridgeCallText(block, bridge.tag), 'callRecords');
 			continue;
 		}
 		if (bridge !== undefined && type === 'tool-result') {
-			texts.push(bridgeResultText(block.toolCallId, block.isError, block.content, names));
+			push(bridgeResultText(block.toolCallId, block.isError, block.content, names), 'toolResults');
 			continue;
 		}
 		// Reasoning is model scaffolding and a tool call is an instruction to an
@@ -343,15 +352,15 @@ function messageText(message, { estimate = false, bridge, names } = {}) {
 		if (type === 'reasoning' || type === 'tool-call' || type === 'tool-addition' || type === 'tool-removal') continue;
 		if (type === 'tool-result') {
 			const text = toolResultText(block);
-			if (text.length > 0) texts.push(text);
+			if (text.length > 0) push(text, 'toolResults');
 			continue;
 		}
 		if (type === 'text') {
-			texts.push(block.text);
+			push(block.text);
 			continue;
 		}
 		if (estimate && (type === 'file' || type === 'image')) {
-			texts.push(ATTACHMENT_ESTIMATE);
+			push(ATTACHMENT_ESTIMATE);
 			continue;
 		}
 		throw new AgyCliError(`Antigravity CLI route is text-only and cannot send a ${String(type)} block`, 'UNSUPPORTED_CONTENT');
@@ -472,7 +481,13 @@ export function splitPrompt({ messages, system }, options) {
 	let activeTurn = Infinity;
 	list.forEach((message, index) => {
 		const role = message?.role;
-		const text = messageText(message, options);
+		const counts = options?.measure ? emptyBuckets() : undefined;
+		const category = role === 'system' || role === 'developer' ? 'system' : role === 'assistant' ? 'assistantText'
+			: role === 'tool' ? 'toolResults' : isExplicitUserRequest(message) ? 'user' : 'injected';
+		const text = messageText(message, counts === undefined ? options : { ...options,
+			emit: (kind, chunk) => { counts[kind ?? category] += utf8Bytes(chunk); },
+		});
+		const measured = counts === undefined ? {} : { counts };
 		const realUser = isExplicitUserRequest(message);
 		// Delivery metadata only: do not split a user/tool/assistant sequence at a
 		// tool-call assistant message or between unanswered requests.
@@ -486,21 +501,21 @@ export function splitPrompt({ messages, system }, options) {
 		// `role` and `sourceKind` are delivery metadata for the ACP budget planner
 		// (antigravity-context-delivery.js); renderPrompt reads only label and text.
 		if (index === 0 && role === 'system') {
-			if (text.trim().length > 0) head.push({ label: LABELS.system, text, role });
+			if (text.trim().length > 0) head.push({ label: LABELS.system, text, role, ...measured });
 			return;
 		}
 		if (index <= lastAnswer) {
-			if (text.trim().length > 0) history.push({ label: role === 'user' ? LABELS[userKind(message)] : LABELS[role] ?? LABELS.user, text, turn, messageIndex: index, sourceKind: message?.source?.kind, tool: role === 'tool', role });
+			if (text.trim().length > 0) history.push({ label: role === 'user' ? LABELS[userKind(message)] : LABELS[role] ?? LABELS.user, text, turn, messageIndex: index, sourceKind: message?.source?.kind, tool: role === 'tool', role, ...measured });
 			return;
 		}
 		if (realUser || role === 'tool') activeTurn = Math.min(activeTurn, turn);
 		if (realUser) {
 			const request = message?.source?.kind === 'retry' && text.trim().length === 0 ? RETRY_REQUEST : text;
 			lastRequestEmpty = request.trim().length === 0;
-			if (!lastRequestEmpty) requests.push({ label: LABELS.user, text: request, retry: message?.source?.kind === 'retry' && text.trim().length === 0 });
+			if (!lastRequestEmpty) requests.push({ label: LABELS.user, text: request, ...(request === text ? measured : {}), retry: message?.source?.kind === 'retry' && text.trim().length === 0 });
 			return;
 		}
-		if (text.trim().length > 0) context.push({ label: role === 'user' ? LABELS.context : LABELS[role] ?? LABELS.context, text, tool: role === 'tool', role, sourceKind: message?.source?.kind });
+		if (text.trim().length > 0) context.push({ label: role === 'user' ? LABELS.context : LABELS[role] ?? LABELS.context, text, tool: role === 'tool', role, sourceKind: message?.source?.kind, ...measured });
 	});
 	if (lastRequestEmpty) throw new AgyCliError('Antigravity CLI route received an empty request; nothing was sent', 'EMPTY_REQUEST');
 	if (requests.length === 0) {
@@ -511,12 +526,21 @@ export function splitPrompt({ messages, system }, options) {
 	return { instructions, head, history, context, requests, activeTurn };
 }
 
-export function renderPrompt({ instructions, head, history, context, requests }) {
+export function renderPrompt({ instructions, head, history, context, requests }, emit) {
 	const parts = [...head, ...history, ...context, ...requests];
-	// One request and nothing else goes verbatim, so the CLI answers the prompt and not a transcript.
-	if (parts.length === 1) return instructions.length === 0 ? parts[0].text : `${instructions}\n\n${parts[0].text}`;
-	const transcript = parts.map((part) => `${part.label}: ${part.text}`).join('\n\n');
-	return instructions.length === 0 ? transcript : `System instructions:\n${instructions}\n\n${transcript}`;
+	const chunks = [];
+	const add = (text, kind, counts) => { chunks.push(text); emit?.(kind, text, counts); };
+	if (instructions.length > 0) {
+		if (parts.length !== 1) add('System instructions:\n', 'framing');
+		add(instructions, 'system');
+		add('\n\n', 'framing');
+	}
+	for (const [index, part] of parts.entries()) {
+		if (index > 0) add('\n\n', 'framing');
+		if (parts.length !== 1) add(part.label + ': ', 'framing');
+		add(part.text, 'injected', part.counts);
+	}
+	return chunks.join('');
 }
 
 /** Flatten a DSH request into one prompt whose last part is the request this call must answer. */
@@ -546,7 +570,9 @@ function cliPromptFloors(parts, messages, fix, header) {
  * tools are bridged (it replaces the read-only note), else the note when the
  * route fix is on.
  */
-export function finalPrompt(text, fix, header) {
+export function finalPrompt(text, fix, header, emit) {
+	if (typeof header === 'string' && header.length > 0) { emit?.('bridge', header); emit?.('framing', '\n\n'); }
+	else if (fix) { emit?.('framing', ROUTE_NOTE); emit?.('framing', '\n\n'); }
 	if (typeof header === 'string' && header.length > 0) return `${header}\n\n${text}`;
 	return fix ? `${ROUTE_NOTE}\n\n${text}` : text;
 }
@@ -570,91 +596,18 @@ export function estimateMessageBytes(messages) {
 /** Bytes of the route note and framing every CLI prompt carries. */
 export const AGY_PROMPT_OVERHEAD_BYTES = Buffer.byteLength(`${ROUTE_NOTE}\n\nSystem instructions:\n\n\n`, 'utf8');
 
-/**
- * Partition a prompt into UTF-8 buckets without double-counting.
- * `totalBytes` is the exact rendered prompt size; `framing` is the remainder
- * (labels, separators, route note), clamped to zero. Categories measure the
- * same serialization the route sends (bridge format when `bridge` is given).
- */
-export function measurePromptBuckets(messages, { system = '', bridge, bridgeHeader = '', totalBytes } = {}) {
-	const buckets = { system: 0, bridge: 0, user: 0, assistantText: 0, callRecords: 0, toolResults: 0, injected: 0, framing: 0 };
-	if (typeof system === 'string' && system.trim().length > 0) buckets.system += Buffer.byteLength(system, 'utf8');
-	if (typeof bridgeHeader === 'string' && bridgeHeader.length > 0) buckets.bridge += Buffer.byteLength(bridgeHeader, 'utf8');
-	const bridgeForMeasure = bridge === undefined ? undefined : (bridge?.tag !== undefined ? bridge : ESTIMATE_BRIDGE);
-	for (const message of messages ?? []) {
-		if (message === null || message === undefined) continue;
-		const role = message?.role;
-		if (role === 'system' || role === 'developer') {
-			try {
-				const text = messageText(message, { estimate: true });
-				if (text.trim().length > 0) buckets.system += Buffer.byteLength(text, 'utf8');
-			} catch {}
-			continue;
-		}
-		if (role === 'assistant') {
-			const content = message?.content;
-			if (typeof content === 'string') {
-				if (content.trim().length > 0) buckets.assistantText += Buffer.byteLength(content, 'utf8');
-				continue;
-			}
-			if (Array.isArray(content)) {
-				for (const block of content) {
-					if (block?.type === 'text' && typeof block.text === 'string' && block.text.trim().length > 0) {
-						buckets.assistantText += Buffer.byteLength(block.text, 'utf8');
-					} else if (block?.type === 'tool-call') {
-						try {
-							const text = bridgeForMeasure !== undefined && message?.role === 'assistant'
-								? bridgeCallText(block, bridgeForMeasure.tag)
-								: JSON.stringify({ id: String(block.id ?? ''), name: block.name, arguments: block.arguments ?? {} });
-							buckets.callRecords += Buffer.byteLength(text, 'utf8');
-						} catch {}
-					}
-				}
-				continue;
-			}
-			continue;
-		}
-		if (role === 'tool') {
-			try {
-				const text = messageText(message, { estimate: true, bridge: bridgeForMeasure, names: bridge?.names });
-				if (text.length > 0) buckets.toolResults += Buffer.byteLength(text, 'utf8');
-			} catch {}
-			continue;
-		}
-		if (role === 'user') {
-			const contextual = CONTEXT_SOURCES.has(message?.source?.kind);
-			const content = message?.content;
-			if (typeof content === 'string') {
-				if (content.trim().length > 0) buckets[contextual ? 'injected' : 'user'] += Buffer.byteLength(content, 'utf8');
-				continue;
-			}
-			if (Array.isArray(content)) {
-				for (const block of content) {
-					if (block?.type === 'text' && typeof block.text === 'string' && block.text.trim().length > 0) {
-						buckets[contextual ? 'injected' : 'user'] += Buffer.byteLength(block.text, 'utf8');
-					} else if (block?.type === 'tool-result') {
-						try {
-							const text = toolResultText(block);
-							if (text.length > 0) buckets.toolResults += Buffer.byteLength(text, 'utf8');
-						} catch {}
-					} else if (block?.type === 'file' || block?.type === 'image') {
-						buckets.injected += Buffer.byteLength(ATTACHMENT_ESTIMATE, 'utf8');
-					}
-				}
-				continue;
-			}
-			try {
-				const text = messageText(message, { estimate: true });
-				if (text.trim().length > 0) buckets[contextual ? 'injected' : 'user'] += Buffer.byteLength(text, 'utf8');
-			} catch {}
-			continue;
-		}
-	}
-	if (Number.isSafeInteger(totalBytes) && totalBytes >= 0) {
-		const known = buckets.system + buckets.bridge + buckets.user + buckets.assistantText + buckets.callRecords + buckets.toolResults + buckets.injected;
-		buckets.framing = Math.max(0, totalBytes - known);
-	}
-	return buckets;
+function emptyBuckets() {
+	return { system: 0, bridge: 0, user: 0, assistantText: 0, callRecords: 0, toolResults: 0, injected: 0, framing: 0 };
+}
+
+export function renderMeasuredPrompt(parts, fix, header) {
+	const buckets = emptyBuckets();
+	const add = (kind, chunk, counts) => {
+		if (counts === undefined) buckets[kind] += utf8Bytes(chunk);
+		else for (const key in buckets) buckets[key] += counts[key];
+	};
+	const prompt = finalPrompt(renderPrompt(parts, add), fix, header, add);
+	return { prompt, utf8Buckets: Object.values(buckets).reduce((a, b) => a + b, 0) === utf8Bytes(prompt) ? buckets : 'unknown' };
 }
 
 /** Map the CLI's own diagnostic onto the codes DSH already understands. */
@@ -860,10 +813,9 @@ export function createAgy({ spawn = nodeSpawn, bin = defaultBin(), timeoutMs = A
 			const bridge = agyBridgeFor({ tools, purpose, sessionId }, { enabled: bridgeOf() !== false, catalogMaxBytes });
 			if (bridge !== undefined) journal.bridge = bridge.journal;
 			const list = Array.from(messages ?? []);
-			const parts = splitPrompt({ messages: list, system }, bridge === undefined ? undefined : { bridge });
-			const prompt = finalPrompt(renderPrompt(parts), fix, bridge?.header);
+			const parts = splitPrompt({ messages: list, system }, { bridge, measure: true });
+			const { prompt, utf8Buckets } = renderMeasuredPrompt(parts, fix, bridge?.header);
 			const { textBytes, limitBytes, fits } = measureAgyText(prompt, 'stream-json');
-			const utf8Buckets = measurePromptBuckets(list, { system, bridge, bridgeHeader: bridge?.header ?? '', totalBytes: textBytes });
 			journal.promptBytes = textBytes;
 			if (!guard && !fits) journal.budgetOutcome = 'bypass-configured';
 			if (purpose !== 'compaction' && sessionId !== undefined && sessionId !== null) {
