@@ -11,7 +11,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { zstdDecompressSync } from 'node:zlib';
-import { computeCodeFingerprint } from '../components/subscriptions/lib/lifecycle-journal.js';
+import { computeCodeFingerprint, isRoutineBudgetFit } from '../components/subscriptions/lib/lifecycle-journal.js';
 import { checkLiveParity } from './antigravity-live-parity.mjs';
 import { safeBudgetEvent } from '../components/subscriptions/lib/antigravity-budget-event.js';
 
@@ -48,6 +48,7 @@ const timestamp = (at) => typeof at === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:
 function findSessionFile(sessionsDir, needle) {
 	if (!needle || !existsSync(sessionsDir)) return null;
 	const stack = [sessionsDir];
+	let match = null;
 	while (stack.length > 0) {
 		const dir = stack.pop();
 		let entries;
@@ -57,13 +58,17 @@ function findSessionFile(sessionsDir, needle) {
 			if (entry.isDirectory()) {
 				if (entry.name.includes(needle)) {
 					const candidate = join(full, 'session.v4.jsonl.zstd');
-					if (existsSync(candidate)) return { sessionId: entry.name, file: candidate };
+					if (existsSync(candidate)) {
+						const found = { sessionId: entry.name, file: candidate };
+						if (entry.name === needle) return found;
+						match = match ? { ambiguous: true } : found;
+					}
 				}
 				stack.push(full);
 			}
 		}
 	}
-	return null;
+	return match;
 }
 
 console.log('=== Antigravity Route Diagnostic (read-only) ===');
@@ -73,7 +78,7 @@ console.log(`agy-debug.flag: ${existsSync(join(subDir, 'agy-debug.flag'))}`);
 // The same allowlist is applied when reading potentially older journal data.
 const lifecyclePath = process.env.DSH_SUBSCRIPTIONS_LIFECYCLE_LOG?.trim() || join(subDir, 'subscriptions-lifecycle.log');
 const rows = [...safeReadJsonl(`${lifecyclePath}.1`, Infinity), ...safeReadJsonl(lifecyclePath, Infinity)];
-console.log('\n-- Lifecycle Journal (last 8) --');
+console.log('\n-- Lifecycle Journal (global; last 8 across sessions) --');
 for (const ev of rows.filter((entry) => lifecycleKinds.has(entry?.event)).slice(-8)) {
 	const fp = /^[a-f\d]{12}$/u.test(ev.code?.combined ?? '') ? ev.code.combined : '?';
 	console.log(`  ${timestamp(ev.at)} pid=${Number.isSafeInteger(ev.pid) ? ev.pid : '?'} ${ev.event} code=${fp}`);
@@ -82,7 +87,7 @@ const budget = rows.flatMap((row) => {
 	const event = safeBudgetEvent(row);
 	return event ? [{ ...event, at: timestamp(row.at) }] : [];
 });
-console.log('\n-- Antigravity budget (current and rotated logs) --');
+console.log('\n-- Antigravity budget (global; current and rotated logs across sessions) --');
 const totals = new Map();
 for (const event of budget) {
 	const key = `${event.transport} ${event.stage} ${event.outcome} ${event.reasonCode}`;
@@ -90,7 +95,7 @@ for (const event of budget) {
 }
 if (!totals.size) console.log('  (no structured budget events recorded)');
 for (const [key, count] of totals) console.log(`  ${key}: ${count}`);
-for (const event of budget.filter((e) => e.outcome !== 'normal').slice(-8)) {
+for (const event of budget.filter((event) => !isRoutineBudgetFit(event)).slice(-8)) {
 	const { at, transport, stage, outcome, reasonCode, fullTextBytes, essentialBytes, policyBytes, pagedCandidateBytes, deliveredTextBytes, limitBytes, archiveBytes, elapsedMs, retryAttempt, utf8Buckets, requestCorrelation } = event;
 	const disposition = outcome === 'retry' && transport === 'acp' ? ' retryAcp=true' : outcome === 'fallback' ? ' fallback=true' : reasonCode.startsWith('fallback-') ? ' fallback=false' : '';
 	const correlation = typeof requestCorrelation === 'string' && /^[a-f\d]{12}$/u.test(requestCorrelation) ? ` correlation=${requestCorrelation}` : '';
@@ -102,7 +107,10 @@ let resolvedSessionId = query;
 let sessionFile = null;
 if (query) {
 	const found = findSessionFile(join(dshHome, 'sessions'), query);
-	if (found) {
+	if (found?.ambiguous) {
+		console.log('  ambiguous session query; use an exact session ID');
+		resolvedSessionId = '';
+	} else if (found) {
 		resolvedSessionId = found.sessionId;
 		sessionFile = found.file;
 	}
@@ -117,7 +125,7 @@ if (existsSync(bindingsPath)) {
 	try {
 		const data = JSON.parse(readFileSync(bindingsPath, 'utf8'));
 		const entries = Object.entries(data?.entries ?? {});
-		console.log(`  stored bindings: ${entries.length}`);
+		console.log(`  global stored bindings: ${entries.length}`);
 		if (acpKey && data?.entries?.[acpKey]) {
 			const b = data.entries[acpKey];
 			console.log(`  requested binding: present, synced=${Number.isSafeInteger(b.syncedCount) ? b.syncedCount : "?"}, bridge=${Boolean(b.bridgeTag)}`);
@@ -133,7 +141,8 @@ if (existsSync(bindingsPath)) {
 
 // 5. Latest ACP server log & archive count
 let acpDir = matchedKey && existsSync(join(acpRoot, matchedKey)) ? join(acpRoot, matchedKey) : null;
-if (!acpDir && existsSync(acpRoot)) {
+if (query && !acpDir) console.log('  no matching ACP storage for the requested session');
+if (!query && existsSync(acpRoot)) {
 	const dirActivity = (dir) => {
 		let mtime = 0;
 		try { mtime = statSync(dir).mtimeMs; } catch { return 0; }
@@ -162,7 +171,7 @@ if (!acpDir && existsSync(acpRoot)) {
 	acpDir = dirs[0]?.path ?? null;
 }
 if (acpDir) {
-	console.log('\n-- ACP storage --');
+	console.log(`\n-- ACP storage (${query ? 'requested session' : 'latest activity, global'}) --`);
 	const ctxDir = join(acpDir, 'context');
 	if (existsSync(ctxDir)) {
 		const archives = readdirSync(ctxDir)

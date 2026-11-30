@@ -25,7 +25,7 @@ const textChunks = (text) => [
 ];
 const collect = async (iter) => { const out = []; for await (const chunk of iter) out.push(chunk); return out; };
 
-async function fixture(t, { bridge = true, limitBytes } = {}) {
+async function fixture(t, { bridge = true, limitBytes, onBudget } = {}) {
 	const root = await fs.mkdtemp(path.join(os.tmpdir(), 'spig-acp-bridge-'));
 	const prompts = [];
 	let sessions = 0;
@@ -34,7 +34,7 @@ async function fixture(t, { bridge = true, limitBytes } = {}) {
 		root,
 		modeOf: () => 'acp',
 		limitBytes,
-		bridgeEnabledOf: () => bridge,
+		onBudget, bridgeEnabledOf: () => bridge,
 		fallback: async function* () { throw new Error('fallback must not run'); },
 		clientFactory: () => ({
 			alive: true,
@@ -104,7 +104,8 @@ test('with the bridge off ACP streams text as before and sends no header', async
 });
 
 test('all-invalid bridge blocks trigger one corrective retry on the same ACP session', async (t) => {
-	const f = await fixture(t);
+	const events = [];
+	const f = await fixture(t, { onBudget: event => events.push(event) });
 	let calls = 0;
 	let tag;
 	f.setReply((prompt) => {
@@ -118,6 +119,9 @@ test('all-invalid bridge blocks trigger one corrective retry on the same ACP ses
 <${tag}>{"name":"read","arguments":{"file_path":"ok.txt"}}</${tag}>`;
 	});
 	const chunks = await collect(f.transport.stream(f.options([ask('read ok.txt')])));
+	assert.deepEqual(events.map(({ reasonCode, retryAttempt }) => [reasonCode, retryAttempt]), [['fits', 0], ['bridge-correction', 1]]);
+	assert.equal(events[0].requestCorrelation, events[1].requestCorrelation);
+	assert.ok(f.prompts.every(prompt => !prompt.includes(events[0].requestCorrelation)));
 	assert.equal(calls, 2);
 	assert.equal(f.sessions(), 1);
 	const call = chunks.find((chunk) => chunk.type === 'block-end' && chunk.block.type === 'tool-call');

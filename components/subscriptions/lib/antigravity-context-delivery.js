@@ -537,10 +537,9 @@ async function pageCurrentTask({ prompt, turns, last, contextDir, limitBytes, ar
 }
 
 /** Deliver already-selected ACP messages; the caller owns incremental prefix selection. */
-export async function deliverAcpContext(request, { onBudget = noopBudget, incremental = false, limitBytes = AGY_TEXT_LIMITS.acp, retryAttempt = 0, sessionId, requestCorrelation, ...delivery } = {}) {
+export async function deliverAcpContext(request, { onBudget = noopBudget, incremental = false, limitBytes = AGY_TEXT_LIMITS.acp, retryAttempt = 0, requestCorrelation = createRequestCorrelation(), ...delivery } = {}) {
 	const startedAt = Date.now();
-	const correlation = requestCorrelation ?? (sessionId !== undefined ? createRequestCorrelation(String(sessionId)) : undefined);
-	const metrics = { archiveBytes: 0, archivesCreated: 0, ...(correlation !== undefined ? { requestCorrelation: correlation } : {}) };
+	const metrics = { archiveBytes: 0, archivesCreated: 0, requestCorrelation };
 	const report = (outcome, reasonCode, deliveredTextBytes) => emitAgyBudget(onBudget, {
 		transport: 'acp', stage: 'context-delivery', outcome, reasonCode, limitBytes, incremental, retryAttempt, startedAt,
 		fullTextBytes: metrics.fullTextBytes, deliveredTextBytes, essentialBytes: metrics.essentialBytes, pagedCandidateBytes: metrics.pagedCandidateBytes, trimmedCounts: metrics.trimmedCounts,

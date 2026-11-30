@@ -4,7 +4,7 @@ import path from 'node:path';
 import { ACP_DENIED_ANSWER, createAcpClient } from './antigravity-acp-client.js';
 import { deliverAcpContext } from './antigravity-context-delivery.js';
 import { AGY_TEXT_LIMITS, measureAgyText } from './antigravity-budget.js';
-import { createRequestCorrelation, emitAgyBudget, noopBudget } from './antigravity-budget-metrics.js';
+import { beginBudgetOperation, emitAgyBudget, noopBudget } from './antigravity-budget-metrics.js';
 import { agyBridgeFor, agyRouteFix, agyToolBridge, agyTransport, AGY_PROMPT_TOO_LARGE, AgyCliError, buildPrompt, createAgy, finalPrompt, MAX_AGY_PROMPT_BYTES, runAgy, splitPrompt } from './antigravity-cli-local.js';
 import { answerChunks, canonicalAnswer, deniedNativeToolFeedback, invalidCallFeedback, noteInvalidCalls, parseToolBridgeOutput } from './antigravity-tool-bridge.js';
 import { streamCliResult } from './antigravity-cli-adapter.js';
@@ -81,6 +81,7 @@ async function* bridged(source, bridge, retry, limitBytes, budget) {
       } catch {}
       throw new AgyCliError('Antigravity ACP corrective prompt cannot fit; no retry was sent.', 'INVALID_REQUEST', { reason: 'budget' });
     }
+    budget?.onCorrection?.();
     const second = await collectOne(retry(feedback));
     if (!second.done) { yield* second.buffered; return; }
     if (second.text.trim()) {
@@ -217,8 +218,11 @@ export function createAcpTransport({
   }
   async function* stream(options) {
     const startedAt = Date.now();
-    const routeBudget = (outcome, reasonCode, retryAttempt = 0) => emitAgyBudget(onBudget, { transport: 'stream-json',
-      stage: 'routing', outcome, reasonCode, limitBytes: MAX_AGY_PROMPT_BYTES, startedAt, retryAttempt });
+    const operation = beginBudgetOperation(options);
+    options = { ...options, budgetOperation: operation };
+    const { requestCorrelation } = operation;
+    const routeBudget = (outcome, reasonCode, retryAttempt = operation.retryAttempt) => emitAgyBudget(onBudget, { transport: 'stream-json',
+      stage: 'routing', outcome, reasonCode, limitBytes: MAX_AGY_PROMPT_BYTES, startedAt, retryAttempt, requestCorrelation });
     // DSH conversation turns have no purpose tag. Auxiliary calls (including
     // explicit/native compaction) must never enter a user's ACP trajectory.
     if (options.purpose !== undefined || !options.sessionId) {
@@ -237,7 +241,8 @@ export function createAcpTransport({
     if (retry) {
       cliRetries.delete(key);
       if (retry.expires >= Date.now() && retry.request === requestKey(options)) {
-        routeBudget('retry', 'fallback-retry', 1);
+        // The legacy route hint is not proof of a DSH recovery handoff.
+        routeBudget('retry', 'fallback-retry');
         yield* streamFallback(options,key);
         return;
       }
@@ -251,7 +256,7 @@ export function createAcpTransport({
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const forceRebuild = attempt > 0;
         const startedAt = Date.now();
-        let retryAttempt = attempt;
+        let retryAttempt = operation.retryAttempt;
         let incremental = false;
         rec = undefined;
         broken = undefined;
@@ -294,8 +299,11 @@ export function createAcpTransport({
               stage = 'session/load';
               incremental = await client.loadSession({sessionId:entry.agySessionId,model:options.model,signal:options.signal});
               if (incremental) rec.agySessionId = entry.agySessionId;
-              else emitAgyBudget(onBudget, { transport: 'acp', stage, outcome: 'retry', reasonCode: 'acp-reload-rejected',
-                limitBytes, incremental: true, retryAttempt: ++retryAttempt, startedAt });
+              else {
+                retryAttempt = ++operation.retryAttempt;
+                emitAgyBudget(onBudget, { transport: 'acp', stage, outcome: 'retry', reasonCode: 'acp-reload-rejected',
+                  limitBytes, incremental: true, retryAttempt, startedAt, requestCorrelation });
+              }
             }
             if (!incremental) {
               if (map.delete(key)) await save();
@@ -309,7 +317,6 @@ export function createAcpTransport({
           // The archive pointer must name a reader this process allows: the DSH
           // read tool on a bridged route, the CLI's read_file only when native
           // tools are not denied. Cancellation stops before any archive write.
-          const requestCorrelation = createRequestCorrelation(String(options.sessionId ?? key));
           const payload = await deliverAcpContext(request,{contextDir:rec.contextDir,incremental,onWarn:warn,bridge,nativeRead:rec.denyNativeTools!==true,signal:options.signal,limitBytes,onBudget,retryAttempt,requestCorrelation});
           assertCurrent();
           // Clear the durable checkpoint before the RPC: an interrupted provider
@@ -332,7 +339,12 @@ export function createAcpTransport({
           };
           stage = 'session/prompt';
           const source = promptAcp(payload.text);
-          for await (const chunk of bridge === undefined ? source : bridged(source, bridge, promptAcp, limitBytes, { onBudget, requestCorrelation, retryAttempt, startedAt, limitBytes })) {
+          const onCorrection = () => {
+            retryAttempt = ++operation.retryAttempt;
+            emitAgyBudget(onBudget, { transport: 'acp', stage, outcome: 'retry', reasonCode: 'bridge-correction',
+              limitBytes, retryAttempt, startedAt, requestCorrelation });
+          };
+          for await (const chunk of bridge === undefined ? source : bridged(source, bridge, promptAcp, limitBytes, { onBudget, requestCorrelation, retryAttempt, startedAt, limitBytes, onCorrection })) {
             if (chunk.type === 'text-delta') text.push(chunk.text);
             if (chunk.type === 'block-end' && chunk.block?.type === 'tool-call') calls += canonicalAnswer([chunk.block]);
             if (chunk.type === 'finish' && chunk.reason.kind !== 'error' && chunk.reason.kind !== 'aborted' && text.join('') !== ACP_DENIED_ANSWER) {
@@ -358,21 +370,21 @@ export function createAcpTransport({
           const detail = broken.acpDiagnostic ?? (broken.code === 'TIMEOUT' ? 'ACP request timed out' : 'no safe detail available');
           const reasonCode = broken.code === 'TIMEOUT' ? 'acp-timeout' : 'acp-transport';
           const decision = { transport: 'stream-json', stage, limitBytes: MAX_AGY_PROMPT_BYTES, fullTextBytes: promptBytes,
-            incremental, retryAttempt, startedAt };
+            incremental, retryAttempt, startedAt, requestCorrelation };
           if (promptBytes === undefined) {
             emitAgyBudget(onBudget, { ...decision, outcome: 'rejected', reasonCode: 'fallback-unmeasurable', deliveredTextBytes: 0 });
-            const message = `Antigravity ACP unavailable (${broken.code}, stage=${stage}, ${detail}, session=${key.slice(0,12)}); skipped stream-json fallback because its prompt could not be measured.`;
+            const message = `Antigravity ACP unavailable (${broken.code}, stage=${stage}, ${detail}, operation=${requestCorrelation}); skipped stream-json fallback because its prompt could not be measured.`;
             warn(message);
             throw new AgyCliError(message, broken.code, { acpDiagnostic: detail, stage });
           }
           if (promptBytes > MAX_AGY_PROMPT_BYTES) {
             if (attempt === 0 && SESSION_RETRY_STAGES.has(stage) && !stopped && generation === epoch && modeOf() === 'acp') {
-              warn(`Antigravity ACP failed on a long session (${broken.code}, stage=${stage}, ${detail}, session=${key.slice(0,12)}); retrying ACP on a fresh session instead of falling back to stream-json compaction`);
+              warn(`Antigravity ACP failed on a long session (${broken.code}, stage=${stage}, ${detail}, operation=${requestCorrelation}); retrying ACP on a fresh session instead of falling back to stream-json compaction`);
               emitAgyBudget(onBudget, { transport: 'acp', stage, outcome: 'retry', reasonCode, limitBytes,
-                incremental, retryAttempt: retryAttempt + 1, startedAt });
+                incremental, retryAttempt: ++operation.retryAttempt, startedAt, requestCorrelation });
               continue;
             }
-            const message = `Antigravity ACP unavailable (${broken.code}, stage=${stage}, ${detail}, session=${key.slice(0,12)}); skipped stream-json fallback because full history (${promptBytes} bytes) exceeds the ${MAX_AGY_PROMPT_BYTES}-byte CLI ceiling and would force compaction.`;
+            const message = `Antigravity ACP unavailable (${broken.code}, stage=${stage}, ${detail}, operation=${requestCorrelation}); skipped stream-json fallback because full history (${promptBytes} bytes) exceeds the ${MAX_AGY_PROMPT_BYTES}-byte CLI ceiling and would force compaction.`;
             warn(message);
             emitAgyBudget(onBudget, { ...decision, outcome: 'rejected', reasonCode: 'fallback-over-limit', deliveredTextBytes: 0 });
             throw new AgyCliError(message, broken.code, { acpDiagnostic: detail, stage, promptBytes });
@@ -388,7 +400,7 @@ export function createAcpTransport({
     if (fallbackDecision) {
       // Never log raw provider errors: stderr/RPC messages may contain prompt data.
       const detail = broken.acpDiagnostic ?? (broken.code === 'TIMEOUT' ? 'ACP request timed out' : 'no safe detail available');
-      warn(`Antigravity ACP unavailable before streaming (${broken.code}, stage=${stage}, ${detail}, session=${key.slice(0,12)}); using stream-json for this turn`);
+      warn(`Antigravity ACP unavailable before streaming (${broken.code}, stage=${stage}, ${detail}, operation=${requestCorrelation}); using stream-json for this turn`);
       emitAgyBudget(onBudget, fallbackDecision);
       yield* streamFallback(options,key);
     }

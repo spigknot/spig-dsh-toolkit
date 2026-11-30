@@ -78,17 +78,48 @@ test('budget journal persists only allowlisted metadata and never mirrors it to 
 	assert.equal(existsSync(debugFile), false);
 });
 
-test('registerAdapterWithJournal records failure stack and fingerprint when registerAdapter throws', async (t) => {
+test('sampling skips only routine fits, never exceptional transitions', async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), 'spig-budget-sampling-'));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	const logFile = join(dir, 'lifecycle.log');
+	const log = createLifecycleLogger({ logFile, mirrorToDebug: false });
+	t.mock.method(Math, 'random', () => 0.99);
+	const base = { event: 'agy-budget', transport: 'acp', stage: 'context-delivery', outcome: 'normal', reasonCode: 'fits' };
+	await log(base);
+	const exceptional = [{ outcome: 'retry', reasonCode: 'acp-transport' }, { stage: 'session/load' },
+		{ outcome: 'fallback', reasonCode: 'acp-transport' }, { transport: 'stream-json', stage: 'cli-prompt', retryAttempt: 0 },
+		{ reasonCode: 'compaction-complete' }, { retryAttempt: 1 }];
+	for (const change of exceptional) await log({ ...base, ...change, token: 'PRIVATE_TOKEN',
+		args: { path: 'PRIVATE_ARG' }, toolCallId: 'PRIVATE_CALL_ID', stack: 'PRIVATE_STACK', sessionId: 'PRIVATE_SESSION_ID' });
+	const raw = await readFile(logFile, 'utf8');
+	assert.doesNotMatch(raw, /PRIVATE_/u);
+	const summary = ({ stage, outcome, reasonCode, retryAttempt }) => [stage, outcome, reasonCode, retryAttempt];
+	assert.deepEqual(parseJsonl(raw).map(summary), exceptional.map((change) => summary({ ...base, ...change })));
+});
+
+test('mount and register rethrow the original failure without persisting its private details in either journal', async (t) => {
 	const dir = await mkdtemp(join(tmpdir(), 'spig-lifecycle-reg-'));
 	const logFile = join(dir, 'subscriptions-lifecycle.log');
 	t.after(async () => { await rm(dir, { recursive: true, force: true }); });
 
-	const log = createLifecycleLogger({ logFile, mirrorToDebug: false });
+	const debugFile = join(dir, 'debug.log');
+	const before = { DSH_AGY_DEBUG: process.env.DSH_AGY_DEBUG, DSH_AGY_DEBUG_LOG: process.env.DSH_AGY_DEBUG_LOG };
+	process.env.DSH_AGY_DEBUG = '1';
+	process.env.DSH_AGY_DEBUG_LOG = debugFile;
+	t.after(() => {
+		for (const [key, value] of Object.entries(before)) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+	});
+	const failure = new Error('PRIVATE_CREDENTIAL');
+	failure.stack = 'PRIVATE_STACK';
+	const log = createLifecycleLogger({ logFile });
 	const cleanups = [];
 	const fakeCtx = {
 		llm: {
 			registerAdapter() {
-				throw new Error('duplicate provider registration');
+				throw failure;
 			},
 		},
 		effect(fn) {
@@ -99,16 +130,21 @@ test('registerAdapterWithJournal records failure stack and fingerprint when regi
 
 	assert.throws(
 		() => registerAdapterWithJournal(fakeCtx, { provider: 'antigravity', adapter: {}, providers: ['antigravity'], mountId: 'fail-1', log }),
-		/duplicate provider registration/u,
+		(error) => error === failure,
 	);
+	assert.equal(cleanups.length, 0, 'unmount effect should not register when adapter registration fails');
+	assert.throws(() => mountWithLifecycleJournal(fakeCtx, { log, apply() { throw failure; } }), (error) => error === failure);
 	await flushLifecycleLogs();
-	const events = parseJsonl(await readFile(logFile, 'utf8'));
-	assert.deepEqual(events.map((e) => e.event), ['antigravity-register:begin', 'antigravity-register:failed']);
+	const raw = await readFile(logFile, 'utf8');
+	const debug = await readFile(debugFile, 'utf8');
+	assert.doesNotMatch(raw + debug, /PRIVATE_/u);
+	const events = parseJsonl(raw);
+	const kinds = ['antigravity-register:begin', 'antigravity-register:failed', 'subscriptions-mount:begin', 'subscriptions-mount:failed'];
+	assert.deepEqual(events.map((e) => e.event), kinds);
+	assert.deepEqual(parseJsonl(debug).map((e) => e.event), kinds);
 	assert.equal(events[1].provider, 'antigravity');
 	assert.equal(events[1].mountId, 'fail-1');
-	assert.match(events[1].stack, /duplicate provider registration/u);
-	assert.match(events[1].code.combined, /^[0-9a-f]{12}$/u);
-	assert.equal(cleanups.length, 0, 'unmount effect should not register when adapter registration fails');
+	for (const failed of [events[1], events[3]]) assert.match(failed.code.combined, /^[0-9a-f]{12}$/u);
 });
 
 test('registerAdapterWithJournal and mountWithLifecycleJournal record full mount/unmount lifecycle', async (t) => {

@@ -20,7 +20,7 @@ import { join } from 'node:path';
 import { bridgeHeader, bridgeTag, serializeToolsCompact, shouldBridge } from './antigravity-tool-bridge.js';
 import { ANTIGRAVITY_TIMEOUTS, formatTimeoutDiagnostic } from './antigravity-timeouts.js';
 import { AGY_TEXT_LIMITS, measureAgyText, utf8Bytes } from './antigravity-budget.js';
-import { createRequestCorrelation, emitAgyBudget, noopBudget } from './antigravity-budget-metrics.js';
+import { beginBudgetOperation, emitAgyBudget, noopBudget, noteBudgetOverflow } from './antigravity-budget-metrics.js';
 
 /**
  * Permission resources granted to the Antigravity engine: file reads and web
@@ -787,22 +787,24 @@ export function createAgy({ spawn = nodeSpawn, bin = defaultBin(), timeoutMs = A
 		listedAt = Date.now();
 		return rows;
 	}
-	async function run({ model, messages, system, signal, workspaceDir, purpose, sessionId, tools }) {
+	async function run(options) {
+		const { model, messages, system, signal, workspaceDir, purpose, sessionId, tools } = options;
 		const startedAt = Date.now();
 		const fix = fixOf() !== false;
 		const guard = guardOf() !== false;
 		const journal = { model, fix, guard, purpose, workspaceDir };
-		const requestCorrelation = sessionId === undefined || sessionId === null ? undefined : createRequestCorrelation(String(sessionId));
-		const budgetEvent = (outcome, reasonCode, { fullTextBytes, essentialBytes, policyBytes, deliveredTextBytes = 0, retryAttempt, utf8Buckets = 'unknown' } = {}) =>
+		const operation = options.budgetOperation ?? beginBudgetOperation(options);
+		const { requestCorrelation } = operation;
+		const budgetEvent = (outcome, reasonCode, { fullTextBytes, essentialBytes, policyBytes, deliveredTextBytes = 0, retryAttempt = operation.retryAttempt, utf8Buckets = 'unknown' } = {}) =>
 			emitAgyBudget(onBudget, { transport: 'stream-json', stage: 'cli-prompt', outcome, reasonCode, limitBytes: MAX_AGY_PROMPT_BYTES,
 				fullTextBytes, essentialBytes, policyBytes, deliveredTextBytes, retryAttempt, startedAt, utf8Buckets, requestCorrelation });
 		let tmp, sentBytes;
 		try {
 			signal?.throwIfAborted();
-			const failed = purpose !== 'compaction' && takeRecoveryFailure(sessionId, signal);
+			const failed = purpose === undefined && takeRecoveryFailure(sessionId, signal);
 			if (failed) {
 				const quota = failed.code === 'RATE_LIMIT' || failed.status === 429;
-				budgetEvent('rejected', quota ? 'compaction-quota' : 'compaction-failed', { retryAttempt: 1 });
+				budgetEvent('rejected', quota ? 'compaction-quota' : 'compaction-failed', { retryAttempt: Math.max(1, operation.retryAttempt) });
 				const cause = `The conversation history could not be compacted to fit this route: ${failed.message}. Any summary already made was kept. Nothing was sent.`;
 				throw quota
 					? new AgyCliError(cause, 'RATE_LIMIT', { status: failed.status ?? 429, providerRetryAfterMs: failed.providerRetryAfterMs })
@@ -839,6 +841,7 @@ export function createAgy({ spawn = nodeSpawn, bin = defaultBin(), timeoutMs = A
 					budgetEvent('rejected', 'active-trajectory-over-limit', { fullTextBytes: textBytes, essentialBytes: minimumBytes, policyBytes, utf8Buckets });
 					throw new AgyCliError(`${detail} The active trajectory requires ${policyBytes} UTF-8 bytes under CLI policy (essential text: ${minimumBytes}); there is no recoverable history reduction. Use another route or start a smaller task.`, 'INVALID_REQUEST');
 				}
+				if (!options.bridgeCorrection) noteBudgetOverflow(options, operation);
 				budgetEvent('rejected', 'compaction-required', { fullTextBytes: textBytes, essentialBytes: minimumBytes, policyBytes, utf8Buckets });
 				throw new AgyCliError(`${detail} The conversation history must be compacted first.`, AGY_PROMPT_TOO_LARGE, { promptBytes: journal.promptBytes, minimumBytes });
 			}

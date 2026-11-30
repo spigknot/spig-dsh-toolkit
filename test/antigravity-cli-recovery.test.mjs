@@ -231,6 +231,68 @@ test('the listener handles only this route and this code, once per step', async 
 	assert.equal(await fn({ agent, turn: 1, step: 1, provider: 'antigravity', failure: { code: AGY_PROMPT_TOO_LARGE } }, next), undefined);
 });
 
+test('budget operation follows refusal, recovery and only its next main retry', async () => {
+	const session = fakeSession([user(big('R1')), assistant(big('A1')), user(big('R2')), assistant('done'), user('NOW')]);
+	session.id = 'PRIVATE_ID';
+	const signal = new AbortController().signal;
+	const events = [];
+	const onBudget = event => events.push(event);
+	const options = { sessionId: session.id, signal, messages: session.surface.nodes.map(seq => session.eventAt(seq).message) };
+	const agy = createAgy({ onBudget });
+	// Simulate an upstream ACP rebuild/fallback before the local refusal.
+	await assert.rejects(agy.run({ ...options, budgetOperation: { requestCorrelation: '1a2b3c4d5e6f', retryAttempt: 2 } }), { code: AGY_PROMPT_TOO_LARGE });
+	let handler;
+	installAgyOverflowRecovery({ on: (_, fn) => { handler = fn; }, get: () => undefined }, { onBudget });
+	const decision = await handler({ agent: { session }, signal, failure: { code: AGY_PROMPT_TOO_LARGE }, provider: 'antigravity', turn: 1, step: 1 });
+	assert.deepEqual(decision, { kind: 'retry' });
+	// Title and summarizer calls sharing the signal may neither consume the note nor inherit the operation.
+	for (const purpose of ['title', 'compaction']) await assert.rejects(agy.run({ ...options, purpose }));
+	await assert.rejects(agy.run(options), { code: 'INVALID_REQUEST', message: /could not be compacted/u });
+	await assert.rejects(agy.run(options), { code: AGY_PROMPT_TOO_LARGE });
+	const keys = events.map(e => e.requestCorrelation);
+	assert.equal(keys[0], keys[1]);
+	assert.equal(keys[0], keys[4]);
+	assert.deepEqual(events.map(e => e.retryAttempt), [2, 2, 0, 0, 3, 0]);
+	assert.equal(new Set([keys[0], keys[2], keys[3], keys[5]]).size, 4);
+	assert.doesNotMatch(JSON.stringify(events), /PRIVATE_ID/u);
+});
+
+test('successful compaction links its one retry, even when the original call options are rebuilt', async () => {
+	const session = fakeSession([user(big('R1')), assistant(big('A1')), user(big('R2')), assistant('done'), user('NOW')]);
+	session.id = 'PRIVATE_SUCCESS';
+	const signal = new AbortController().signal;
+	const events = [];
+	const onBudget = event => events.push(event);
+	const agy = createAgy({ onBudget, spawn: () => { throw new Error('offline fixture stops at spawn'); } });
+	const options = () => ({ signal, sessionId: session.id, messages: session.surface.nodes.map(seq => session.eventAt(seq).message) });
+	await assert.rejects(agy.run(options()), { code: AGY_PROMPT_TOO_LARGE });
+	const compaction = fakeCompaction(session);
+	let handler;
+	installAgyOverflowRecovery({ on: (_, fn) => { handler = fn; }, get: () => compaction }, { onBudget });
+	assert.deepEqual(await handler({ agent: { session }, signal, failure: { code: AGY_PROMPT_TOO_LARGE }, provider: 'antigravity', turn: 1, step: 1 }), { kind: 'retry' });
+	await assert.rejects(agy.run(options()), /offline fixture stops at spawn/u);
+	assert.deepEqual(events.map(e => [e.reasonCode, e.retryAttempt]), [['compaction-required', 0], ['compaction-complete', 0], ['fits', 1]]);
+	assert.equal(new Set(events.map(e => e.requestCorrelation)).size, 1);
+});
+
+test('an aborted or expired recovery handoff cannot mark a later operation', async (t) => {
+	const { armBudgetRetry, beginBudgetOperation, noteBudgetOverflow, takeBudgetOverflow } = await import('../components/subscriptions/lib/antigravity-budget-metrics.js');
+	let clock = Date.now();
+	t.mock.method(Date, 'now', () => clock);
+	for (const end of ['expire', 'abort', 'unhandled']) {
+		const controller = new AbortController();
+		const scope = { sessionId: 'PRIVATE_ID', signal: controller.signal };
+		const op = beginBudgetOperation(scope);
+		noteBudgetOverflow(scope, op);
+		if (end !== 'unhandled') armBudgetRetry(scope, takeBudgetOverflow(scope));
+		if (end === 'expire') clock += 10 * 60_000;
+		if (end === 'abort') controller.abort();
+		const other = beginBudgetOperation(scope);
+		assert.notEqual(other.requestCorrelation, op.requestCorrelation, end);
+		assert.equal(other.retryAttempt, 0);
+	}
+});
+
 test('recovery aborts if another replacement occurs during summarization', async () => {
 	const session = fakeSession([user(big('R1')), assistant(big('A1')), user(big('R2')), assistant('done'), user('NOW')]);
 	const owner = fakeCompaction(session);

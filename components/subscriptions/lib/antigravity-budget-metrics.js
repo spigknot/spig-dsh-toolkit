@@ -1,12 +1,51 @@
 // Shared producer vocabulary; the journal owns persistence and its own allowlist.
-import { createHmac, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 
-const processSalt = randomBytes(16);
+/** Independent operation keys: never derived from the session, request, or prompt. */
+export function createRequestCorrelation() {
+	return randomBytes(6).toString('hex');
+}
 
-/** Ephemeral per-process correlation id: HMAC of the session id, never the raw id. */
-export function createRequestCorrelation(sessionId) {
-	if (typeof sessionId !== 'string' || sessionId.length === 0) return randomBytes(6).toString('hex');
-	return createHmac('sha256', processSalt).update(sessionId).digest('hex').slice(0, 12);
+const fresh = () => ({ requestCorrelation: createRequestCorrelation(), retryAttempt: 0 });
+// GenerateOptions has no turn/step id. The request-error listener and the next
+// main adapter call share the turn signal. An overflow alone is NOT a retry.
+const handoffs = new WeakMap();
+const ttlMs = 10 * 60_000;
+
+function take({ signal, sessionId, purpose }, phase) {
+	if (!signal || purpose !== undefined) return;
+	const note = handoffs.get(signal);
+	if (!note || note.sessionId !== sessionId) return;
+	note.clear();
+	if (!signal.aborted && Date.now() < note.expires && note.phase === phase) return note.operation;
+}
+
+function put({ signal, sessionId, purpose }, phase, operation) {
+	if (!signal || signal.aborted || sessionId == null || purpose !== undefined) return false;
+	handoffs.get(signal)?.clear();
+	const clear = () => {
+		clearTimeout(timer);
+		signal.removeEventListener('abort', clear);
+		handoffs.delete(signal);
+	};
+	const timer = setTimeout(clear, ttlMs);
+	timer.unref?.();
+	signal.addEventListener('abort', clear, { once: true });
+	handoffs.set(signal, { sessionId, phase, operation, expires: Date.now() + ttlMs, clear });
+	return true;
+}
+
+export function beginBudgetOperation(options = {}) {
+	return take(options, 'retry') ?? fresh();
+}
+export function noteBudgetOverflow(options, operation) {
+	return put(options, 'overflow', operation);
+}
+export function takeBudgetOverflow(options) {
+	return take(options, 'overflow') ?? fresh();
+}
+export function armBudgetRetry(options, operation) {
+	return put(options, 'retry', { requestCorrelation: operation.requestCorrelation, retryAttempt: operation.retryAttempt + 1 });
 }
 
 export const AGY_BUDGET_STAGES = Object.freeze([
@@ -18,7 +57,7 @@ export const AGY_BUDGET_REASON_CODES = Object.freeze([
 	'fits', 'archive-created', 'history-trimmed', 'archive-unavailable', 'archive-byte-limit', 'archive-file-quota', 'archive-cap',
 	'essential-over-limit', 'paging-reference-over-limit', 'compaction-input-over-limit', 'compaction-required', 'compaction-quota', 'compaction-failed', 'compaction-complete',
 	'active-trajectory-over-limit', 'guard-disabled', 'acp-reload-rejected', 'acp-transport', 'acp-timeout', 'acp-unavailable',
-	'fallback-unmeasurable', 'fallback-over-limit', 'fallback-retry', 'auxiliary', 'route-disabled', 'budget-over-limit',
+	'fallback-unmeasurable', 'fallback-over-limit', 'fallback-retry', 'bridge-correction', 'auxiliary', 'route-disabled', 'budget-over-limit',
 ]);
 
 export const noopBudget = () => {};

@@ -79,7 +79,9 @@ if (executable) {
 			const current = 'CURRENT=ivory-kite-1349';
 			const afterReset = 'CURRENT=quota-reset-2718';
 			const factsIn = (text) => [...new Set(text.match(/FACT=[a-z0-9-]+/gu) ?? [])];
-			const transport = createAgy({ bin: 'fixture-cli', spawn(_bin, args) {
+			const budgets = [];
+			const onBudget = event => budgets.push(event);
+			const transport = createAgy({ onBudget, bin: 'fixture-cli', spawn(_bin, args) {
 				const child = new EventEmitter();
 				child.stdout = new PassThrough();
 				child.stderr = new PassThrough();
@@ -164,7 +166,7 @@ if (executable) {
 				installCompactionRouting(ctx, { store });
 			}
 			installAgyOverflowRecovery(ctx, {
-				onWarn: (message) => warnings.push(message),
+				onBudget, onWarn: (message) => warnings.push(message),
 				chunkBudgetFor: (_agent, signal) => summaryChunkBudget({ store, llm: ctx.llm, signal })
 			});
 
@@ -218,6 +220,12 @@ if (executable) {
 				assert.ok(agent.session.deriveMessages().some((message) => message.content[0]?.text === request));
 				return;
 			}
+			const refusal = budgets.find(event => event.reasonCode === 'compaction-required');
+			assert.match(refusal.requestCorrelation, /^[a-f0-9]{12}$/u);
+			const chain = budgets.filter(event => event.requestCorrelation === refusal.requestCorrelation);
+			assert.deepEqual(chain.map(event => [event.stage, event.retryAttempt]), [
+				['cli-prompt', 0], ['cli-recovery', 0], ['cli-prompt', 1],
+			]);
 			if (mode === 'quota') {
 				assert.equal(reason?.kind, 'error', JSON.stringify(reason));
 				assert.equal(reason.error.code, 'RATE_LIMIT', `the turn must end as a quota error: ${JSON.stringify(reason)}`);

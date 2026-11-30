@@ -24,7 +24,7 @@
  * other failure, and every other provider, goes to `next()` untouched.
  */
 import { AGY_PROMPT_OVERHEAD_BYTES, AGY_PROMPT_TOO_LARGE, AgyCliError, activeRequestStart, agyBridgeReserveBytes, isExplicitUserRequest, MAX_AGY_PROMPT_BYTES, estimateMessageBytes, noteRecoveryFailure, safeToolCuts } from './antigravity-cli-local.js';
-import { createRequestCorrelation, emitAgyBudget } from './antigravity-budget-metrics.js';
+import { armBudgetRetry, emitAgyBudget, takeBudgetOverflow } from './antigravity-budget-metrics.js';
 
 /** DSH's compaction instruction (~2.6 kB) plus labels and checkpoint framing. */
 const SUMMARY_RESERVE_BYTES = 8_000;
@@ -162,15 +162,20 @@ export function installAgyOverflowRecovery(ctx, { provider = 'antigravity', budg
 	return ctx.on('agent/request-error', async (payload, next) => {
 		const { agent, turn, step, failure, signal } = payload;
 		if (payload.provider !== provider || failure?.code !== AGY_PROMPT_TOO_LARGE) return next();
+		const scope = { signal, sessionId: agent?.session?.id };
+		const operation = takeBudgetOverflow(scope);
 		const attempt = `${turn}:${step}`;
 		// One recovery per step: a second refusal after compacting is terminal.
 		if (tried.get(agent) === attempt) return undefined;
 		tried.set(agent, attempt);
 		const started = Date.now();
-		const requestCorrelation = agent?.session?.id === undefined ? undefined : createRequestCorrelation(String(agent.session.id));
+		const retry = () => {
+			armBudgetRetry(scope, operation);
+			return { kind: 'retry' };
+		};
 		const report = (outcome, reasonCode) => {
 			emitAgyBudget(onBudget, { transport: 'stream-json', stage: 'cli-recovery', outcome, reasonCode,
-				limitBytes: budget, startedAt: started, requestCorrelation });
+				limitBytes: budget, startedAt: started, ...operation });
 		};
 		// A failure is reported through one more attempt: the adapter finds the
 		// note and ends the turn with the real cause (e.g. a 429 with its reset
@@ -180,7 +185,7 @@ export function installAgyOverflowRecovery(ctx, { provider = 'antigravity', budg
 			const reason = error?.code === 'RATE_LIMIT' || error?.status === 429 ? 'compaction-quota' : 'compaction-failed';
 			report('rejected', reason);
 			onWarn(`Antigravity CLI history compaction failed (${reason}); the request was not sent`);
-			return noteRecoveryFailure(agent?.session?.id, error, signal) ? { kind: 'retry' } : undefined;
+			return noteRecoveryFailure(agent?.session?.id, error, signal) ? retry() : undefined;
 		};
 		const compaction = ctx.get('agentPresets')?.serviceFor?.(agent, 'compaction') ?? ctx.get('compaction');
 		if (compaction === undefined) return fail(new Error('no compaction service is available for this agent'));
@@ -191,7 +196,7 @@ export function installAgyOverflowRecovery(ctx, { provider = 'antigravity', budg
 			const rounds = await compactHistoryForAgy({ agent, compaction, signal, turn, budget, chunkBudget, reserveBytes });
 			if (rounds === 0) return undefined;
 			report('retry', 'compaction-complete');
-			return { kind: 'retry' };
+			return retry();
 		} catch (error) {
 			if (signal?.aborted) throw error;
 			return fail(error);

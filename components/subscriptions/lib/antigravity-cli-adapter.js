@@ -1,3 +1,4 @@
+import { beginBudgetOperation } from './antigravity-budget-metrics.js';
 import { groupCliModels, pickCliModel } from './antigravity-cli-catalog.js';
 import { AGY_PROMPT_TOO_LARGE, AgyCliError } from './antigravity-cli-local.js';
 import { answerChunks, invalidCallFeedback, noteInvalidCalls, parseToolBridgeOutput } from './antigravity-tool-bridge.js';
@@ -8,6 +9,8 @@ export const CLI_CONTEXT_WINDOW = 1_048_576;
 export const CLI_DEFAULT_MAX_TOKENS = 32_768;
 
 export async function* streamCliResult(run, options, error = (message, code) => Object.assign(new Error(message), {code})) {
+  const operation = options.budgetOperation ?? beginBudgetOperation(options);
+  options = { ...options, budgetOperation: operation };
   let result = await run(options);
   let text = typeof result === 'string' ? result : result?.text;
   if (!text?.trim()) throw error('Antigravity CLI returned no text', 'EMPTY_RESPONSE');
@@ -27,7 +30,7 @@ export async function* streamCliResult(run, options, error = (message, code) => 
       {role:'user', content:[{type:'text', text: invalidCallFeedback(bridge.tag, parsed.invalid)}]}];
     let retry;
     try {
-      retry = await run({...options, messages});
+      retry = await run({...options, messages, budgetOperation: { ...operation, retryAttempt: operation.retryAttempt + 1 }, bridgeCorrection: true});
     } catch (cause) {
       // The corrective prompt contains synthetic messages absent from the DSH
       // surface; compacting the surface cannot validate this retry's boundary.

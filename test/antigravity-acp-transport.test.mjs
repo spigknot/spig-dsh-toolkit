@@ -74,10 +74,15 @@ test('a transport failure before output falls back, including after handshake',a
   const f=await fixture(t);f.setBehavior(function*(){throw new local.AgyCliError('PRIVATE PROMPT CONTENT','ACP_TRANSPORT');});
   assert.equal((await collect(f.transport.stream(f.options([ask('current')]))))[1].text,'fallback');
   assert.equal(f.warnings.length,1);assert.equal(f.clients[0].alive,false);
-  assert.match(f.warnings[0], /ACP_TRANSPORT, stage=session\/prompt.*session=[a-f0-9]{12}/u);
+  assert.match(f.warnings[0], /ACP_TRANSPORT, stage=session\/prompt.*operation=[a-f0-9]{12}/u);
   assert.doesNotMatch(f.warnings[0], /PRIVATE PROMPT CONTENT/u);
   const [decision] = f.budgets.filter(({ outcome }) => outcome === 'fallback');
-  assert.deepEqual({ ...decision, elapsedMs: 0 }, {
+  const { requestCorrelation, ...fields } = decision;
+  assert.match(requestCorrelation, /^[a-f0-9]{12}$/u);
+  assert.ok(f.budgets.every(event => event.requestCorrelation === requestCorrelation));
+  await collect(f.transport.stream(f.options([ask('current')])));
+  assert.notEqual(f.budgets.at(-1).requestCorrelation, requestCorrelation, 'even identical input starts a different operation');
+  assert.deepEqual({ ...fields, elapsedMs: 0 }, {
     event: 'agy-budget', transport: 'stream-json', stage: 'session/prompt', outcome: 'fallback', reasonCode: 'acp-transport',
     limitBytes: 180_000, fullTextBytes: Buffer.byteLength(local.finalPrompt('current', local.agyRouteFix())),
     utf8Buckets: 'unknown', archiveBytes: 0, archivesCreated: 0, incremental: false, retryAttempt: 0, elapsedMs: 0,
@@ -110,8 +115,9 @@ test('CLI recovery handoff is reported on the next attempt without re-entering A
   await assert.rejects(collect(transport.stream(options)), { code: local.AGY_PROMPT_TOO_LARGE });
   assert.equal((await collect(transport.stream(options)))[1].text, 'CLI retry');
   assert.deepEqual(budgets.map(({ stage, outcome, reasonCode, retryAttempt }) => [stage, outcome, reasonCode, retryAttempt]), [
-    ['initialize', 'fallback', 'acp-transport', 0], ['routing', 'retry', 'fallback-retry', 1],
+    ['initialize', 'fallback', 'acp-transport', 0], ['routing', 'retry', 'fallback-retry', 0],
   ]);
+  assert.notEqual(budgets[0].requestCorrelation, budgets[1].requestCorrelation, 'route hint without a DSH recovery handoff cannot inherit identity');
 });
 
 test('compaction purpose and compaction mode bypass ACP; switching back restores the fallback',async t=>{
@@ -130,6 +136,8 @@ test('the default CLI fallback inherits the ACP budget sink without spawning on 
   const transport = createAcpTransport({ root, modeOf: () => 'acp', onBudget: event => budgets.push(event) });
   t.after(async () => { await transport.disposeAll(); await fs.rm(root, { recursive: true, force: true }); });
   await assert.rejects(collect(transport.stream({ purpose: 'compaction', messages: [ask('é'.repeat(100_000))] })), { code: 'INVALID_REQUEST' });
+  assert.match(budgets[0].requestCorrelation, /^[a-f0-9]{12}$/u);
+  assert.equal(budgets[1].requestCorrelation, budgets[0].requestCorrelation, 'CLI auxiliary run inherits the operation, not a session');
   assert.deepEqual(budgets.map(({ stage, reasonCode }) => [stage, reasonCode]), [
     ['routing', 'auxiliary'], ['cli-prompt', 'compaction-input-over-limit'],
   ]);
@@ -177,6 +185,8 @@ test('long-session timeout at session/prompt retries ACP on a fresh session inst
     ['session/prompt', 'retry', 'acp-timeout', 1],
     ['context-delivery', 'adapted', 'archive-created', 1],
   ]);
+  assert.match(budgets[0].requestCorrelation, /^[a-f0-9]{12}$/u);
+  assert.equal(new Set(budgets.map(event => event.requestCorrelation)).size, 1);
   assert.ok(warnings.some(w => /retrying ACP on a fresh session/u.test(w) && /TIMEOUT/u.test(w) && w.includes('stage=session/prompt')));
 });
 
@@ -219,6 +229,7 @@ test('long-session handshake rejection refuses destructive stream-json fallback 
   assert.equal(initCalls, 1, 'handshake failure must not waste a blind ACP retry');
   const [blocked] = budgets;
   assert.deepEqual([blocked?.stage, blocked?.outcome, blocked?.reasonCode, blocked?.transport], ['initialize', 'rejected', 'fallback-over-limit', 'stream-json']);
+  assert.match(blocked.requestCorrelation, /^[a-f0-9]{12}$/u);
   assert.ok(blocked.fullTextBytes > blocked.limitBytes);
   assert.equal(blocked.deliveredTextBytes, 0);
   assert.equal(fallbacks.length, 0, 'must not fall back to stream-json and force compaction');

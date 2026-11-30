@@ -2,7 +2,7 @@
  * Always-on, size-bounded rotating lifecycle journal for the Subscriptions
  * component and Antigravity adapter.
  *
- * Records mount, adapter-registration, registration-failure (with stack), and
+ * Records mount, adapter-registration, registration-failure (without exception contents), and
  * unmount events along with a fingerprint of the loaded code (package.json
  * version + SHA-256 of index.js + SHA-256 of the Antigravity route modules),
  * independent of the opt-in prompt/response diagnostic flag.
@@ -105,6 +105,13 @@ async function rotateIfNeeded(file, maxBytes) {
 	} catch {}
 }
 
+// A CLI fit may complete an ACP fallback even with retryAttempt=0.
+export function isRoutineBudgetFit(record) {
+	return record.outcome === 'normal' && record.reasonCode === 'fits'
+		&& record.transport === 'acp' && record.stage === 'context-delivery'
+		&& (record.retryAttempt ?? 0) === 0;
+}
+
 /**
  * Append one structured lifecycle event to the rotating log.
  * Always active (does not depend on agy-debug.flag / DSH_AGY_DEBUG).
@@ -115,8 +122,8 @@ export function createLifecycleLogger({ logFile, maxBytes = DEFAULT_MAX_LOG_BYTE
 		if (budget) {
 			record = safeBudgetEvent(record);
 			if (!record) return Promise.resolve();
-			// Do not fill the rotating lifecycle file with successful increments.
-			if (record.outcome === 'normal' && Math.random() >= 0.01) return Promise.resolve();
+			// Sample only routine payload checks, never a routing/recovery transition.
+			if (isRoutineBudgetFit(record) && Math.random() >= 0.01) return Promise.resolve();
 		}
 		const file = typeof logFile === 'function' ? logFile() : (logFile ?? defaultLogPath());
 		const entry = {
@@ -170,8 +177,6 @@ export function mountWithLifecycleJournal(ctx, { component = 'subscriptions', ap
 			event: `${component}-mount:failed`,
 			component,
 			mountId,
-			error: String(error?.message ?? error).slice(0, 500),
-			stack: String(error?.stack ?? error).slice(0, 2000),
 		});
 		throw error;
 	}
@@ -193,8 +198,6 @@ export function registerAdapterWithJournal(ctx, { provider, adapter, providers, 
 			component: 'subscriptions',
 			provider,
 			mountId,
-			error: String(error?.message ?? error).slice(0, 500),
-			stack: String(error?.stack ?? error).slice(0, 2000),
 		});
 		throw error;
 	}

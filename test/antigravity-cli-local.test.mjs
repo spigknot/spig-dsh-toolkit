@@ -379,6 +379,17 @@ test('compaction quota is reported without repeating failure text or spawning it
 	assert.doesNotMatch(JSON.stringify(events), /PRIVATE_/u);
 });
 
+test('identical CLI requests in the same session and signal are separate budget operations', async () => {
+	const events = [];
+	const agy = createAgy({ onBudget: event => events.push(event) });
+	const options = { sessionId: 'PRIVATE_SESSION', signal: new AbortController().signal,
+		messages: [{ role: 'user', content: 'x'.repeat(190_000) }] };
+	for (let i = 0; i < 2; i++) await assert.rejects(agy.run(options), { code: 'INVALID_REQUEST' });
+	assert.deepEqual(events.map(e => e.retryAttempt), [0, 0]);
+	assert.match(events[0].requestCorrelation, /^[0-9a-f]{12}$/u);
+	assert.notEqual(events[0].requestCorrelation, events[1].requestCorrelation);
+});
+
 test('with the long-prompt guard off the route sends everything, as before', async () => {
 	const { spawn, calls } = fakeSpawn(({ stdout, child }) => {
 		stdout.end('{"event":"result","result":{"status":"SUCCESS","response":"ok"}}\n');
@@ -459,11 +470,14 @@ test('late bridge correction overflow does not spawn or request surface recovery
 		stdout.end(`${JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: invalid } })}\n`);
 		child.emit('close', 0);
 	});
-	const agy = createAgy({ spawn, bin: 'agy-under-test', bridgeOf: () => true });
+	const events = [];
+	const agy = createAgy({ spawn, bin: 'agy-under-test', bridgeOf: () => true, onBudget: event => events.push(event) });
 	await assert.rejects(async () => {
 		for await (const chunk of streamCliResult(agy.run, options)) assert.fail(`unexpected chunk: ${chunk.type}`);
 	}, { code: 'INVALID_REQUEST' });
 	assert.equal(calls.length, 1, 'only the initial prompt reached stdin');
+	assert.deepEqual(events.map(e => e.retryAttempt), [0, 1]);
+	assert.equal(events[0].requestCorrelation, events[1].requestCorrelation);
 });
 
 test('the CLI distinguishes all oversized requests that cannot be compacted', async () => {
