@@ -358,7 +358,7 @@ import {
 } from "../components/subscriptions/lib/providers/rate-limit.js";
 
 test("DEFAULT_COMPONENTS lists only toggleable components", () => {
-  assert.deepEqual(DEFAULT_COMPONENTS.map((c) => c.id), ["subscriptions", "thinking-provider"]);
+  assert.deepEqual(DEFAULT_COMPONENTS.map((c) => c.id), ["subscriptions", "thinking-provider", "session-search"]);
 });
 
 test("quota waits fail fast by default: disclosed resets past 2 min end the turn", () => {

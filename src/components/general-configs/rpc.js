@@ -7,7 +7,6 @@ export const GENERAL_RPC_ENDPOINTS = [
   "update",
   "compactionGet",
   "compactionSet",
-  "ftsSearch",
 ];
 
 // Same event scope the shell's own session search uses
@@ -155,12 +154,12 @@ function fetchRouteFor(endpoint, deps) {
   };
 }
 
-export function registerGeneralRpc(ctx, deps) {
+export function registerGeneralRpc(ctx, deps, endpoints = GENERAL_RPC_ENDPOINTS) {
   ctx.inject(["connection"], (connCtx) => {
     const connection = connCtx.get("connection");
     const register = connection?.fetch?.register;
     if (typeof register !== "function") return;
-    for (const endpoint of GENERAL_RPC_ENDPOINTS) {
+    for (const endpoint of endpoints) {
       connCtx.effect(
         () => register(fetchRouteFor(endpoint, deps)),
         `spig-dsh-toolkit: /api/${GENERAL_RPC_PREFIX}${endpoint} route`,

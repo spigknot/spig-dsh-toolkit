@@ -34,9 +34,9 @@ spig-dsh-toolkit/
 ├── components/                     # Runtime encapsulado dos componentes integrados
 │   ├── subscriptions/
 │   └── thinking-provider/
-├── cordis.patch.yml               # Camada do bundle: registra o toolkit + ativa
-│                                  # `session-query-sqlite` (FTS5, openAt: first-search,
-│                                  # path via `dshHomePath('session-search.db')`)
+├── cordis.patch.yml               # Registra o toolkit e seu índice FTS5 em um
+│                                  # grupo com `sessionQuery` isolado. Abre na
+│                                  # primeira busca, sem alterar a query do chat.
 │
 │ Nota sobre o split 2.0: a inicialização supervisionada do Windows (wrapper
 │ 3080, Scheduled Task, runtime staged) e o botão de Restart da sidebar foram

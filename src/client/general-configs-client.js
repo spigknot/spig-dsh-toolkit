@@ -17,9 +17,7 @@ function createGeneralConfigsClient(require) {
       subtitle: "Expandable PC layout and general behavior settings. All toggles are persisted atomically and preserved if disabled.",
       refresh: "Refresh",
       sidebarBottomTitle: "Sidebar Bottom",
-      sidebarBottomHint: "Customize the left sidebar footer and session search behavior.",
-      sessionSearchLabel: "Session search (FTS5 content + in-session find)",
-      sessionSearchHint: "Searches session titles and full-text content snippets. Adds a draggable in-session find loupe.",
+      sidebarBottomHint: "Customize the left sidebar footer.",
       settingsGearLabel: "Settings gear button",
       settingsGearHint: "Replaces the '... More' account menu with a direct Settings gear icon on the right.",
       compactionTitle: "Context / Compaction",
@@ -44,7 +42,8 @@ function createGeneralConfigsClient(require) {
       ftsSearching: "Searching session content…",
       ftsNoResults: "No content matches found.",
       ftsShowing: "Showing {n}",
-      ftsShowMore: "Show 10 more",      ftsDisabled: "Content search is disabled (SESSION_QUERY_SEARCH_DISABLED). Restart the harness once to activate the FTS5 index, then press Enter again.",
+      ftsShowMore: "Show 10 more",
+      ftsDisabled: "Content search is disabled on this server. Check that the Spig Toolkit bundle is active.",
       ftsError: "Content search failed",
       ftsUntitled: "Untitled session",
       ftsHasMore: "Showing the first {n} results",
@@ -55,9 +54,7 @@ function createGeneralConfigsClient(require) {
       subtitle: "Layout e funcionamento geral do DSH no PC. Todas as opções são salvas atomicamente e preservadas ao desativar.",
       refresh: "Atualizar",
       sidebarBottomTitle: "Sidebar Bottom",
-      sidebarBottomHint: "Personalize o rodapé da barra lateral esquerda e a busca em sessões.",
-      sessionSearchLabel: "Busca em sessões (conteúdo FTS5 + lupa interna)",
-      sessionSearchHint: "Busca títulos e conteúdo completo das sessões com snippets. Adiciona lupa flutuante dentro da sessão.",
+      sidebarBottomHint: "Personalize o rodapé da barra lateral esquerda.",
       settingsGearLabel: "Botão engrenagem configurações",
       settingsGearHint: "Substitui o menu '... More' por um ícone de engrenagem à direita que abre Configurações direto.",
       compactionTitle: "Contexto / Compactação",
@@ -83,7 +80,7 @@ function createGeneralConfigsClient(require) {
       ftsNoResults: "Nenhuma correspondência encontrada no conteúdo.",
       ftsShowing: "Mostrando {n}",
       ftsShowMore: "Mostrar mais 10",
-      ftsDisabled: "A busca no conteúdo está desabilitada (SESSION_QUERY_SEARCH_DISABLED). Reinicie o harness uma vez para ativar o índice FTS5 e tecle Enter de novo.",
+      ftsDisabled: "A busca no conteúdo está desativada neste servidor. Confira se o bundle Spig Toolkit está ativo.",
       ftsError: "Falha na busca de conteúdo",
       ftsUntitled: "Sessão sem título",
       ftsHasMore: "Mostrando os primeiros {n} resultados",
@@ -1273,22 +1270,6 @@ function createGeneralConfigsClient(require) {
           h(
             "div",
             null,
-            h("div", { style: { fontSize: "13px", fontWeight: 500 } }, t("sessionSearchLabel")),
-            h("div", { style: { fontSize: "12px", opacity: 0.72 } }, t("sessionSearchHint")),
-          ),
-          h(ToggleSwitch, {
-            checked: Boolean(sb.sessionSearch),
-            disabled: busyKey === "sessionSearch",
-            label: t("sessionSearchLabel"),
-            onChange: (next) => toggleSidebarBottom("sessionSearch", next),
-          }),
-        ),
-        h(
-          "div",
-          { style: rowStyle },
-          h(
-            "div",
-            null,
             h("div", { style: { fontSize: "13px", fontWeight: 500 } }, t("settingsGearLabel")),
             h("div", { style: { fontSize: "12px", opacity: 0.72 } }, t("settingsGearHint")),
           ),
@@ -1310,35 +1291,9 @@ function createGeneralConfigsClient(require) {
   /* Controller & dynamic feature effects                                       */
   /* -------------------------------------------------------------------------- */
   function createGeneralConfigsController(ctx, connection, t) {
-    let settings = { sidebarBottom: { sessionSearch: false, settingsGear: false } };
+    let settings = { sidebarBottom: { settingsGear: false } };
     const listeners = new Set();
-    let disposeSearch = null;
     let gearFork = null;
-    let sessionsSvc = null;
-    let uiWorkspaceSvc = null;
-    let workspacesSvc = null;
-
-    // Capture optional client services via Cordis inject without blocking apply()
-    ctx.inject(["sessions"], (sCtx) => {
-      sessionsSvc = sCtx.get("sessions");
-      sCtx.effect(() => () => { sessionsSvc = null; });
-    });
-    ctx.inject(["uiWorkspace"], (wCtx) => {
-      uiWorkspaceSvc = wCtx.get("uiWorkspace");
-      wCtx.effect(() => () => { uiWorkspaceSvc = null; });
-    });
-    ctx.inject(["workspaces"], (wsCtx) => {
-      workspacesSvc = wsCtx.get("workspaces");
-      wsCtx.effect(() => () => { workspacesSvc = null; });
-    });
-
-    const getServices = () => ({
-      sessions: sessionsSvc ?? ctx.get?.("sessions") ?? ctx.root?.get?.("sessions"),
-      uiWorkspace: uiWorkspaceSvc ?? ctx.get?.("uiWorkspace") ?? ctx.root?.get?.("uiWorkspace"),
-      workspaces: workspacesSvc ?? ctx.get?.("workspaces") ?? ctx.root?.get?.("workspaces"),
-      connection,
-    });
-
     const notify = () => {
       for (const fn of listeners) fn(settings);
     };
@@ -1373,54 +1328,7 @@ function createGeneralConfigsClient(require) {
       }
     };
 
-    const syncEffects = (next) => {
-      const sb = next.sidebarBottom || {};
-
-      // 1. Session Search (in-session loupe + Enter FTS5)
-      if (sb.sessionSearch && !disposeSearch) {
-        const stopFind = installInSessionFind();
-        const stopEnter = installSidebarEnterSearch(ctx, t, getServices);
-        disposeSearch = () => {
-          try { stopFind(); } catch {}
-          try { stopEnter(); } catch {}
-        };
-      } else if (!sb.sessionSearch && disposeSearch) {
-        const fn = disposeSearch;
-        disposeSearch = null;
-        fn();
-      }
-
-      // 2. Settings gear — single-slot fork, on/off with the toggle
-      syncGearFork(sb.settingsGear === true);
-    };
-
-    // Pre-open the FTS index in the background once per page load, so the
-    // first Enter already searches all sessions instead of racing index build.
-    let warmedUp = false;
-    const warmupFts = () => {
-      if (warmedUp) return;
-      if (!settings.sidebarBottom || settings.sidebarBottom.sessionSearch !== true) return;
-      warmedUp = true;
-      const q = `__spig_fts_warmup_${Date.now().toString(36)}__`;
-      void (async () => {
-        try {
-          const res = await connection.rpc.call("/api", "spig-general.ftsSearch", { query: q, limit: 1 });
-          if (res && res.ok) return;
-        } catch {}
-        try {
-          const { sessions } = getServices();
-          if (sessions && typeof sessions.search === "function") {
-            const ctrl = new AbortController();
-            const timer = window.setTimeout(() => ctrl.abort(), 20000);
-            try {
-              await sessions.search(q, ctrl.signal);
-            } catch {} finally {
-              window.clearTimeout(timer);
-            }
-          }
-        } catch {}
-      })();
-    };
+    const syncEffects = (next) => syncGearFork(next.sidebarBottom?.settingsGear === true);
 
     const refresh = async () => {
       const res = await connection.rpc.call("/api", "spig-general.get", {});
@@ -1428,7 +1336,6 @@ function createGeneralConfigsClient(require) {
         settings = res.value.settings;
         syncEffects(settings);
         notify();
-        warmupFts();
       }
       return settings;
     };
@@ -1440,13 +1347,11 @@ function createGeneralConfigsClient(require) {
         settings = res.value.settings;
         syncEffects(settings);
         notify();
-        warmupFts();
       }
       return settings;
     };
 
     const dispose = () => {
-      if (disposeSearch) { disposeSearch(); disposeSearch = null; }
       if (gearFork) { const fork = gearFork; gearFork = null; try { fork.dispose?.(); } catch {} }
     };
 
@@ -1457,6 +1362,38 @@ function createGeneralConfigsClient(require) {
       update,
       dispose,
     };
+  }
+
+  function mountSessionSearch(ctx) {
+    const connection = ctx.get("connection");
+    const t = ctx.get("locale").bind(NS);
+    let sessionsSvc = null;
+    let uiWorkspaceSvc = null;
+    let workspacesSvc = null;
+
+    // Capture optional client services via Cordis inject without blocking apply()
+    ctx.inject(["sessions"], (sCtx) => {
+      sessionsSvc = sCtx.get("sessions");
+      sCtx.effect(() => () => { sessionsSvc = null; });
+    });
+    ctx.inject(["uiWorkspace"], (wCtx) => {
+      uiWorkspaceSvc = wCtx.get("uiWorkspace");
+      wCtx.effect(() => () => { uiWorkspaceSvc = null; });
+    });
+    ctx.inject(["workspaces"], (wsCtx) => {
+      workspacesSvc = wsCtx.get("workspaces");
+      wsCtx.effect(() => () => { workspacesSvc = null; });
+    });
+
+    const getServices = () => ({
+      sessions: sessionsSvc ?? ctx.get?.("sessions") ?? ctx.root?.get?.("sessions"),
+      uiWorkspace: uiWorkspaceSvc ?? ctx.get?.("uiWorkspace") ?? ctx.root?.get?.("uiWorkspace"),
+      workspaces: workspacesSvc ?? ctx.get?.("workspaces") ?? ctx.root?.get?.("workspaces"),
+      connection,
+    });
+
+    ctx.effect(() => installInSessionFind(), "spig: in-session find");
+    ctx.effect(() => installSidebarEnterSearch(ctx, t, getServices), "spig: session content search");
   }
 
   function mountInToolkit(ctx, connection, SubagentSection) {
@@ -1484,6 +1421,7 @@ function createGeneralConfigsClient(require) {
     name: "spig-dsh-toolkit:client:general-configs",
     inject: ["slots", "connection", "locale"],
     mountInToolkit,
+    mountSessionSearch,
     apply(ctx) {
       mountInToolkit(ctx, ctx.get("connection"));
     },

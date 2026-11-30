@@ -15,6 +15,8 @@ function createToolkitClient(require, componentFactories) {
       nav: "Spig Toolkit",
       title: "Spig DSH Toolkit",
       subtitle: "Enable or disable individual toolkit components independently. Disabling a component unmounts its hooks and UI while preserving all saved settings.",
+      sessionSearchTitle: "Session Search",
+      sessionSearchDescription: "Search message content across sessions and find text in the current conversation.",
       active: "Active",
       disabled: "Disabled",
       conflict: "Conflict",
@@ -29,6 +31,8 @@ function createToolkitClient(require, componentFactories) {
       nav: "Spig Toolkit",
       title: "Spig DSH Toolkit",
       subtitle: "Ative ou desative cada componente independentemente. Ao desativar, os hooks, provedores e interfaces do componente são desmontados, preservando todas as configurações salvas.",
+      sessionSearchTitle: "Busca em sessões",
+      sessionSearchDescription: "Busca no conteúdo das sessões e adiciona uma lupa na conversa atual.",
       active: "Ativo",
       disabled: "Desativado",
       conflict: "Conflito",
@@ -158,6 +162,7 @@ function createToolkitClient(require, componentFactories) {
     }, [controller]);
 
     const visibleComponents = components.filter((c) => c.id !== "general-configs");
+    const titleFor = (component) => component.id === "session-search" ? t("sessionSearchTitle") : component.title;
     const allDisabled = visibleComponents.length > 0 && visibleComponents.every((c) => !c.enabled);
 
     return h(
@@ -231,7 +236,7 @@ function createToolkitClient(require, componentFactories) {
                 h(
                   "div",
                   { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-                  h("strong", { style: { fontSize: "14px" } }, component.title),
+                  h("strong", { style: { fontSize: "14px" } }, titleFor(component)),
                   h(StatusBadge, { component, t }),
                   component.active && component.settingsSectionId && h(
                     "button",
@@ -254,11 +259,11 @@ function createToolkitClient(require, componentFactories) {
                 h(ToggleSwitch, {
                   checked: component.enabled,
                   disabled: busyId === component.id,
-                  label: component.title,
+                  label: titleFor(component),
                   onChange: (next) => handleToggle(component.id, next),
                 }),
               ),
-              h("p", { style: { margin: 0, fontSize: "13px", opacity: 0.8, lineHeight: 1.45 } }, component.description),
+              h("p", { style: { margin: 0, fontSize: "13px", opacity: 0.8, lineHeight: 1.45 } }, component.id === "session-search" ? t("sessionSearchDescription") : component.description),
               component.conflict && h(
                 "div",
                 {
@@ -332,7 +337,9 @@ function createToolkitClient(require, componentFactories) {
         const existing = clientForks.get(comp.id);
         if (shouldMount && !existing) {
           try {
-            const mod = loadComponent(comp.id);
+            const mod = comp.id === "session-search"
+              ? { inject: ["connection", "locale"], apply: loadComponent("general-configs").mountSessionSearch }
+              : loadComponent(comp.id);
             if (mod && typeof mod.apply === "function") {
               const fork = ctx.plugin({
                 name: `spig-dsh-toolkit:client:${comp.id}`,

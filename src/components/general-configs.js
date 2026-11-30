@@ -142,14 +142,7 @@ export const generalConfigsComponent = {
         onWarn,
       });
       const compaction = createCompactionBridge(ctx, { onWarn });
-      const sessionQuery = () => {
-        try {
-          return ctx.get?.("sessionQuery") ?? ctx.root?.get?.("sessionQuery");
-        } catch {
-          return undefined;
-        }
-      };
-      registerGeneralRpc(ctx, { store, compaction, sessionQuery });
+      registerGeneralRpc(ctx, { store, compaction });
     },
   },
 };

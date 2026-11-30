@@ -3,20 +3,24 @@
 # Thinking Provider, and future modules) are toggled independently in
 # Settings > Spig Toolkit and mounted/unmounted dynamically via Cordis fibers.
 - insert:
-    - id: spig-dsh-toolkit
-      name: spig-dsh-toolkit
+    - id: spig-toolkit-session-search
+      name: cordis:group
+      group: true
+      isolate:
+        sessionQuery: true
+      config:
+        # Do not reconfigure the profile's SQLite provider: it also powers
+        # SessionController, which cannot survive that hot change on DSH 0.2.1-rc.5.
+        - id: spig-toolkit-session-query
+          name: '@deepseek-ai/dsh-session-query-sqlite'
+          config:
+            path: !!js dshHomePath('session-search.db')
+            openAt: first-search
+        - id: spig-dsh-toolkit
+          name: spig-dsh-toolkit
 
 # The official Subagent card still manages depth and capacity. The old
 # model allowlist is replaced by the session picker inside Spig Toolkit.
 - id: subagent-model-selection-settings
   name: '@deepseek-ai/dsh-tool-subagent/model-selection-settings'
   disabled: true
-
-# Full-text session search (FTS5 do próprio DSH), aberto na primeira busca.
-# Sem isto, `sessions.search` falha com SESSION_QUERY_SEARCH_DISABLED e a
-# busca da sidebar só filtra títulos. O índice é derivado e descartável
-# (~8 MB para poucas sessões); pode ser apagado a qualquer momento.
-- id: session-query-sqlite
-  config:
-    path: !!js dshHomePath('session-search.db')
-    openAt: first-search
