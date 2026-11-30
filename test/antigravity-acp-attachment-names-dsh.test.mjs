@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -9,7 +9,7 @@ import { createAcpClient } from '../components/subscriptions/lib/antigravity-acp
 import { createAcpTransport } from '../components/subscriptions/lib/antigravity-acp-transport.js';
 import { dshIntegrationRuntime, runDshIntegrationFile } from '../scripts/strict-integration.mjs';
 
-const runtime = dshIntegrationRuntime(['@deepseek-ai/cordis', '@deepseek-ai/dsh-llm']);
+const runtime = dshIntegrationRuntime(['@deepseek-ai/cordis', '@deepseek-ai/dsh-llm', '@deepseek-ai/dsh-attachment-local', '@deepseek-ai/dsh-fs-local']);
 const limit = 150_000;
 const names = ['a.txt', 'a'.repeat(96) + '.txt', '漢'.repeat(96) + '.txt', 'ação-🐈.txt'];
 
@@ -42,9 +42,9 @@ function offlinePeer(sent) {
 }
 
 if (runtime.executable) {
-	test('ACP attachment filename byte accounting (installed DSH ASAR)', () => runDshIntegrationFile(runtime.executable, import.meta.url, 60_000));
+	test('ACP attachment filename and readable path byte accounting (installed DSH ASAR)', () => runDshIntegrationFile(runtime.executable, import.meta.url, 60_000));
 } else for (const dispatch of ['stream', 'prepared']) {
-	test(`ACP measures the projected filename on the wire (${dispatch})`, { skip: runtime.skip }, async t => {
+	test(`ACP measures the projected filename and readable path on the wire (${dispatch})`, { skip: runtime.skip }, async t => {
 		const { Context } = runtime.requireDsh('@deepseek-ai/cordis');
 		const llm = runtime.requireDsh('@deepseek-ai/dsh-llm');
 		const ctx = new Context();
@@ -71,6 +71,37 @@ if (runtime.executable) {
 		const route = { provider: 'synthetic', model: 'offline' };
 		ctx.llm.registerAdapter([route.provider], new Local());
 		const baseText = 'Verifique: ';
+		async function deliver(attachment, text, handle) {
+			const expected = `${text}\n${handle}`;
+			const target = Buffer.byteLength(expected);
+			sent.length = events.length = 0;
+			const message = llm.createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }, { type: 'file', attachment }] });
+			const options = { ...route, sessionId: `new-${++serial}`, messages: [message] };
+			const call = dispatch === 'prepared' ? await ctx.llm.prepareCall(route) : undefined;
+			let finish;
+			for await (const chunk of call ? call.stream({ ...options, ...call.config }) : ctx.llm.stream(options)) {
+				if (chunk.type === 'finish') finish = chunk.reason;
+			}
+			const delivery = events.filter(event => event.stage === 'context-delivery');
+			const label = `${dispatch}: ${Buffer.byteLength(attachment.name)}-byte filename, ${target}-byte prompt`;
+			assert.equal(delivery.length, 1, label);
+			const event = delivery[0];
+			assert.equal(event.incremental, false, label);
+			assert.equal(event.fullTextBytes, target, label);
+			assert.equal(fallbacks, 0, label);
+			if (target <= limit) {
+				assert.equal(finish?.kind, 'stop', label);
+				assert.equal(sent.length, 1, label);
+				assert.ok(sent[0] === expected, label);
+				assert.equal(event.deliveredTextBytes, Buffer.byteLength(sent[0]), label);
+				return event.deliveredTextBytes;
+			}
+			assert.equal(finish?.failure?.code, 'INVALID_REQUEST', label);
+			assert.equal(event.reasonCode, 'essential-over-limit', label);
+			assert.equal(event.deliveredTextBytes, 0, label);
+			assert.equal(sent.length, 0, label);
+			return 0;
+		}
 		const observed = [];
 		for (const name of names) {
 			const attachment = { attachmentId: 'a'.repeat(64), bytes: 123456, name };
@@ -78,36 +109,45 @@ if (runtime.executable) {
 			assert.ok(handle.includes(name), 'the projected reference must preserve the filename');
 			const baseline = Buffer.byteLength(`${baseText}\n${handle}`);
 			for (const target of [baseline, limit - 1, limit, limit + 1]) {
-				sent.length = events.length = 0;
-				const text = baseText + 'x'.repeat(target - baseline);
-				const message = llm.createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }, { type: 'file', attachment }] });
-				const options = { ...route, sessionId: `new-${++serial}`, messages: [message] };
-				const call = dispatch === 'prepared' ? await ctx.llm.prepareCall(route) : undefined;
-				let finish;
-				for await (const chunk of call ? call.stream({ ...options, ...call.config }) : ctx.llm.stream(options)) {
-					if (chunk.type === 'finish') finish = chunk.reason;
-				}
-				const delivery = events.filter(event => event.stage === 'context-delivery');
-				const label = `${dispatch}: ${Buffer.byteLength(name)}-byte filename, ${target}-byte prompt`;
-				assert.equal(delivery.length, 1, label);
-				const event = delivery[0];
-				assert.equal(event.fullTextBytes, target, label);
-				assert.equal(fallbacks, 0, label);
-				if (target <= limit) {
-					assert.equal(finish?.kind, 'stop', label);
-					assert.equal(sent.length, 1, label);
-					assert.ok(sent[0] === `${text}\n${handle}`, label);
-					assert.equal(event.deliveredTextBytes, Buffer.byteLength(sent[0]), label);
-					if (target === baseline) observed.push(Buffer.byteLength(sent[0]));
-				} else {
-					assert.equal(finish?.failure?.code, 'INVALID_REQUEST', label);
-					assert.equal(event.reasonCode, 'essential-over-limit', label);
-					assert.equal(event.deliveredTextBytes, 0, label);
-					assert.equal(sent.length, 0, label);
-				}
+				const delivered = await deliver(attachment, baseText + 'x'.repeat(target - baseline), handle);
+				if (target === baseline) observed.push(delivered);
 			}
 		}
 		// With the same unpadded input and attachment, the only varying bytes are in the name.
 		assert.deepEqual(observed.map(n => n - observed[0]), names.map(name => Buffer.byteLength(name) - Buffer.byteLength(names[0])));
+
+		// Publish the *same* immutable file under two real homes. Only the second
+		// home has a one-byte suffix; never substitute a path string into the prompt.
+		const fsLocal = runtime.requireDsh('@deepseek-ai/dsh-fs-local').default;
+		const attachmentLocal = runtime.requireDsh('@deepseek-ai/dsh-attachment-local').default;
+		const fsFiber = ctx.plugin(fsLocal, { cwd: root });
+		await fsFiber;
+		const data = Buffer.from('offline file / not prompt text');
+		let commonText, firstRef, firstHandle;
+		try {
+			for (const suffix of ['', 'x']) {
+				const store = ctx.plugin(attachmentLocal, { dshHome: join(root, `pasta 漢${suffix}`) });
+				try {
+					await store;
+					const ref = await ctx.attachments.saveFile({ name: 'ação.txt', data });
+					const path = ctx.fs.processPathFromHostPath(ctx.attachments.fileHostPath(ref));
+					assert.deepEqual(await readFile(path), data, 'the mapped path must actually be readable');
+					const handle = ctx.llm.fileRequestText(ref);
+					assert.ok(handle.includes(JSON.stringify(path)), 'projection must include the quoted mapped path');
+					if (!suffix) {
+						firstRef = ref;
+						firstHandle = handle;
+						commonText = 'x'.repeat(limit - Buffer.byteLength(`\n${handle}`));
+						assert.equal(await deliver(ref, commonText.slice(1), handle), limit - 1);
+						assert.equal(await deliver(ref, commonText, handle), limit);
+					} else {
+						assert.deepEqual(ref, firstRef);
+						assert.equal(Buffer.byteLength(handle) - Buffer.byteLength(firstHandle), 1);
+						assert.equal(Buffer.byteLength(`${commonText}\n${handle}`), limit + 1);
+						assert.equal(await deliver(ref, commonText, handle), 0);
+					}
+				} finally { await store.dispose(); }
+			}
+		} finally { await fsFiber.dispose(); }
 	});
 }
