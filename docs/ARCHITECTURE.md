@@ -167,12 +167,10 @@ Divergências intencionais mantidas com comentário `TOOLKIT DIVERGENCE`:
   único pedindo verificação e atualização de `VERIFIED_CLI_VERSIONS`; `< 1.5.17`,
   `2.x` ou malformadas rejeitam o handshake com `ACP_TRANSPORT`
   (`unsupported-cli-version`) e caem no `stream-json` só antes do primeiro chunk.
-- Diagnóstico estruturado: rejeição carrega `acpDiagnostic`
-  (`protocol-mismatch` / `agent-name-mismatch` / `unsupported-cli-version`);
-  `antigravity-acp-transport.js` loga fallback como
-  `code + stage + detail + session` sem vazar prompt (`detail =
-  broken.acpDiagnostic ?? 'ACP request timed out'`), via `warn()` + `debugLog`
-  (visível com `DSH_AGY_DEBUG=1`).
+- O journal rotativo registra decisões `agy-budget` com transporte, etapa,
+  disposição, código e contagens UTF-8 permitidas. Não inclui mensagens de erro
+  livres, trechos, IDs de sessão nem caminhos de arquivo. `unknown` significa
+  que o campo não foi medido. O log opt-in é separado.
 - `antigravity-cli-local.js`: `promptReserves` contabiliza `options.system`
   (~38–40 KB) no recovery para não subestimar o teto de 180 KB.
 - `translate/anthropic.js` (+ espelho no bundle `index.js`):

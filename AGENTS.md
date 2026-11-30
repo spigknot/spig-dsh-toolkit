@@ -9,7 +9,8 @@ Operational notes for coding agents working in `D:\Projetos\spig-dsh-toolkit`.
 
 ## Host reload & verifying running code
 - The DSH host may remount plugins in-process, **or** keep previously loaded ESM modules cached until a full host restart.
-- Always verify which code is loaded in the live host via `node scripts/diagnose-antigravity.mjs --check-live` (compares disk fingerprint against `code` in `$DSH_HOME/plugins/subscriptions/subscriptions-lifecycle.log`).
+- Work in a separate worktree while an Antigravity turn may be running: editing the active checkout can remount Subscriptions and cancel an in-flight ACP prompt.
+- After an authorized rollout and full host restart, run `node scripts/diagnose-antigravity.mjs --check-live`. It checks both adapter and recovery owners in the rotating lifecycle journal: `0` plausible parity, `1` drift, `2` unknown/inactive. Also check the PID changed and run the functional acceptance test; the fingerprint alone is not proof of behavior.
 
 ## Commands & gates
 - **Git on this Windows host:** the inherited shell environment may set `GIT_CONFIG_COUNT` without matching keys; prefix git commands with `$env:GIT_CONFIG_COUNT='0'` (PowerShell) or `GIT_CONFIG_COUNT=0`.
@@ -22,7 +23,9 @@ Operational notes for coding agents working in `D:\Projetos\spig-dsh-toolkit`.
   ```powershell
   node scripts/diagnose-antigravity.mjs [session-id-or-substring]
   ```
-- **Always-on lifecycle log:** `$DSH_HOME/plugins/subscriptions/subscriptions-lifecycle.log` (rotates to `.1` at 256 KB). Captures mount, adapter registration, failures with stack, unmount, and code fingerprint.
+- **Always-on lifecycle log:** `$DSH_HOME/plugins/subscriptions/subscriptions-lifecycle.log` (rotates to `.1` at 256 KB). Captures mounting, adapter/recovery ownership and `agy-budget` events with allowlisted metadata only. `full`, `essential` and `delivered` are different measurements; `unknown` is not zero.
+- **Limits:** ACP cap is 150,000 UTF-8 text bytes, stream-json cap is 180,000 (an explicit guard bypass is journaled); neither is the model's token window. `RATE_LIMIT`/429 on the summarizer is distinct from both. CLI fallback preflight measures the CLI payload, not what ACP sent.
+- **Release acceptance:** `npm run check && npm test` is the generic gate. Use `DSH_STRICT_INTEGRATION=1` with the installed DSH and its Electron executable (ASAR) for the offline integration gate; it must pass without skips. CI without DSH does not substitute for this gate.
 - **Opt-in call journal (local-only, temporary):**
   - Enable without restarting DSH: create empty file `$DSH_HOME/plugins/subscriptions/agy-debug.flag` (or set `DSH_AGY_DEBUG=1`); writes to `$DSH_HOME/plugins/subscriptions/agy-debug.log`.
   - Delete `agy-debug.flag` immediately after triage and never paste its contents into commits, PRs, or reports.

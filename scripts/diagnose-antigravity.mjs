@@ -12,6 +12,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { zstdDecompressSync } from 'node:zlib';
 import { computeCodeFingerprint } from '../components/subscriptions/lib/lifecycle-journal.js';
+import { checkLiveParity } from './antigravity-live-parity.mjs';
+import { safeBudgetEvent } from '../components/subscriptions/lib/antigravity-budget-event.js';
 
 const dshHome = process.env.DSH_HOME?.trim() || join(homedir(), '.dsh');
 const subDir = join(dshHome, 'plugins', 'subscriptions');
@@ -20,6 +22,13 @@ const rawArgs = process.argv.slice(2);
 const checkLive = rawArgs.includes('--check-live');
 const query = rawArgs.find((a) => !a.startsWith('--'))?.trim() || '';
 const diskFingerprint = computeCodeFingerprint();
+
+if (checkLive) {
+	const journalPath = process.env.DSH_SUBSCRIPTIONS_LIFECYCLE_LOG?.trim() || join(subDir, 'subscriptions-lifecycle.log');
+	const { exitCode, message } = checkLiveParity({ journalPath, diskFingerprint });
+	console.log(`LIVE PARITY: ${message}`);
+	process.exit(exitCode);
+}
 
 function safeReadJsonl(file, tail = 10) {
 	if (!existsSync(file)) return [];
@@ -31,9 +40,10 @@ function safeReadJsonl(file, tail = 10) {
 	return out;
 }
 
-function sanitizeText(value, max = 140) {
-	return String(value ?? '').replace(/[\r\n\t]+/gu, ' ').replace(/Bearer\s+\S+/giu, 'Bearer [REDACTED]').slice(0, max);
-}
+const lifecycleKinds = new Set(['subscriptions-mount:begin', 'subscriptions-mount:returned', 'subscriptions-mount:failed', 'subscriptions-unmount',
+	'antigravity-register:begin', 'antigravity-register:ok', 'antigravity-register:failed', 'antigravity-unmount', 'recovery:installed', 'recovery:disposed']);
+const safeCode = (code) => ['INVALID_REQUEST', 'ANTIGRAVITY_PROMPT_TOO_LARGE', 'RATE_LIMIT', 'AUTH', 'TIMEOUT', 'ACP_TRANSPORT', 'ABORTED', 'UNSUPPORTED_CONTENT', 'MODEL_SWITCH_COMPACTION_FAILED'].includes(code) ? code : 'unknown';
+const timestamp = (at) => typeof at === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u.test(at) ? at : '?';
 
 function findSessionFile(sessionsDir, needle) {
 	if (!needle || !existsSync(sessionsDir)) return null;
@@ -57,34 +67,33 @@ function findSessionFile(sessionsDir, needle) {
 }
 
 console.log('=== Antigravity Route Diagnostic (read-only) ===');
-console.log(`DSH_HOME: ${dshHome}`);
 console.log(`Disk code fingerprint: ${diskFingerprint.packageVersion}/${diskFingerprint.combined}`);
 console.log(`agy-debug.flag: ${existsSync(join(subDir, 'agy-debug.flag'))}`);
 
-// 1. Always-on lifecycle journal
+// The same allowlist is applied when reading potentially older journal data.
+const lifecyclePath = process.env.DSH_SUBSCRIPTIONS_LIFECYCLE_LOG?.trim() || join(subDir, 'subscriptions-lifecycle.log');
+const rows = [...safeReadJsonl(`${lifecyclePath}.1`, Infinity), ...safeReadJsonl(lifecyclePath, Infinity)];
 console.log('\n-- Lifecycle Journal (last 8) --');
-const lifecyclePath = join(subDir, 'subscriptions-lifecycle.log');
-const lifecycleEvents = safeReadJsonl(lifecyclePath, 8);
-if (lifecycleEvents.length === 0) {
-	console.log('  (no entries yet in subscriptions-lifecycle.log)');
-} else {
-	for (const ev of lifecycleEvents) {
-		const fp = ev.code ? `${ev.code.packageVersion}/${ev.code.combined}` : 'n/a';
-		const err = ev.error ? ` err="${sanitizeText(ev.error, 100)}"` : '';
-		console.log(`  ${ev.at} pid=${ev.pid ?? '?'} ${ev.event} mount=${ev.mountId ?? '-'} code=${fp}${err}`);
-	}
+for (const ev of rows.filter((entry) => lifecycleKinds.has(entry?.event)).slice(-8)) {
+	const fp = /^[a-f\d]{12}$/u.test(ev.code?.combined ?? '') ? ev.code.combined : '?';
+	console.log(`  ${timestamp(ev.at)} pid=${Number.isSafeInteger(ev.pid) ? ev.pid : '?'} ${ev.event} code=${fp}`);
 }
-
-// 2. Opt-in debug log (filtered: no prompts/responses)
-const debugPath = join(subDir, 'agy-debug.log');
-const debugEvents = safeReadJsonl(debugPath, 20).filter((e) => e.fallback || e.failure || e.lifecycle);
-if (debugEvents.length > 0) {
-	console.log('\n-- Opt-in Debug Journal (recent lifecycle/fallback/failure, redacted) --');
-	for (const ev of debugEvents.slice(-6)) {
-		if (ev.lifecycle) console.log(`  ${ev.at} lifecycle=${ev.lifecycle} mount=${ev.mountId ?? '-'}`);
-		else if (ev.fallback) console.log(`  ${ev.at} fallback reason=${ev.reason} stage=${ev.stage} detail="${sanitizeText(ev.detail, 90)}" session=${ev.session ?? '-'}`);
-		else if (ev.failure) console.log(`  ${ev.at} failure model=${ev.model ?? '?'} code=${ev.failure.code} msg="${sanitizeText(ev.failure.message, 90)}"`);
-	}
+const budget = rows.flatMap((row) => {
+	const event = safeBudgetEvent(row);
+	return event ? [{ ...event, at: timestamp(row.at) }] : [];
+});
+console.log('\n-- Antigravity budget (current and rotated logs) --');
+const totals = new Map();
+for (const event of budget) {
+	const key = `${event.transport} ${event.stage} ${event.outcome} ${event.reasonCode}`;
+	totals.set(key, (totals.get(key) ?? 0) + 1);
+}
+if (!totals.size) console.log('  (no structured budget events recorded)');
+for (const [key, count] of totals) console.log(`  ${key}: ${count}`);
+for (const event of budget.filter((e) => e.outcome !== 'normal').slice(-8)) {
+	const { at, transport, stage, outcome, reasonCode, fullTextBytes, essentialBytes, deliveredTextBytes, limitBytes, archiveBytes, elapsedMs, retryAttempt, utf8Buckets } = event;
+	const disposition = outcome === 'retry' && transport === 'acp' ? ' retryAcp=true' : outcome === 'fallback' ? ' fallback=true' : reasonCode.startsWith('fallback-') ? ' fallback=false' : '';
+	console.log(`  ${at} ${transport} ${stage} ${outcome} ${reasonCode}${disposition} full=${fullTextBytes ?? '?'} essential=${essentialBytes ?? '?'} delivered=${deliveredTextBytes ?? '?'} limit=${limitBytes ?? '?'} archive=${archiveBytes ?? '?'} retry=${retryAttempt ?? '?'} elapsedMs=${elapsedMs ?? '?'} buckets=${JSON.stringify(utf8Buckets)}`);
 }
 
 // 3. Resolve session (optional query)
@@ -110,12 +119,12 @@ if (existsSync(bindingsPath)) {
 		console.log(`  stored bindings: ${entries.length}`);
 		if (acpKey && data?.entries?.[acpKey]) {
 			const b = data.entries[acpKey];
-			console.log(`  matched ${acpKey.slice(0, 12)}: agySession=${b.agySessionId} model=${b.model} effort=${b.effort ?? '-'} synced=${b.syncedCount} bridge=${Boolean(b.bridgeTag)}`);
+			console.log(`  requested binding: present, synced=${Number.isSafeInteger(b.syncedCount) ? b.syncedCount : "?"}, bridge=${Boolean(b.bridgeTag)}`);
 		} else if (query) {
-			console.log(`  no active binding for ${resolvedSessionId} (key ${acpKey.slice(0, 12)})`);
+			console.log('  no active binding for the requested session');
 		}
 	} catch (err) {
-		console.log(`  could not parse bindings: ${err.message}`);
+		console.log('  could not parse bindings');
 	}
 } else {
 	console.log('  (no agy-acp-sessions.json)');
@@ -131,7 +140,7 @@ if (!acpDir && existsSync(acpRoot)) {
 	acpDir = dirs[0]?.path ?? null;
 }
 if (acpDir) {
-	console.log(`\n-- ACP Dir (${acpDir.slice(-12)}) --`);
+	console.log('\n-- ACP storage --');
 	const ctxDir = join(acpDir, 'context');
 	if (existsSync(ctxDir)) {
 		const archives = readdirSync(ctxDir)
@@ -140,7 +149,7 @@ if (acpDir) {
 			.sort((a, b) => b.mtimeMs - a.mtimeMs);
 		console.log(`  archives: ${archives.length}/32${archives.length >= 28 ? ' [WARNING: near quota]' : ''}`);
 		for (const a of archives.slice(0, 3)) {
-			console.log(`    ${a.name} (${a.size} B, ${new Date(a.mtimeMs).toISOString()})`);
+			console.log(`    ${a.size} B, ${new Date(a.mtimeMs).toISOString()}`);
 		}
 	}
 	const logDir = join(acpDir, 'gemini', 'antigravity-cli', 'spig-acp', 'log');
@@ -151,65 +160,68 @@ if (acpDir) {
 			.sort((a, b) => b.mtime - a.mtime);
 		const latest = logs[0];
 		if (latest) {
-			console.log(`  latest server log: ${latest.name} (${statSync(latest.path).size} B)`);
-			const hits = readFileSync(latest.path, 'utf8')
-				.split(/\r?\n/u)
-				.filter((line) => /ACP Request received|Created conversation|Switching model|error|failed|denied/iu.test(line))
-				.slice(-10);
-			for (const line of hits) console.log(`    ${sanitizeText(line, 130)}`);
+			const text = readFileSync(latest.path, 'utf8');
+			const methods = ['initialize', 'session/new', 'session/load', 'session/prompt', 'session/cancel'];
+			console.log(`  latest server log: ${statSync(latest.path).size} B`);
+			for (const method of methods) {
+				const count = text.split('ACP Request received: ' + method).length - 1;
+				if (count) console.log(`    ${method}: ${count}`);
+			}
 		}
 	}
+}
+
+// Node's synchronous zstd decoder consumes one frame; use its consumed-byte
+// counter to walk DSH's append-only frames without guessing frame boundaries.
+function* sessionLines(source) {
+	let offset = 0;
+	let partial = '';
+	while (offset < source.length) {
+		const { buffer, engine } = zstdDecompressSync(source.subarray(offset), { info: true });
+		if (engine.bytesWritten <= 0) throw new Error('invalid session frame');
+		offset += engine.bytesWritten;
+		const lines = (partial + buffer.toString('utf8')).split('\n');
+		partial = lines.pop();
+		yield* lines;
+	}
+	if (partial) yield partial;
 }
 
 // 6. Optional best-effort DSH session failure/compaction summary
 if (sessionFile) {
-	console.log(`\n-- DSH Session Summary (${resolvedSessionId}) --`);
+	console.log('\n-- DSH Session Summary --');
 	try {
-		const raw = zstdDecompressSync(readFileSync(sessionFile)).toString('utf8');
 		let compactions = 0;
+		let terminalErrors = 0;
+		let errorAttempts = 0;
 		const failures = [];
-		for (const line of raw.split(/\r?\n/u)) {
+		const remember = (time, code) => {
+			failures.push({ at: Number.isFinite(time) && Math.abs(time) <= 8.64e15 ? new Date(time).toISOString() : '?', code: safeCode(code) });
+			if (failures.length > 8) failures.shift();
+		};
+		for (const line of sessionLines(readFileSync(sessionFile))) {
 			if (!line) continue;
 			let rec;
 			try { rec = JSON.parse(line); } catch { continue; }
 			if (rec.type === 'compaction/start') compactions += 1;
+			if (rec.type === 'turn/end' && rec.data?.reason?.kind === 'error') {
+				terminalErrors++;
+				remember(rec.time, rec.data.reason.error?.code);
+			}
 			if (rec.type === 'assistant/attempt') {
 				for (const c of rec.data?.stream ?? []) {
 					if (c.chunk?.type === 'finish' && c.chunk.reason?.kind === 'error') {
-						failures.push({
-							at: new Date(rec.time || 0).toISOString(),
-							code: c.chunk.reason.code ?? c.chunk.reason.error?.code ?? 'ERROR',
-							msg: sanitizeText(c.chunk.reason.message ?? c.chunk.reason.error?.message ?? '', 120),
-						});
+						errorAttempts++;
+						remember(rec.time, c.chunk.reason.code ?? c.chunk.reason.error?.code);
 					}
 				}
 			}
 		}
-		console.log(`  compactions: ${compactions}, error attempts: ${failures.length}`);
-		for (const f of failures.slice(-8)) {
-			console.log(`  ${f.at} [${f.code}] ${f.msg}`);
+		console.log(`  compactions: ${compactions}, error attempts: ${errorAttempts}, terminal errors: ${terminalErrors}`);
+		for (const f of failures) {
+			console.log(`  ${f.at} [${f.code}]`);
 		}
 	} catch (err) {
-		console.log(`  could not decode session.v4.jsonl.zstd (${err.message})`);
-	}
-}
-
-if (checkLive) {
-	const withCode = lifecycleEvents.filter((ev) => ev.code?.combined);
-	const liveEvent = [...withCode].reverse().find((ev) => !String(ev.event ?? '').endsWith('unmount')) ?? withCode.at(-1);
-	const diskTag = `${diskFingerprint.packageVersion}/${diskFingerprint.combined}`;
-	if (!liveEvent) {
-		console.log(`
-LIVE PARITY: UNKNOWN (no lifecycle entries with code fingerprint; disk=${diskTag})`);
-		process.exit(2);
-	}
-	const liveTag = `${liveEvent.code.packageVersion}/${liveEvent.code.combined}`;
-	if (liveTag === diskTag) {
-		console.log(`
-LIVE PARITY: OK (live=${liveTag} matches disk, event=${liveEvent.event}, pid=${liveEvent.pid ?? '?'})`);
-	} else {
-		console.log(`
-LIVE PARITY: DRIFT (live=${liveTag} != disk=${diskTag}; reload the DSH host to pick up the on-disk code)`);
-		process.exit(1);
+		console.log('  could not decode session journal');
 	}
 }

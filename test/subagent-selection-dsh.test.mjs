@@ -1,23 +1,23 @@
 /** Offline integration against the installed DSH packages; never boots a profile or a server. */
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { dshIntegrationRuntime, runDshIntegrationFile } from '../scripts/strict-integration.mjs';
 import * as isolatedBridge from '../src/components/subagent-selection/bridge.js';
 import { installSubagentSelection } from '../src/components/subagent-selection/runtime.js';
 import { SubagentSelectionStore } from '../src/components/subagent-selection/store.js';
 
-const runtime = process.env.DSH_INSTALL_DIR;
-const needsElectron = runtime?.includes('.asar') && !process.versions.electron;
 const DSH_MODULES = [
   'session', 'session-projection', 'system-prompt', 'agent', 'llm', 'tools', 'token-meter',
   'tool-executor-native', 'session-persistence-jsonl', 'fs-local', 'working-directory', 'agent-loop',
   'subagent', 'subagent-spawn-in-process', 'subagent-fork-in-process',
 ];
+const { executable, requireDsh, skip } = dshIntegrationRuntime([
+  '@deepseek-ai/cordis', '@deepseek-ai/dsh-scope', '@deepseek-ai/dsh-tool-subagent',
+  ...DSH_MODULES.map(name => `@deepseek-ai/dsh-${name}`),
+]);
 const OLD = { provider: 'old-fixture', model: 'parent-model', reasoningEffort: 'high' };
 const PINNED = { provider: 'subscription-fixture', model: 'child-model', reasoningEffort: 'xhigh' };
 
@@ -28,28 +28,15 @@ function* textReply(text) {
   yield { type: 'finish', reason: { kind: 'stop' } };
 }
 
-if (needsElectron && process.env.DSH_NODE_EXECUTABLE) {
+if (executable) {
   test('offline subagent route integration under the selected Electron runtime', () => {
-    const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
-    delete env.NODE_TEST_CONTEXT;
-    const result = spawnSync(process.env.DSH_NODE_EXECUTABLE, ['--test', fileURLToPath(import.meta.url)], {
-      env, encoding: 'utf8', timeout: 45_000, windowsHide: true,
-    });
-    if (result.error) throw result.error;
-    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+    runDshIntegrationFile(executable, import.meta.url, 45_000);
   });
 } else {
-  const requireDsh = runtime && !needsElectron ? createRequire(join(runtime, 'package.json')) : createRequire(import.meta.url);
   const dsh = name => requireDsh(`@deepseek-ai/dsh-${name}`);
-  const unavailable = needsElectron ? 'DSH_NODE_EXECUTABLE is required to read the ASAR' :
-    ['cordis', 'dsh-scope', 'dsh-tool-subagent', ...DSH_MODULES.map(name => `dsh-${name}`)]
-      .find((name) => {
-        try { requireDsh.resolve(`@deepseek-ai/${name}`); return false; }
-        catch (error) { if (error.code !== 'MODULE_NOT_FOUND') throw error; return true; }
-      });
 
   test('native spawn and seeded fork use the validated human route, including their first own request header',
-    { skip: unavailable && `installed DSH required (${unavailable})`, timeout: 25_000 }, async (t) => {
+    { skip, timeout: 25_000 }, async (t) => {
       const { Context } = requireDsh('@deepseek-ai/cordis');
       const { createScope, bindScopeParent } = dsh('scope');
       const { LlmAdapter, createUserMessage } = dsh('llm');

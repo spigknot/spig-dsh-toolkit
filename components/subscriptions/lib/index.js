@@ -1,6 +1,6 @@
 import { createCliAdapter } from "./antigravity-cli-adapter.js";
 import { createAcpTransport } from "./antigravity-acp-transport.js";
-import { registerAdapterWithJournal } from "./lifecycle-journal.js";
+import { agyBudgetLog, registerAdapterWithJournal } from "./lifecycle-journal.js";
 import { agyPromptGuard, agyRouteFix, agyToolBridge, setAgyToolBridge, agyTransport, debugLog, listAgyModels, readAgyUsage, readAgyVersion, onAgyTransportChange, setAgyPromptGuard, setAgyRouteFix, setAgyTransport } from "./antigravity-cli-local.js";
 import z from "@deepseek-ai/schemastery";
 import * as llm from "@deepseek-ai/dsh-llm";
@@ -13405,7 +13405,7 @@ function apply(ctx, config) {
 				} catch {}
 				return undefined;
 			};
-			const acpTransport = createAcpTransport({ root: dshHomePath("plugins", "subscriptions", "agy-acp"), onWarn });
+			const acpTransport = createAcpTransport({ root: dshHomePath("plugins", "subscriptions", "agy-acp"), onWarn, onBudget: agyBudgetLog });
 			ctx.effect(() => {
 				const unlisten = onAgyTransportChange(mode => { if (mode === "compaction") void acpTransport.closeLive(); });
 				return () => { unlisten(); return acpTransport.disposeAll(); };

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, realpath, writeFile as fsWriteFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { AGY_TEXT_LIMITS, measureAgyText, utf8Bytes as utf8 } from './antigravity-budget.js';
+import { emitAgyBudget, noopBudget } from './antigravity-budget-metrics.js';
 import { AgyCliError, finalPrompt, renderPrompt, splitPrompt } from './antigravity-cli-local.js';
 
 const ARCHIVE_FILENAME = /^agy-(?:context|tool-results)-[a-f\d-]{36}\.md$/;
@@ -261,8 +262,9 @@ async function offloadToolResults({ context, renderContext, contextDir, limitByt
 	if (!chosen || utf8(renderContext(chosen.nextContext)) > limitBytes) return undefined;
 
 	signal?.throwIfAborted();
+	const markdown = chosen.markdown();
 	try {
-		const stored = await storeArchive(archivePath, chosen.markdown(), directory, maxArchiveFiles, writeFile);
+		const stored = await storeArchive(archivePath, markdown, directory, maxArchiveFiles, writeFile);
 		if (!stored) {
 			warn(onWarn, 'Oversized Antigravity tool results could not be archived (archive file quota reached).');
 			return undefined;
@@ -274,7 +276,7 @@ async function offloadToolResults({ context, renderContext, contextDir, limitByt
 	if (chosen.totalTruncated > 0) {
 		warn(onWarn, `Antigravity tool results archive byte limit omitted ${chosen.totalTruncated} trailing byte(s).`);
 	}
-	return { context: chosen.nextContext, archivePath };
+	return { context: chosen.nextContext, archivePath, archiveBytes: utf8(markdown), toolResults: chosen.stubs.size, truncated: chosen.totalTruncated > 0 };
 }
 
 // ---------------------------------------------------------------------------
@@ -445,7 +447,7 @@ function budgetError(reason, { floor, limitBytes, detail }) {
 	return new AgyCliError(`Antigravity could not plan a prompt within ${limitBytes} UTF-8 bytes (${detail}); nothing was sent.`, 'INVALID_REQUEST', { reason, limitBytes });
 }
 
-async function pageCurrentTask({ prompt, turns, last, contextDir, limitBytes, archiveLimitBytes, maxArchiveFiles, writeFile, reader, fix, header, onWarn, signal }) {
+async function pageCurrentTask({ prompt, turns, last, contextDir, limitBytes, archiveLimitBytes, maxArchiveFiles, writeFile, reader, fix, header, onWarn, signal, metrics }) {
 	const older = prompt.history.slice(0, turns[last]);
 	const pool = [...prompt.history.slice(turns[last]), ...prompt.context.map((part) => ({ ...part, tail: true }))];
 	const units = taskUnits(pool);
@@ -504,7 +506,10 @@ async function pageCurrentTask({ prompt, turns, last, contextDir, limitBytes, ar
 			.filter(({ unit }) => decisions.get(unit) !== 'inline')
 			.map(({ unit, index }) => ({ title: unit.section, parts: unit.parts, order: oldTurns.length + index }));
 		const archive = planTaskArchive([...moved.reverse(), ...[...oldTurns].reverse()], archiveLimitBytes);
-		if (archive === undefined) throw budgetError('archive-unavailable', { floor, limitBytes, detail: 'nothing fits within the archive byte limit' });
+		if (archive === undefined) {
+			metrics.reasonCode = 'archive-byte-limit';
+			throw budgetError('archive-unavailable', { floor, limitBytes, detail: 'nothing fits within the archive byte limit' });
+		}
 		const text = render(composeTask({ pointer, standing, units, decisions, stored: archive.stored }));
 		if (utf8(text) <= limitBytes) {
 			signal?.throwIfAborted();
@@ -515,10 +520,19 @@ async function pageCurrentTask({ prompt, turns, last, contextDir, limitBytes, ar
 				if (error?.name === 'AbortError') throw error;
 				throw budgetError('archive-unavailable', { floor, limitBytes, detail: error?.code ?? 'archive I/O failed' });
 			}
-			if (!stored) throw budgetError('archive-unavailable', { floor, limitBytes, detail: 'archive file quota reached' });
+			if (!stored) {
+				metrics.reasonCode = 'archive-file-quota';
+				throw budgetError('archive-unavailable', { floor, limitBytes, detail: 'archive file quota reached' });
+			}
+			metrics.archiveBytes += utf8(archive.markdown);
+			metrics.archivesCreated += 1;
+			metrics.essentialBytes = floor;
+			metrics.reasonCode = archive.omitted ? 'archive-byte-limit' : 'archive-created';
 			const modes = [...decisions.values()];
 			const inline = modes.filter((mode) => mode === 'inline').length;
 			const stubbed = modes.filter((mode) => mode === 'stub').length;
+			metrics.trimmedCounts = { turns: oldTurns.length, items: movable.length - inline - stubbed,
+				toolResults: movable.reduce((count, unit) => count + (decisions.get(unit) === 'inline' ? 0 : unit.parts.filter((part) => part.tool).length), 0) };
 			warn(onWarn, `Antigravity request did not fit ${limitBytes} UTF-8 bytes; kept the request, its instructions and the newest ${inline + stubbed} item(s) of the current task inline (${stubbed} with their results moved), moved ${movable.length - inline - stubbed} earlier item(s) and ${oldTurns.length} older turn(s) out of the prompt, all in one archive${archive.omitted ? ` (${archive.omitted} section(s) omitted by the archive byte limit)` : ''}.`);
 			return { text, archivePath };
 		}
@@ -530,7 +544,29 @@ async function pageCurrentTask({ prompt, turns, last, contextDir, limitBytes, ar
 }
 
 /** Deliver already-selected ACP messages; the caller owns incremental prefix selection. */
-export async function deliverAcpContext(request, { contextDir, incremental = false, onWarn, writeFile = fsWriteFile, limitBytes = AGY_TEXT_LIMITS.acp, archiveLimitBytes = 2_000_000, maxArchiveFiles = 32, fix = false, bridge, nativeRead, signal } = {}) {
+export async function deliverAcpContext(request, { onBudget = noopBudget, incremental = false, limitBytes = AGY_TEXT_LIMITS.acp, retryAttempt = 0, ...delivery } = {}) {
+	const startedAt = Date.now();
+	const metrics = { archiveBytes: 0, archivesCreated: 0 };
+	const report = (outcome, reasonCode, deliveredTextBytes, essentialBytes) => emitAgyBudget(onBudget, {
+		transport: 'acp', stage: 'context-delivery', outcome, reasonCode, limitBytes, incremental, retryAttempt, startedAt,
+		fullTextBytes: metrics.fullTextBytes, deliveredTextBytes, essentialBytes, trimmedCounts: metrics.trimmedCounts,
+		archiveBytes: metrics.archiveBytes, archivesCreated: metrics.archivesCreated,
+	});
+	try {
+		const result = await planAcpDelivery(request, { ...delivery, incremental, limitBytes }, metrics);
+		report(metrics.reasonCode === undefined ? 'normal' : 'adapted', metrics.reasonCode ?? 'fits', utf8(result.text), metrics.essentialBytes);
+		return result;
+	} catch (error) {
+		if (error?.code === 'INVALID_REQUEST' && metrics.fullTextBytes > limitBytes) {
+			const reasonCode = error.reason === 'essential' ? 'essential-over-limit'
+				: error.reason === 'archive-unavailable' ? metrics.reasonCode ?? 'archive-unavailable' : 'budget-over-limit';
+			report('rejected', reasonCode, 0, error.essentialBytes);
+		}
+		throw error;
+	}
+}
+
+async function planAcpDelivery(request, { contextDir, incremental, onWarn, writeFile = fsWriteFile, limitBytes, archiveLimitBytes = 2_000_000, maxArchiveFiles = 32, fix = false, bridge, nativeRead, signal }, metrics) {
 	signal?.throwIfAborted();
 	// With the DSH tool bridge, history shows calls and results in the bridge
 	// format; the header opens a new agy session only (an incremental turn
@@ -546,7 +582,9 @@ export async function deliverAcpContext(request, { contextDir, incremental = fal
 	let activeContext = prompt.context;
 	let render = renderFor(activeContext);
 	const text = render();
-	if (measureAgyText(text, 'acp', limitBytes).fits) return { text };
+	const { textBytes, fits } = measureAgyText(text, 'acp', limitBytes);
+	metrics.fullTextBytes = textBytes;
+	if (fits) return { text };
 
 	const turns = incremental ? [0] : historyTurns(prompt.history, prompt.activeTurn);
 	const last = turns.length - 1;
@@ -572,6 +610,10 @@ export async function deliverAcpContext(request, { contextDir, incremental = fal
 			prompt = { ...prompt, history: [...olderHistory, ...offloaded.context.slice(0, splitAt)] };
 			activeContext = offloaded.context.slice(splitAt);
 			toolArchivePath = offloaded.archivePath;
+			metrics.archiveBytes += offloaded.archiveBytes;
+			metrics.archivesCreated += 1;
+			metrics.trimmedCounts = { toolResults: offloaded.toolResults };
+			metrics.reasonCode = offloaded.truncated ? 'archive-byte-limit' : 'archive-created';
 			render = renderFor(activeContext);
 			bytes = utf8(render(turns[last]));
 		}
@@ -579,12 +621,13 @@ export async function deliverAcpContext(request, { contextDir, incremental = fal
 	if (bytes > limitBytes) {
 		// Offloading results was not enough: the rest of the active span is still
 		// too large. Page the current task from the untouched split.
-		return pageCurrentTask({ prompt: split, turns, last, contextDir, limitBytes, archiveLimitBytes, maxArchiveFiles, writeFile, reader, fix, header, onWarn, signal });
+		return pageCurrentTask({ prompt: split, turns, last, contextDir, limitBytes, archiveLimitBytes, maxArchiveFiles, writeFile, reader, fix, header, onWarn, signal, metrics });
 	}
 	if (toolArchivePath && utf8(render()) <= limitBytes) {
 		return { text: render(), archivePath: toolArchivePath };
 	}
 	let reason = 'no context directory';
+	let archiveReason = 'history-trimmed';
 	if (contextDir && !reader) reason = 'no tool on this route can read an archive';
 	if (contextDir && reader) {
 		try {
@@ -605,17 +648,26 @@ export async function deliverAcpContext(request, { contextDir, incremental = fal
 					reason = 'archive file quota reached';
 					signal?.throwIfAborted();
 					if (await storeArchive(archivePath, archive.markdown, directory, maxArchiveFiles, writeFile)) {
+						metrics.archiveBytes += utf8(archive.markdown);
+						metrics.archivesCreated += 1;
+						metrics.trimmedCounts = { ...metrics.trimmedCounts, turns: cutoff };
+						metrics.reasonCode = archive.omitted ? 'archive-byte-limit' : metrics.reasonCode ?? 'archive-created';
 						if (archive.omitted) warn(onWarn, `Antigravity archive byte limit omitted ${archive.omitted} older turn(s).`);
 						return toolArchivePath ? { text: hybrid, archivePath, toolArchivePath } : { text: hybrid, archivePath };
 					}
-				}
+					archiveReason = 'archive-file-quota';
+				} else archiveReason = 'archive-byte-limit';
 			}
 		} catch (error) {
 			if (error?.name === 'AbortError') throw error;
 			reason = error?.code ?? 'archive I/O failed';
+			archiveReason = 'archive-unavailable';
 		}
 	}
 	warn(onWarn, `Older Antigravity history could not be archived (${reason}); delivering the latest context and active request.`);
-	const delivered = render(turns[firstThatFits(last, (cutoff) => render(turns[cutoff]), limitBytes)]);
+	const cutoff = firstThatFits(last, (index) => render(turns[index]), limitBytes);
+	metrics.reasonCode = archiveReason;
+	metrics.trimmedCounts = { ...metrics.trimmedCounts, turns: cutoff };
+	const delivered = render(turns[cutoff]);
 	return toolArchivePath ? { text: delivered, archivePath: toolArchivePath } : { text: delivered };
 }

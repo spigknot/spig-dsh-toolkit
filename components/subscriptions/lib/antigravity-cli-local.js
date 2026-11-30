@@ -20,6 +20,7 @@ import { join } from 'node:path';
 import { bridgeHeader, bridgeTag, serializeToolsCompact, shouldBridge } from './antigravity-tool-bridge.js';
 import { ANTIGRAVITY_TIMEOUTS, formatTimeoutDiagnostic } from './antigravity-timeouts.js';
 import { AGY_TEXT_LIMITS, measureAgyText, utf8Bytes } from './antigravity-budget.js';
+import { emitAgyBudget, noopBudget } from './antigravity-budget-metrics.js';
 
 /**
  * Permission resources granted to the Antigravity engine: file reads and web
@@ -721,7 +722,7 @@ function parseStreamResult(stdout) {
  * @param options - spawn implementation, binary name, time limits, and the
  *   route-fix reader; injectable for tests.
  */
-export function createAgy({ spawn = nodeSpawn, bin = defaultBin(), timeoutMs = ANTIGRAVITY_TIMEOUTS.cliTotalMaxMs, modelsTimeoutMs = ANTIGRAVITY_TIMEOUTS.auxiliaryMs, fixOf = () => agyFixEnabled, guardOf = () => agyGuardEnabled, bridgeOf = () => agyBridgeEnabled, catalogMaxBytes } = {}) {
+export function createAgy({ spawn = nodeSpawn, bin = defaultBin(), timeoutMs = ANTIGRAVITY_TIMEOUTS.cliTotalMaxMs, modelsTimeoutMs = ANTIGRAVITY_TIMEOUTS.auxiliaryMs, fixOf = () => agyFixEnabled, guardOf = () => agyGuardEnabled, bridgeOf = () => agyBridgeEnabled, catalogMaxBytes, onBudget = noopBudget } = {}) {
 	let listed;
 	let listedAt = 0;
 	async function listModels({ signal } = {}) {
@@ -741,13 +742,18 @@ export function createAgy({ spawn = nodeSpawn, bin = defaultBin(), timeoutMs = A
 		const fix = fixOf() !== false;
 		const guard = guardOf() !== false;
 		const journal = { model, fix, guard, purpose, workspaceDir };
-		let tmp;
+		const budgetEvent = (outcome, reasonCode, { fullTextBytes, essentialBytes, deliveredTextBytes = 0, retryAttempt } = {}) =>
+			emitAgyBudget(onBudget, { transport: 'stream-json', stage: 'cli-prompt', outcome, reasonCode, limitBytes: MAX_AGY_PROMPT_BYTES,
+				fullTextBytes, essentialBytes, deliveredTextBytes, retryAttempt, startedAt });
+		let tmp, sentBytes;
 		try {
 			signal?.throwIfAborted();
 			const failed = purpose !== 'compaction' && takeRecoveryFailure(sessionId, signal);
 			if (failed) {
+				const quota = failed.code === 'RATE_LIMIT' || failed.status === 429;
+				budgetEvent('rejected', quota ? 'compaction-quota' : 'compaction-failed', { retryAttempt: 1 });
 				const cause = `The conversation history could not be compacted to fit this route: ${failed.message}. Any summary already made was kept. Nothing was sent.`;
-				throw failed.code === 'RATE_LIMIT' || failed.status === 429
+				throw quota
 					? new AgyCliError(cause, 'RATE_LIMIT', { status: failed.status ?? 429, providerRetryAfterMs: failed.providerRetryAfterMs })
 					: new AgyCliError(cause, 'INVALID_REQUEST');
 			}
@@ -770,18 +776,21 @@ export function createAgy({ spawn = nodeSpawn, bin = defaultBin(), timeoutMs = A
 			if (guard && !fits) {
 				const detail = `Antigravity CLI prompt is ${textBytes} UTF-8 bytes; this route sends at most ${limitBytes} because agy silently drops the tail of a longer message. Nothing was sent.`;
 				if (purpose === 'compaction') {
+					budgetEvent('rejected', 'compaction-input-over-limit', { fullTextBytes: textBytes });
 					throw new AgyCliError(`${detail} The history region chosen for summarization does not fit this route.`, 'INVALID_REQUEST');
 				}
 				const { minimumBytes, policyBytes, hasPrefix } = cliPromptFloors(parts, list, fix, bridge?.header);
 				if (minimumBytes > limitBytes) {
+					budgetEvent('rejected', 'essential-over-limit', { fullTextBytes: textBytes, essentialBytes: minimumBytes });
 					throw new AgyCliError(`${detail} The current request with its instructions alone is ${minimumBytes} UTF-8 bytes, so compacting the history cannot help: shorten the request or use another route.`, 'INVALID_REQUEST');
 				}
 				if (policyBytes > limitBytes || !hasPrefix) {
+					budgetEvent('rejected', 'active-trajectory-over-limit', { fullTextBytes: textBytes, essentialBytes: minimumBytes });
 					throw new AgyCliError(`${detail} The active trajectory requires ${policyBytes} UTF-8 bytes under CLI policy (essential text: ${minimumBytes}); there is no recoverable history reduction. Use another route or start a smaller task.`, 'INVALID_REQUEST');
 				}
+				budgetEvent('rejected', 'compaction-required', { fullTextBytes: textBytes, essentialBytes: minimumBytes });
 				throw new AgyCliError(`${detail} The conversation history must be compacted first.`, AGY_PROMPT_TOO_LARGE, { promptBytes: journal.promptBytes, minimumBytes });
 			}
-			journal.promptTail = prompt.slice(-200);
 			tmp = await mkdtemp(join(tmpdir(), 'dsh-agy-'));
 			// Neither big payload touches argv: Windows caps a command line near
 			// 32 KB, and a long session overflows it (spawn ENAMETOOLONG) before the
@@ -798,6 +807,8 @@ export function createAgy({ spawn = nodeSpawn, bin = defaultBin(), timeoutMs = A
 				args.push('--add-dir', workspaceDir);
 				cwd = workspaceDir;
 			}
+			sentBytes = textBytes;
+			budgetEvent(fits ? 'normal' : 'bypass', fits ? 'fits' : 'guard-disabled', { fullTextBytes: textBytes, deliveredTextBytes: textBytes });
 			const { stdout, stderr } = await runProcess(spawn, args, { signal, cwd, timeoutMs, stdin: `${streamTurn(prompt)}\n`, doneWhen: hasResultLine });
 			const payload = parseStreamResult(stdout);
 			if (payload.status !== undefined && payload.status !== 'SUCCESS') {
@@ -810,7 +821,7 @@ export function createAgy({ spawn = nodeSpawn, bin = defaultBin(), timeoutMs = A
 			const text = typeof payload.response === 'string' ? payload.response : '';
 			if (text.trim().length === 0) throw new AgyCliError('Antigravity CLI returned an empty answer', 'EMPTY_RESPONSE');
 			const usage = payload.usage;
-			await debugLog({ ...journal, ms: Date.now() - startedAt, responseBytes: Buffer.byteLength(text, 'utf8'), responseHead: text.slice(0, 200) });
+			await debugLog({ ...journal, ms: Date.now() - startedAt, responseBytes: Buffer.byteLength(text, 'utf8') });
 			return {
 				text,
 				...(bridge === undefined ? {} : { bridge: { tag: bridge.tag, tools: bridge.names } }),
@@ -823,7 +834,12 @@ export function createAgy({ spawn = nodeSpawn, bin = defaultBin(), timeoutMs = A
 				} })
 			};
 		} catch (error) {
-			await debugLog({ ...journal, ms: Date.now() - startedAt, failure: { code: error?.code, message: String(error?.message ?? error).slice(0, 300) } });
+			if (purpose === 'compaction' && error?.code === 'RATE_LIMIT' && sentBytes !== undefined) {
+				budgetEvent('rejected', 'compaction-quota', { fullTextBytes: sentBytes, deliveredTextBytes: sentBytes });
+			}
+			const code = [AGY_PROMPT_TOO_LARGE, 'ABORTED', 'AUTH', 'EMPTY_REQUEST', 'EMPTY_RESPONSE', 'INVALID_REQUEST',
+				'NO_ADAPTER', 'RATE_LIMIT', 'TIMEOUT', 'UNSUPPORTED_CONTENT'].includes(error?.code) ? error.code : 'ANTIGRAVITY_CLI';
+			await debugLog({ ...journal, ms: Date.now() - startedAt, failure: { code } });
 			throw error;
 		} finally {
 			if (tmp !== undefined) await rm(tmp, { recursive: true, force: true }).catch(() => {});

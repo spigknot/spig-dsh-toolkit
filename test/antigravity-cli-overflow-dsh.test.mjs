@@ -7,13 +7,11 @@
  * under the DSH executable, which can read the archive.
  */
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { dshIntegrationRuntime, runDshIntegrationFile } from '../scripts/strict-integration.mjs';
 import { createCliAdapter } from '../components/subscriptions/lib/antigravity-cli-adapter.js';
 import { createAgy, MAX_AGY_PROMPT_BYTES } from '../components/subscriptions/lib/antigravity-cli-local.js';
 import { installAgyOverflowRecovery } from '../components/subscriptions/lib/antigravity-cli-recovery.js';
@@ -25,21 +23,8 @@ const packages = [
 	'llm', 'agent', 'agent-loop', 'tools', 'system-prompt', 'session-projection',
 	'session', 'token-meter', 'tool-executor-native', 'compaction-basic'
 ];
-const runtime = process.env.DSH_INSTALL_DIR;
-const needsElectron = runtime?.includes('.asar') && !process.versions.electron;
-const requireDsh = runtime ? createRequire(join(runtime, 'package.json')) : createRequire(import.meta.url);
+const { executable, requireDsh, skip } = dshIntegrationRuntime(['@deepseek-ai/cordis', ...packages.map(name => `@deepseek-ai/dsh-${name}`)]);
 const AGY_VISIBLE_BYTES = 192_000;
-
-function missingPackage() {
-	for (const name of ['@deepseek-ai/cordis', ...packages.map((name) => `@deepseek-ai/dsh-${name}`)]) {
-		try {
-			requireDsh.resolve(name);
-		} catch (error) {
-			if (error.code === 'MODULE_NOT_FOUND') return name;
-			throw error;
-		}
-	}
-}
 
 const scenarios = [
 	['a long history is compacted through the CLI itself and the current request is answered', false],
@@ -49,18 +34,13 @@ const scenarios = [
 	['a chosen compaction model summarizes the history instead of the CLI, in one round', true, 'routed']
 ];
 
-if (needsElectron && process.env.DSH_NODE_EXECUTABLE) {
+if (executable) {
 	test('DSH overflow recovery (re-run under the DSH runtime)', () => {
-		const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
-		delete env.NODE_TEST_CONTEXT;
-		const result = spawnSync(process.env.DSH_NODE_EXECUTABLE, ['--test', fileURLToPath(import.meta.url)], { env, encoding: 'utf8', timeout: 60_000, windowsHide: true });
-		if (result.error) throw result.error;
-		assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+		runDshIntegrationFile(executable, import.meta.url, 60_000);
 	});
 } else {
-	const missing = missingPackage();
 	for (const [scenario, trailingContext, mode] of scenarios) {
-		test(scenario, { skip: missing && `requires installed DSH packages (missing ${missing})`, timeout: 30_000 }, async (t) => {
+		test(scenario, { skip, timeout: 30_000 }, async (t) => {
 			const dsh = (name) => requireDsh(`@deepseek-ai/dsh-${name}`);
 			const { Context } = requireDsh('@deepseek-ai/cordis');
 			const { LlmAdapter, LlmError, createUserMessage } = dsh('llm');
@@ -92,10 +72,12 @@ if (needsElectron && process.env.DSH_NODE_EXECUTABLE) {
 			}
 			const sent = [];
 			const summaries = [];
+			let quotaExhausted = mode === 'quota';
 			const failures = [];
 			const warnings = [];
 			const facts = ['FACT=cobalt-river-7729', 'FACT=amber-gate-4410'];
 			const current = 'CURRENT=ivory-kite-1349';
+			const afterReset = 'CURRENT=quota-reset-2718';
 			const factsIn = (text) => [...new Set(text.match(/FACT=[a-z0-9-]+/gu) ?? [])];
 			const transport = createAgy({ bin: 'fixture-cli', spawn(_bin, args) {
 				const child = new EventEmitter();
@@ -113,7 +95,7 @@ if (needsElectron && process.env.DSH_NODE_EXECUTABLE) {
 					// What agy 1.5.16 actually lets the model see.
 					const visible = bytes.subarray(0, AGY_VISIBLE_BYTES).toString('utf8');
 					let response;
-					if (mode === 'quota' && visible.includes('acting as a compaction engine')) {
+					if (quotaExhausted && visible.includes('acting as a compaction engine')) {
 						summaries.push({ bytes: bytes.length, current: text.includes(current) });
 						// What agy 1.5.16 prints for an exhausted quota (captured from a real run).
 						child.stdout.end(`${JSON.stringify({ event: 'result', result: { status: 'ERROR', response: '', error: 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 107h16m44s.', finished_reason: 'error' } })}\n`);
@@ -127,7 +109,9 @@ if (needsElectron && process.env.DSH_NODE_EXECUTABLE) {
 						const tag = /<(dsh_tc_[0-9a-f]{12})>\{"name":"TOOL_NAME"/u.exec(text)?.[1];
 						response = mode === 'tools' && toolResults.length === 0
 							? ['fixture_first', 'fixture_second'].map((name) => `<${tag}>${JSON.stringify({ name, arguments: {} })}</${tag}>`).join('\n')
-							: `${factsIn(visible).join(' ')} ${current}`;
+							: `${factsIn(visible).join(' ')} ${visible.includes(afterReset) ? afterReset : current}`;
+					} else if (visible.includes(afterReset)) {
+						response = `${factsIn(visible).join(' ')} ${afterReset}`;
 					} else if (visible.includes('Remember')) {
 						response = 'Noted.';
 					} else {
@@ -241,7 +225,18 @@ if (needsElectron && process.env.DSH_NODE_EXECUTABLE) {
 				assert.match(reason.error.message, /Resets in 107h16m44s/u);
 				assert.ok(sent.every((bytes) => bytes <= MAX_AGY_PROMPT_BYTES), `a prompt above the ceiling reached the CLI: ${sent.join(', ')}`);
 				assert.equal(summaries.length, 1, 'one summary attempt, no loop');
-				assert.deepEqual(failures, ['ANTIGRAVITY_PROMPT_TOO_LARGE', 'RATE_LIMIT', 'RATE_LIMIT'], 'refusal, failed summary, then the reported cause');
+				assert.deepEqual(failures, ['ANTIGRAVITY_PROMPT_TOO_LARGE', 'RATE_LIMIT', 'RATE_LIMIT'], 'refusal, failed summary, then a same-step report with no second send');
+				assert.equal(sent.length, facts.length + 1, 'the only additional wire send was the failed summarizer');
+
+				quotaExhausted = false;
+				const replacement = `Answer the new request with both facts and ${afterReset}.`;
+				await turn(replacement);
+				assert.equal(lastTurnEnd()?.reason?.kind, 'completed', JSON.stringify(lastTurnEnd()?.reason));
+				assert.equal(summaries.length, 2, 'the changed request can compact once quota is restored');
+				assert.equal(sent.length, facts.length + 3, 'one successful summary and one answer after quota reset');
+				assert.ok(sent.every(bytes => bytes <= MAX_AGY_PROMPT_BYTES));
+				const reply = agent.session.deriveMessages().at(-1).content.map(block => block.text).join('');
+				assert.equal(reply, `${facts.join(' ')} ${afterReset}`);
 				return;
 			}
 			assert.equal(reason?.kind, 'completed', `turn failed: ${JSON.stringify(reason)}; warnings=${warnings.join(' | ')}; failures=${failures.join(',')}`);

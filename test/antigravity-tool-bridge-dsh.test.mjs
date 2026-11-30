@@ -8,45 +8,25 @@
  * under the DSH executable, which can read the archive.
  */
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { dshIntegrationRuntime, runDshIntegrationFile } from '../scripts/strict-integration.mjs';
 import { createCliAdapter } from '../components/subscriptions/lib/antigravity-cli-adapter.js';
 import { createAgy } from '../components/subscriptions/lib/antigravity-cli-local.js';
 
 const packages = ['llm', 'agent', 'agent-loop', 'tools', 'system-prompt', 'session-projection', 'session', 'token-meter', 'tool-executor-native'];
-const runtime = process.env.DSH_INSTALL_DIR;
-const needsElectron = runtime?.includes('.asar') && !process.versions.electron;
-const requireDsh = runtime ? createRequire(join(runtime, 'package.json')) : createRequire(import.meta.url);
+const { executable, requireDsh, skip } = dshIntegrationRuntime(['@deepseek-ai/cordis', ...packages.map(name => `@deepseek-ai/dsh-${name}`)]);
 
-function missingPackage() {
-	for (const name of ['@deepseek-ai/cordis', ...packages.map((name) => `@deepseek-ai/dsh-${name}`)]) {
-		try {
-			requireDsh.resolve(name);
-		} catch (error) {
-			if (error.code === 'MODULE_NOT_FOUND') return name;
-			throw error;
-		}
-	}
-}
-
-if (needsElectron && process.env.DSH_NODE_EXECUTABLE) {
+if (executable) {
 	test('DSH tool bridge (re-run under the DSH runtime)', () => {
-		const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
-		delete env.NODE_TEST_CONTEXT;
-		const result = spawnSync(process.env.DSH_NODE_EXECUTABLE, ['--test', fileURLToPath(import.meta.url)], { env, encoding: 'utf8', timeout: 60_000, windowsHide: true });
-		if (result.error) throw result.error;
-		assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+		runDshIntegrationFile(executable, import.meta.url, 60_000);
 	});
 } else {
-	const missing = missingPackage();
-	test('a bridged call is executed by DSH and its real result reaches the next step', { skip: missing && `requires installed DSH packages (missing ${missing})`, timeout: 30_000 }, async (t) => {
+	test('a bridged call is executed by DSH and its real result reaches the next step', { skip, timeout: 30_000 }, async (t) => {
 		const dsh = (name) => requireDsh(`@deepseek-ai/dsh-${name}`);
 		const { Context } = requireDsh('@deepseek-ai/cordis');
 		const { LlmAdapter, LlmError, createUserMessage } = dsh('llm');

@@ -137,4 +137,5 @@ test('index.js imports external Antigravity and lifecycle modules directly', () 
 	]) {
 		assert.ok(head.includes(spec), `index.js must import ${spec} from its external single-source module`);
 	}
+	assert.match(bundle, /createAcpTransport\(\{[^\n]+onBudget: agyBudgetLog/u, 'the mounted route must use the structured journal sink');
 });

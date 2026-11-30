@@ -156,6 +156,25 @@ test('cancelling during an invalid bridge reply prevents the corrective RPC', as
 	assert.equal(f.prompts.length, 1);
 });
 
+test('the final send guard blocks denied-native feedback on an incremental prompt with a smaller ceiling', async (t) => {
+	const root = await fs.mkdtemp(path.join(os.tmpdir(), 'spig-acp-corrective-ceiling-'));
+	const prompts = [];
+	const make = (limitBytes, reply) => createAcpTransport({ root, limitBytes, modeOf: () => 'acp',
+		fallback: async function* () { throw new Error('fallback must not run'); },
+		clientFactory: () => ({ alive: true, async initialize() {}, async newSession() { return 'agy-seeded'; },
+			async loadSession() { return true; }, async *prompt({ text }) { prompts.push(text); yield* textChunks(reply); }, dispose() {} }) });
+	const seed = make(150_000, 'seeded');
+	const resumed = make(200, ACP_DENIED_ANSWER);
+	t.after(async () => { await seed.disposeAll(); await resumed.disposeAll(); await fs.rm(root, { recursive: true, force: true }); });
+	const first = ask('first request');
+	const options = { sessionId: 'correction-ceiling', model: 'gemini-3-flash', tools };
+	await collect(seed.stream({ ...options, messages: [first] }));
+	await seed.disposeAll();
+	await assert.rejects(collect(resumed.stream({ ...options, messages: [first, { role: 'assistant', content: 'seeded' }, ask('continue')] })), { code: 'INVALID_REQUEST' });
+	assert.equal(prompts.length, 2, 'the initial and incremental requests are sent, but the corrective RPC is not');
+	assert.equal(prompts[1], 'continue');
+});
+
 test('denied native CLI tool triggers one corrective retry on the same ACP session', async (t) => {
 	const f = await fixture(t);
 	let calls = 0;

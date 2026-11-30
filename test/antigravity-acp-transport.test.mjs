@@ -16,15 +16,15 @@ async function fixture(t) {
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'spig-acp-transport-'));
   const {createAcpTransport}=await import('../components/subscriptions/lib/antigravity-acp-transport.js').catch(e=>{ if(e.code!=='ERR_MODULE_NOT_FOUND')throw e; return {}; });
   assert.equal(typeof createAcpTransport,'function','the ACP session router must be exported');
-  const events=[], clients=[], warnings=[]; let mode='acp', behavior, replay=true;
-  const make=() => createAcpTransport({root, modeOf:()=>mode,onWarn:m=>warnings.push(m),fallback:async function*(o){events.push(['fallback',o]);yield* emit('fallback');},clientFactory:o=>{
+  const events=[], clients=[], warnings=[], budgets=[]; let mode='acp', behavior, replay=true;
+  const make=() => createAcpTransport({root, modeOf:()=>mode,onWarn:m=>warnings.push(m),onBudget:event=>budgets.push(event),fallback:async function*(o){events.push(['fallback',o]);yield* emit('fallback');},clientFactory:o=>{
     let alive=true;
     const c={get alive(){return alive;},async initialize(){events.push(['init',o]);},async newSession({model}){events.push(['new',model]);return `agy-${clients.length}`;}, async loadSession({sessionId}){events.push(['load',sessionId]);return replay;}, async *prompt({text}){events.push(['prompt',text]);if(behavior)yield* behavior();else yield* emit('ok');},dispose(){alive=false;}};
     clients.push(c);return c;
   }});
   const transport=make(); t.after(async()=>{await transport.disposeAll();await fs.rm(root,{force:true,recursive:true});});
   const options=(messages,extra)=>({sessionId:'dsh-one',model:'gemini-4-hydrogen-low',messages,...extra});
-  return {root,events,clients,warnings,make,transport,options,setBehavior:b=>behavior=b,setReplay:b=>replay=b,setMode:m=>mode=m};
+  return {root,events,clients,warnings,budgets,make,transport,options,setBehavior:b=>behavior=b,setReplay:b=>replay=b,setMode:m=>mode=m};
 }
 
 test('incremental turn does not resend the prior history after a matching answer', async t=>{
@@ -49,6 +49,14 @@ test('restores persisted binding with replay and rebuilds if replay is absent', 
   const third=f.make();t.after(()=>third.disposeAll());
   await collect(third.stream(f.options([a,answer('ok'),b,answer('ok'),ask('third')])));
   assert.match(f.events.filter(([type])=>type==='prompt').at(-1)[1],/original/);
+  assert.deepEqual(f.budgets.filter(({ stage }) => stage === 'context-delivery' || stage === 'session/load')
+    .map(({ stage, outcome, reasonCode, incremental, retryAttempt }) => [stage, outcome, reasonCode, incremental, retryAttempt]), [
+    ['context-delivery', 'normal', 'fits', false, 0],
+    ['context-delivery', 'normal', 'fits', true, 0],
+    ['session/load', 'retry', 'acp-reload-rejected', true, 1],
+    ['context-delivery', 'normal', 'fits', false, 1],
+  ]);
+  assert.doesNotMatch(JSON.stringify(f.budgets), /original|dsh-one|agy-1/u);
 });
 
 test('prefix rewrite, model change and workspace change each rebuild',async t=>{
@@ -68,6 +76,13 @@ test('a transport failure before output falls back, including after handshake',a
   assert.equal(f.warnings.length,1);assert.equal(f.clients[0].alive,false);
   assert.match(f.warnings[0], /ACP_TRANSPORT, stage=session\/prompt.*session=[a-f0-9]{12}/u);
   assert.doesNotMatch(f.warnings[0], /PRIVATE PROMPT CONTENT/u);
+  const [decision] = f.budgets.filter(({ outcome }) => outcome === 'fallback');
+  assert.deepEqual({ ...decision, elapsedMs: 0 }, {
+    event: 'agy-budget', transport: 'stream-json', stage: 'session/prompt', outcome: 'fallback', reasonCode: 'acp-transport',
+    limitBytes: 180_000, fullTextBytes: Buffer.byteLength(local.finalPrompt('current', local.agyRouteFix())),
+    utf8Buckets: 'unknown', archiveBytes: 0, archivesCreated: 0, incremental: false, retryAttempt: 0, elapsedMs: 0,
+  });
+  assert.doesNotMatch(JSON.stringify(f.budgets), /PRIVATE PROMPT CONTENT|dsh-one/u);
 });
 
 test('never fall back on semantic failures or after the first emitted block',async t=>{
@@ -81,6 +96,24 @@ test('never fall back on semantic failures or after the first emitted block',asy
   assert.equal(f.events.filter(([type])=>type==='fallback').length,0);
 });
 
+test('CLI recovery handoff is reported on the next attempt without re-entering ACP', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'spig-acp-cli-retry-'));
+  const { createAcpTransport } = await import('../components/subscriptions/lib/antigravity-acp-transport.js');
+  const budgets = [];
+  let cliCalls = 0;
+  const transport = createAcpTransport({ root, modeOf: () => 'acp', onBudget: event => budgets.push(event),
+    clientFactory: () => ({ alive: true, async initialize() { throw failure('ACP_TRANSPORT'); }, dispose() {} }),
+    fallback: async function* () { if (++cliCalls === 1) throw failure(local.AGY_PROMPT_TOO_LARGE); yield* emit('CLI retry'); },
+  });
+  t.after(async () => { await transport.disposeAll(); await fs.rm(root, { recursive: true, force: true }); });
+  const options = { sessionId: 'PRIVATE_SESSION', messages: [ask('PRIVATE_REQUEST')] };
+  await assert.rejects(collect(transport.stream(options)), { code: local.AGY_PROMPT_TOO_LARGE });
+  assert.equal((await collect(transport.stream(options)))[1].text, 'CLI retry');
+  assert.deepEqual(budgets.map(({ stage, outcome, reasonCode, retryAttempt }) => [stage, outcome, reasonCode, retryAttempt]), [
+    ['initialize', 'fallback', 'acp-transport', 0], ['routing', 'retry', 'fallback-retry', 1],
+  ]);
+});
+
 test('compaction purpose and compaction mode bypass ACP; switching back restores the fallback',async t=>{
   const f=await fixture(t);
   f.setMode('compaction');await collect(f.transport.stream(f.options([ask('current')])));
@@ -88,6 +121,18 @@ test('compaction purpose and compaction mode bypass ACP; switching back restores
   await collect(f.transport.stream(f.options([ask('current')])));
   f.setMode('compaction');await collect(f.transport.stream(f.options([ask('current')])));
   assert.deepEqual(f.events.map(([type])=>type),['fallback','fallback','init','new','prompt','fallback']);
+});
+
+test('the default CLI fallback inherits the ACP budget sink without spawning on refusal', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'spig-acp-default-fallback-'));
+  const { createAcpTransport } = await import('../components/subscriptions/lib/antigravity-acp-transport.js');
+  const budgets = [];
+  const transport = createAcpTransport({ root, modeOf: () => 'acp', onBudget: event => budgets.push(event) });
+  t.after(async () => { await transport.disposeAll(); await fs.rm(root, { recursive: true, force: true }); });
+  await assert.rejects(collect(transport.stream({ purpose: 'compaction', messages: [ask('é'.repeat(100_000))] })), { code: 'INVALID_REQUEST' });
+  assert.deepEqual(budgets.map(({ stage, reasonCode }) => [stage, reasonCode]), [
+    ['routing', 'auxiliary'], ['cli-prompt', 'compaction-input-over-limit'],
+  ]);
 });
 
 test('uses the async chunk branch without changing the legacy run branch',async()=>{
@@ -98,12 +143,13 @@ test('uses the async chunk branch without changing the legacy run branch',async(
 test('long-session timeout at session/prompt retries ACP on a fresh session instead of falling back to CLI compaction', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'spig-acp-long-retry-'));
   const { createAcpTransport } = await import('../components/subscriptions/lib/antigravity-acp-transport.js');
-  const warnings = [], fallbacks = [], newSessions = [], prompts = [];
+  const warnings = [], fallbacks = [], newSessions = [], prompts = [], budgets = [];
   let promptAttempts = 0;
   const transport = createAcpTransport({
     root,
     modeOf: () => 'acp',
     onWarn: m => warnings.push(m),
+    onBudget: event => budgets.push(event),
     fallback: async function* (o) { fallbacks.push(o); yield* emit('fallback'); },
     clientFactory: () => ({
       alive: true,
@@ -126,18 +172,24 @@ test('long-session timeout at session/prompt retries ACP on a fresh session inst
   assert.equal(chunks.find(c => c.type === 'text-delta')?.text, 'recovered-on-acp');
   assert.equal(fallbacks.length, 0, 'must not fall back to stream-json when history exceeds CLI ceiling');
   assert.equal(newSessions.length, 2, 'must recreate ACP session on retry');
+  assert.deepEqual(budgets.map(({ stage, outcome, reasonCode, retryAttempt }) => [stage, outcome, reasonCode, retryAttempt]), [
+    ['context-delivery', 'adapted', 'archive-created', 0],
+    ['session/prompt', 'retry', 'acp-timeout', 1],
+    ['context-delivery', 'adapted', 'archive-created', 1],
+  ]);
   assert.ok(warnings.some(w => /retrying ACP on a fresh session/u.test(w) && /TIMEOUT/u.test(w) && w.includes('stage=session/prompt')));
 });
 
 test('long-session handshake rejection refuses destructive stream-json fallback without blind ACP retry', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'spig-acp-handshake-block-'));
   const { createAcpTransport } = await import('../components/subscriptions/lib/antigravity-acp-transport.js');
-  const warnings = [], fallbacks = [];
+  const warnings = [], fallbacks = [], budgets = [];
   let initCalls = 0;
   const transport = createAcpTransport({
     root,
     modeOf: () => 'acp',
     onWarn: m => warnings.push(m),
+    onBudget: event => budgets.push(event),
     fallback: async function* (o) { fallbacks.push(o); yield* emit('fallback'); },
     clientFactory: () => ({
       alive: true,
@@ -165,6 +217,10 @@ test('long-session handshake rejection refuses destructive stream-json fallback 
     },
   );
   assert.equal(initCalls, 1, 'handshake failure must not waste a blind ACP retry');
+  const [blocked] = budgets;
+  assert.deepEqual([blocked?.stage, blocked?.outcome, blocked?.reasonCode, blocked?.transport], ['initialize', 'rejected', 'fallback-over-limit', 'stream-json']);
+  assert.ok(blocked.fullTextBytes > blocked.limitBytes);
+  assert.equal(blocked.deliveredTextBytes, 0);
   assert.equal(fallbacks.length, 0, 'must not fall back to stream-json and force compaction');
   assert.ok(warnings.some(w => w.includes('stage=initialize') && w.includes('unsupported-cli-version')));
 });

@@ -6,7 +6,7 @@ import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { agyBridgeFor, buildPrompt, createAgy, parseModels, classifyFailure, parseUsage } from '../components/subscriptions/lib/antigravity-cli-local.js';
+import { agyBridgeFor, buildPrompt, createAgy, noteRecoveryFailure, parseModels, classifyFailure, parseUsage } from '../components/subscriptions/lib/antigravity-cli-local.js';
 import { streamCliResult } from '../components/subscriptions/lib/antigravity-cli-adapter.js';
 
 /** Minimal stand-in for a spawned CLI that records its argv and what it was fed on stdin. */
@@ -269,10 +269,12 @@ test('the CLI version is read once and reported', async () => {
 	assert.deepEqual(calls[0].args, ['--version']);
 });
 
-test('the opt-in journal records what was sent and what came back', async () => {
+test('the opt-in journal records sizes and failure codes without text excerpts', async () => {
 	const log = join(tmpdir(), `dsh-agy-test-${Date.now()}.log`);
+	let failure = false;
 	const { spawn } = fakeSpawn(({ stdout, child }) => {
-		stdout.end('{"event":"result","result":{"status":"SUCCESS","response":"resposta de teste"}}\n');
+		const result = failure ? { status: 'ERROR', error: 'PRIVATE_PROVIDER_FAILURE' } : { status: 'SUCCESS', response: 'PRIVATE_RESPONSE' };
+		stdout.end(`${JSON.stringify({ event: 'result', result })}\n`);
 		child.emit('close', 0);
 	});
 	const prevDebug = process.env.DSH_AGY_DEBUG;
@@ -281,14 +283,19 @@ test('the opt-in journal records what was sent and what came back', async () => 
 	process.env.DSH_AGY_DEBUG_LOG = log;
 	try {
 		const agy = createAgy({ spawn, bin: 'agy-under-test' });
-		await agy.run({ model: 'gemini-4-hydrogen', messages: [{ role: 'user', content: [{ type: 'text', text: 'pedido atual' }] }] });
-		const line = JSON.parse(readFileSync(log, 'utf8').trim().split('\n').at(-1));
+		const request = { model: 'gemini-4-hydrogen', messages: [{ role: 'user', content: [{ type: 'text', text: 'PRIVATE_PROMPT' }] }] };
+		await agy.run(request);
+		failure = true;
+		await assert.rejects(agy.run(request), { code: 'ANTIGRAVITY_CLI' });
+		const logged = readFileSync(log, 'utf8');
+		const [line, failed] = logged.trim().split('\n').map(JSON.parse);
 		assert.equal(line.model, 'gemini-4-hydrogen');
 		assert.equal(line.fix, true);
 		assert.ok(line.promptBytes > 0);
-		assert.match(line.promptTail, /pedido atual$/u);
-		assert.equal(line.responseHead, 'resposta de teste');
+		assert.equal(line.responseBytes, Buffer.byteLength('PRIVATE_RESPONSE'));
 		assert.ok(line.ms >= 0);
+		assert.deepEqual(failed.failure, { code: 'ANTIGRAVITY_CLI' });
+		assert.doesNotMatch(logged, /PRIVATE_|promptTail|responseHead/u);
 	} finally {
 		if (prevDebug === undefined) delete process.env.DSH_AGY_DEBUG;
 		else process.env.DSH_AGY_DEBUG = prevDebug;
@@ -303,13 +310,24 @@ test('oversized history raises DSH context overflow without launching the CLI', 
 		stdout.end('{"event":"result","result":{"status":"SUCCESS","response":"stale topic"}}\n');
 		child.emit('close', 0);
 	});
-	const agy = createAgy({ spawn, bin: 'agy-under-test', fixOf: () => false });
-	await assert.rejects(agy.run({ model: 'test', messages: [
+	const budget = [];
+	const agy = createAgy({ spawn, bin: 'agy-under-test', fixOf: () => false, onBudget: (event) => budget.push(event) });
+	const request = { model: 'test', messages: [
 		{ role: 'user', content: 'q' },
 		{ role: 'assistant', content: 'ó'.repeat(100_000) },
-		{ role: 'user', content: 'pedido atual' }
-	] }), { code: 'ANTIGRAVITY_PROMPT_TOO_LARGE' });
+		{ role: 'user', content: 'PRIVATE_CURRENT_REQUEST' }
+	] };
+	await assert.rejects(agy.run(request), { code: 'ANTIGRAVITY_PROMPT_TOO_LARGE' });
 	assert.equal(calls.length, 0);
+	assert.equal(budget.length, 1);
+	assert.deepEqual({ ...budget[0], elapsedMs: 0, essentialBytes: 0 }, {
+		event: 'agy-budget', transport: 'stream-json', stage: 'cli-prompt', outcome: 'rejected', reasonCode: 'compaction-required',
+		limitBytes: 180_000, fullTextBytes: Buffer.byteLength(buildPrompt(request)), essentialBytes: 0, deliveredTextBytes: 0,
+		utf8Buckets: 'unknown', archiveBytes: 0, archivesCreated: 0, incremental: false, retryAttempt: 0, elapsedMs: 0,
+	});
+	assert.ok(budget[0].essentialBytes > 0 && budget[0].essentialBytes < budget[0].limitBytes);
+	assert.ok(budget[0].elapsedMs >= 0);
+	assert.doesNotMatch(JSON.stringify(budget), /PRIVATE_CURRENT_REQUEST/u);
 });
 
 test('the answer is returned as soon as the result arrives, without waiting for agy to exit', async () => {
@@ -338,16 +356,48 @@ test('a quota error result is classified as a rate limit, not a generic failure'
 	await assert.rejects(agy.run({ model: 'test', messages: [{ role: 'user', content: 'q' }] }), (error) => error.code === 'RATE_LIMIT' && /Individual quota reached/u.test(error.message));
 });
 
+test('compaction quota is reported without repeating failure text or spawning its retry', async () => {
+	const events = [];
+	const secret = 'PRIVATE_QUOTA_ERROR';
+	const { spawn, calls } = fakeSpawn(({ stdout }) => {
+		stdout.write(`${JSON.stringify({ event: 'result', result: { status: 'ERROR', error: `${secret}: HTTP 429, quota exhausted` } })}\n`);
+	});
+	const agy = createAgy({ spawn, bin: 'agy-under-test', onBudget: (event) => {
+		events.push(event);
+		if (event.outcome === 'rejected') return Promise.reject(new Error('unavailable sink'));
+	} });
+	const options = { model: 'test', sessionId: 'PRIVATE_SESSION', signal: new AbortController().signal,
+		messages: [{ role: 'user', content: 'PRIVATE_PROMPT' }] };
+	const error = await agy.run({ ...options, purpose: 'compaction' }).catch((error) => error);
+	assert.equal(error.code, 'RATE_LIMIT');
+	assert.equal(noteRecoveryFailure(options.sessionId, error, options.signal), true);
+	await assert.rejects(agy.run(options), { code: 'RATE_LIMIT' });
+	assert.equal(calls.length, 1);
+	const quota = events.filter(({ reasonCode }) => reasonCode === 'compaction-quota');
+	assert.deepEqual(quota.map(({ outcome, retryAttempt, deliveredTextBytes }) => [outcome, retryAttempt, Boolean(deliveredTextBytes)]),
+		[['rejected', 0, true], ['rejected', 1, false]]);
+	assert.equal(quota[1].deliveredTextBytes, 0);
+	assert.doesNotMatch(JSON.stringify(events), /PRIVATE_/u);
+});
+
 test('with the long-prompt guard off the route sends everything, as before', async () => {
 	const { spawn, calls } = fakeSpawn(({ stdout, child }) => {
 		stdout.end('{"event":"result","result":{"status":"SUCCESS","response":"ok"}}\n');
 		child.emit('close', 0);
 	});
-	const agy = createAgy({ spawn, bin: 'agy-under-test', fixOf: () => false, guardOf: () => false });
-	const text = 'x'.repeat(250_000);
+	const events = [];
+	const agy = createAgy({ spawn, bin: 'agy-under-test', fixOf: () => false, guardOf: () => false,
+		onBudget: (event) => { events.push(event); return new Promise(() => {}); } });
+	const text = 'é'.repeat(130_000);
 	await agy.run({ model: 'test', messages: [{ role: 'user', content: 'q' }, { role: 'assistant', content: 'a' }, { role: 'user', content: text }] });
 	assert.equal(calls.length, 1);
-	assert.ok(JSON.parse(calls[0].stdin.trim()).message.content[0].text.endsWith(text));
+	const delivered = JSON.parse(calls[0].stdin.trim()).message.content[0].text;
+	assert.ok(delivered.endsWith(text));
+	assert.equal(events.length, 1);
+	assert.equal(events[0].outcome, 'bypass');
+	assert.equal(events[0].reasonCode, 'guard-disabled');
+	assert.equal(events[0].fullTextBytes, Buffer.byteLength(delivered));
+	assert.equal(events[0].deliveredTextBytes, events[0].fullTextBytes);
 });
 
 test('a prompt exactly at the ceiling is sent whole', async () => {
@@ -402,14 +452,22 @@ test('late bridge correction overflow does not spawn or request surface recovery
 	assert.equal(calls.length, 1, 'only the initial prompt reached stdin');
 });
 
-test('oversized auxiliary compaction input fails without requesting another compaction', async () => {
+test('the CLI distinguishes all oversized requests that cannot be compacted', async () => {
 	const { spawn, calls } = fakeSpawn(() => {});
-	const agy = createAgy({ spawn, bin: 'agy-under-test', fixOf: () => false });
-	await assert.rejects(agy.run({ model: 'test', purpose: 'compaction', messages: [
-		{ role: 'user', content: 'x'.repeat(180_000) },
-		{ role: 'user', content: 'summarize this region' }
-	] }), { code: 'INVALID_REQUEST', message: /summariz/u });
+	const events = [];
+	const agy = createAgy({ spawn, bin: 'agy-under-test', fixOf: () => false, onBudget: (event) => events.push(event) });
+	const ask = (content) => ({ role: 'user', content });
+	await assert.rejects(agy.run({ model: 'test', purpose: 'compaction', messages: [ask('x'.repeat(180_000)), ask('summarize this region')] }),
+		{ code: 'INVALID_REQUEST', message: /summariz/u });
+	await assert.rejects(agy.run({ model: 'test', messages: [ask('é'.repeat(90_001))] }), { code: 'INVALID_REQUEST' });
+	await assert.rejects(agy.run({ model: 'test', messages: [ask('current'),
+		{ role: 'assistant', content: [{ type: 'text', text: '界'.repeat(60_000) }, { type: 'tool-call', id: 'A', name: 'read', arguments: {} }] },
+		{ role: 'tool', toolCallId: 'A', content: 'result' }
+	] }), { code: 'INVALID_REQUEST' });
 	assert.equal(calls.length, 0);
+	assert.deepEqual(events.map(({ reasonCode, deliveredTextBytes }) => [reasonCode, deliveredTextBytes]), [
+		['compaction-input-over-limit', 0], ['essential-over-limit', 0], ['active-trajectory-over-limit', 0],
+	]);
 });
 
 test('without the switch the journal stays silent', async () => {

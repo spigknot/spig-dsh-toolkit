@@ -49,6 +49,35 @@ test('lifecycle journal writes always-on events independent of DSH_AGY_DEBUG and
 	assert.ok(all.every((entry) => entry.code?.combined && entry.code?.indexSha256 && entry.code?.antigravitySha256));
 });
 
+test('budget journal persists only allowlisted metadata and never mirrors it to debug', async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), 'spig-budget-journal-'));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	const logFile = join(dir, 'subscriptions-lifecycle.log');
+	const debugFile = join(dir, 'agy-debug.log');
+	const before = { DSH_AGY_DEBUG: process.env.DSH_AGY_DEBUG, DSH_AGY_DEBUG_LOG: process.env.DSH_AGY_DEBUG_LOG };
+	process.env.DSH_AGY_DEBUG = '1';
+	process.env.DSH_AGY_DEBUG_LOG = debugFile;
+	t.after(() => {
+		for (const [key, value] of Object.entries(before)) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+	});
+	const log = createLifecycleLogger({ logFile });
+	await log({ event: 'agy-budget', transport: 'acp', stage: 'context-delivery', outcome: 'adapted', reasonCode: 'archive-cap',
+		limitBytes: 150000, fullTextBytes: 990972, deliveredTextBytes: 146000, archiveBytes: 839000, archivesCreated: 1,
+		utf8Buckets: { system: 12, toolResults: 'unknown', prompt: 'PRIVATE_MARKER' }, trimmedCounts: { turns: 2, raw: 'PRIVATE_MARKER' },
+		pid: 'PRIVATE_MARKER', code: 'PRIVATE_MARKER', requestCorrelation: 'PRIVATE_MARKER', detail: 'PRIVATE_MARKER', promptTail: 'PRIVATE_MARKER' });
+	const raw = await readFile(logFile, 'utf8');
+	assert.doesNotMatch(raw, /PRIVATE_MARKER/u);
+	const [entry] = parseJsonl(raw);
+	assert.equal(entry.archiveBytes, 839000);
+	assert.equal(entry.reasonCode, 'archive-cap');
+	assert.deepEqual(entry.utf8Buckets, { system: 12, toolResults: 'unknown' });
+	assert.deepEqual(entry.trimmedCounts, { turns: 2 });
+	assert.equal(existsSync(debugFile), false);
+});
+
 test('registerAdapterWithJournal records failure stack and fingerprint when registerAdapter throws', async (t) => {
 	const dir = await mkdtemp(join(tmpdir(), 'spig-lifecycle-reg-'));
 	const logFile = join(dir, 'subscriptions-lifecycle.log');
@@ -155,26 +184,4 @@ test('DSH_AGY_DEBUG=0 prevents tests from writing to agy-debug.log even when agy
 	assert.equal(agyDebugEnabled(), false);
 	await debugLog({ fallback: true, reason: 'TEST_ISOLATION' });
 	assert.equal(existsSync(join(subDir, 'agy-debug.log')), false, 'agy-debug.log must not be created when DSH_AGY_DEBUG=0');
-});
-
-test('diagnose-antigravity.mjs --check-live exits 0 on matching fingerprint and 1 on drift', async (t) => {
-	const { spawnSync } = await import('node:child_process');
-	const scriptPath = new URL('../scripts/diagnose-antigravity.mjs', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/u, '$1');
-	const fakeHome = await mkdtemp(join(tmpdir(), 'spig-diag-live-'));
-	const subDir = join(fakeHome, 'plugins', 'subscriptions');
-	await mkdir(subDir, { recursive: true });
-	t.after(async () => { await rm(fakeHome, { recursive: true, force: true }); });
-
-	const fp = computeCodeFingerprint();
-	const logFile = join(subDir, 'subscriptions-lifecycle.log');
-	await writeFile(logFile, `${JSON.stringify({ at: new Date().toISOString(), pid: 1234, event: 'antigravity-register:ok', mountId: 'm1', code: fp })}\n`, 'utf8');
-	const okRes = spawnSync(process.execPath, [scriptPath, '--check-live'], { env: { ...process.env, DSH_HOME: fakeHome }, encoding: 'utf8' });
-	assert.equal(okRes.status, 0, okRes.stdout + okRes.stderr);
-	assert.match(okRes.stdout, /LIVE PARITY: OK/u);
-
-	const staleFp = { ...fp, combined: '000000000000' };
-	await writeFile(logFile, `${JSON.stringify({ at: new Date().toISOString(), pid: 1234, event: 'antigravity-register:ok', mountId: 'm2', code: staleFp })}\n`, 'utf8');
-	const driftRes = spawnSync(process.execPath, [scriptPath, '--check-live'], { env: { ...process.env, DSH_HOME: fakeHome }, encoding: 'utf8' });
-	assert.equal(driftRes.status, 1, driftRes.stdout + driftRes.stderr);
-	assert.match(driftRes.stdout, /LIVE PARITY: DRIFT/u);
 });

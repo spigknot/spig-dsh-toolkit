@@ -17,6 +17,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { debugLog } from './antigravity-cli-local.js';
+import { safeBudgetEvent } from './antigravity-budget-event.js';
 
 const LIB_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(LIB_DIR, '..', '..', '..');
@@ -69,13 +70,25 @@ export function computeCodeFingerprint({ libDir = LIB_DIR, repoRoot = REPO_ROOT 
 		}
 	} catch {}
 
-	const combined = shortSha256(`${packageVersion}:${indexSha256}:${antigravitySha256}`);
-	return { packageVersion, indexSha256, antigravitySha256, combined };
+	let generalConfigsSha256 = 'missing';
+	try {
+		const hash = createHash('sha256');
+		for (const name of ['src/components/general-configs.js', 'src/components/general-configs/compaction-model.js']) {
+			hash.update(`${name}\n`);
+			hash.update(readFileSync(join(repoRoot, name)));
+			hash.update('\n');
+		}
+		generalConfigsSha256 = hash.digest('hex').slice(0, 12);
+	} catch {}
+
+	const combined = shortSha256(`${packageVersion}:${indexSha256}:${antigravitySha256}:${generalConfigsSha256}`);
+	return { packageVersion, indexSha256, antigravitySha256, generalConfigsSha256, combined };
 }
 
-let cachedFingerprint;
+// Capture once at module evaluation, not on a later log after a remount.
+const loadedFingerprint = computeCodeFingerprint();
 export function loadedCodeFingerprint() {
-	return (cachedFingerprint ??= computeCodeFingerprint());
+	return loadedFingerprint;
 }
 
 export function newMountId() {
@@ -98,6 +111,13 @@ async function rotateIfNeeded(file, maxBytes) {
  */
 export function createLifecycleLogger({ logFile, maxBytes = DEFAULT_MAX_LOG_BYTES, fingerprintOf = loadedCodeFingerprint, mirrorToDebug = true } = {}) {
 	return function log(record) {
+		const budget = record?.event === 'agy-budget';
+		if (budget) {
+			record = safeBudgetEvent(record);
+			if (!record) return Promise.resolve();
+			// Do not fill the rotating lifecycle file with successful increments.
+			if (record.outcome === 'normal' && Math.random() >= 0.01) return Promise.resolve();
+		}
 		const file = typeof logFile === 'function' ? logFile() : (logFile ?? defaultLogPath());
 		const entry = {
 			at: new Date().toISOString(),
@@ -113,7 +133,7 @@ export function createLifecycleLogger({ logFile, maxBytes = DEFAULT_MAX_LOG_BYTE
 				await rotateIfNeeded(file, maxBytes);
 				await appendFile(file, line, { encoding: 'utf8', mode: 0o600 });
 			} catch {}
-			if (mirrorToDebug) {
+			if (mirrorToDebug && !budget) {
 				await debugLog({ lifecycle: entry.event, ...record, code: entry.code }).catch(() => {});
 			}
 		});
@@ -126,6 +146,7 @@ export function createLifecycleLogger({ logFile, maxBytes = DEFAULT_MAX_LOG_BYTE
 }
 
 export const lifecycleLog = createLifecycleLogger();
+export const agyBudgetLog = createLifecycleLogger({ mirrorToDebug: false });
 
 /** Wait for all queued lifecycle writes to settle (useful in tests). */
 export async function flushLifecycleLogs() {
@@ -161,14 +182,15 @@ export function mountWithLifecycleJournal(ctx, { component = 'subscriptions', ap
  * events in the always-on lifecycle journal.
  */
 export function registerAdapterWithJournal(ctx, { provider, adapter, providers, mountId = newMountId(), log = lifecycleLog }) {
-	void log({ event: `${provider}-register:begin`, provider, mountId, ...(providers ? { providers } : {}) });
+	void log({ event: `${provider}-register:begin`, component: 'subscriptions', provider, mountId, ...(providers ? { providers } : {}) });
 	let handle;
 	try {
 		handle = ctx.llm.registerAdapter([provider], adapter);
-		void log({ event: `${provider}-register:ok`, provider, mountId });
+		void log({ event: `${provider}-register:ok`, component: 'subscriptions', provider, mountId });
 	} catch (error) {
 		void log({
 			event: `${provider}-register:failed`,
+			component: 'subscriptions',
 			provider,
 			mountId,
 			error: String(error?.message ?? error).slice(0, 500),
@@ -177,7 +199,7 @@ export function registerAdapterWithJournal(ctx, { provider, adapter, providers, 
 		throw error;
 	}
 	ctx.effect?.(() => () => {
-		void log({ event: `${provider}-unmount`, provider, mountId });
+		void log({ event: `${provider}-unmount`, component: 'subscriptions', provider, mountId });
 	}, `dsh-plugin-subscriptions: ${provider} adapter lifecycle journal`);
 	return handle;
 }

@@ -219,10 +219,15 @@ test('when compaction fails, the turn ends with the real cause instead of "must 
 	const compaction = { async compactRegion() { throw quota; } };
 	let handler;
 	const ctx = { on: (_name, fn) => { handler = fn; return () => {}; }, get: (name) => (name === 'compaction' ? compaction : undefined) };
-	installAgyOverflowRecovery(ctx);
+	const events = [];
+	installAgyOverflowRecovery(ctx, { onBudget: (event) => events.push(event) });
 	const payload = { agent: { session }, turn: 1, step: 1, provider: 'antigravity', failure: { code: AGY_PROMPT_TOO_LARGE }, signal: new AbortController().signal };
 	// One retry, so the adapter can report the cause.
 	assert.deepEqual(await handler(payload, async () => 'next'), { kind: 'retry' });
+	assert.deepEqual(events.map(({ transport, stage, outcome, reasonCode }) => ({ transport, stage, outcome, reasonCode })), [
+		{ transport: 'stream-json', stage: 'cli-recovery', outcome: 'rejected', reasonCode: 'compaction-quota' },
+	]);
+	assert.doesNotMatch(JSON.stringify(events), /session-quota|Resets/u);
 	const { spawn, calls } = { calls: [], spawn: () => { throw new Error('must not start agy'); } };
 	const agy = createAgy({ spawn, bin: 'agy-under-test', fixOf: () => false });
 	const messages = session.surface.nodes.map((seq) => session.eventAt(seq).message);

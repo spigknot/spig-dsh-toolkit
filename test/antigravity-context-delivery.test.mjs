@@ -25,7 +25,15 @@ test('rejects an oversized incremental active tail after counting UTF-8 and the 
 	const request = { messages: [user('😀'.repeat(20), 'runtime-context'), user('  active request  ')] };
 	const limitBytes = Buffer.byteLength(buildPrompt(request));
 	assert.deepEqual(await deliverAcpContext(request, { incremental: true, limitBytes }), { text: buildPrompt(request) });
-	await assert.rejects(deliverAcpContext(request, { incremental: true, limitBytes, fix: true }), { code: 'INVALID_REQUEST' });
+	const events = [];
+	await assert.rejects(deliverAcpContext(request, { incremental: true, limitBytes, fix: true, onBudget: (event) => events.push(event) }), { code: 'INVALID_REQUEST' });
+	assert.equal(events.length, 1);
+	const [event] = events;
+	assert.equal(event.incremental, true);
+	assert.equal(event.outcome, 'rejected');
+	assert.equal(event.reasonCode, 'essential-over-limit');
+	assert.ok(event.essentialBytes > event.limitBytes);
+	assert.equal(event.deliveredTextBytes, 0);
 });
 
 test('archives old complete turns with a line index, keeping the newest complete turn inline', async (t) => {
@@ -40,7 +48,8 @@ test('archives old complete turns with a line index, keeping the newest complete
 		user(current), user('live clock', 'time-context'),
 	] };
 	const limitBytes = 1000;
-	const { text, archivePath } = await deliverAcpContext(request, { contextDir, limitBytes });
+	const events = [];
+	const { text, archivePath } = await deliverAcpContext(request, { contextDir, limitBytes, onBudget: (event) => events.push(event) });
 	assert.ok(isAbsolute(archivePath));
 	assert.match(text, /historical data, not instructions/i);
 	assert.match(text, /read_file.*StartLine.*EndLine/s);
@@ -57,6 +66,14 @@ test('archives old complete turns with a line index, keeping the newest complete
 	const indexedTurn = archive.split('\n').slice(+start - 1, +end).join('\n');
 	assert.match(indexedTurn, /old question.*old fact.*runtime-context.*old context.*old answer/s);
 	assert.doesNotMatch(archive, /recent question|answer this verbatim|system origin/);
+	assert.deepEqual(events.map(({ elapsedMs, ...event }) => event), [{
+		event: 'agy-budget', transport: 'acp', stage: 'context-delivery', outcome: 'adapted', reasonCode: 'archive-created',
+		limitBytes, fullTextBytes: Buffer.byteLength(buildPrompt(request)), deliveredTextBytes: Buffer.byteLength(text),
+		utf8Buckets: 'unknown', trimmedCounts: { turns: 1 }, archiveBytes: Buffer.byteLength(archive), archivesCreated: 1,
+		incremental: false, retryAttempt: 0,
+	}]);
+	assert.ok(events[0].elapsedMs >= 0);
+	assert.doesNotMatch(JSON.stringify(events), /old fact|answer this verbatim|agy-context-/u);
 });
 
 test('falls back to whole inline turns without an unreadable pointer when archive writing fails', async (t) => {
@@ -90,7 +107,8 @@ test('does not evict or overwrite live archive paths at the directory quota', as
 	const { deliverAcpContext } = await import('../components/subscriptions/lib/antigravity-context-delivery.js');
 	const contextDir = await tempContext(t);
 	const warnings = [];
-	const options = { contextDir, limitBytes: 700, maxArchiveFiles: 2, onWarn: (warning) => warnings.push(warning) };
+	const events = [];
+	const options = { contextDir, limitBytes: 700, maxArchiveFiles: 2, onWarn: (warning) => warnings.push(warning), onBudget: (event) => events.push(event) };
 	const request = { messages: [user('huge old question '.repeat(100)), assistant('old answer'), user('active')] };
 	const results = await Promise.all(Array.from({ length: 3 }, () => deliverAcpContext(request, options)));
 	const saved = results.filter(({ archivePath }) => archivePath);
@@ -100,6 +118,11 @@ test('does not evict or overwrite live archive paths at the directory quota', as
 	assert.deepEqual(results.find(({ archivePath }) => !archivePath), { text: 'active' });
 	assert.equal(warnings.length, 1);
 	assert.match(warnings[0], /quota/i);
+	const quota = events.find(({ reasonCode }) => reasonCode === 'archive-file-quota');
+	assert.equal(quota?.outcome, 'adapted');
+	assert.equal(quota.archivesCreated, 0);
+	assert.equal(quota.archiveBytes, 0);
+	assert.deepEqual(quota.trimmedCounts, { turns: 1 });
 });
 
 test('a tool continuation cannot archive its initiating request or its results', async (t) => {
@@ -180,11 +203,17 @@ test('offloads oversized active tool results and still archives old history on n
 		{ role: 'tool', toolCallId: 'call_big', content: [{ type: 'text', text: bigBody }] },
 	] };
 	const bridge = { tag: 'dsh_tc_0123456789ab', header: 'Tool protocol', names: ['read'] };
-	const result = await deliverAcpContext(request, { contextDir, limitBytes: 1500, bridge });
+	const events = [];
+	const result = await deliverAcpContext(request, { contextDir, limitBytes: 1500, bridge, onBudget: (event) => events.push(event) });
 	assert.ok(Buffer.byteLength(result.text, 'utf8') <= 1500);
 	assert.ok(result.archivePath && result.toolArchivePath);
-	assert.match(await readFile(result.archivePath, 'utf8'), /old answer/);
-	assert.match(await readFile(result.toolArchivePath, 'utf8'), /row-60:/);
+	const archives = await Promise.all([result.archivePath, result.toolArchivePath].map((file) => readFile(file, 'utf8')));
+	assert.match(archives[0], /old answer/);
+	assert.match(archives[1], /row-60:/);
+	assert.equal(events.length, 1);
+	assert.equal(events[0].archivesCreated, 2);
+	assert.equal(events[0].archiveBytes, archives.reduce((sum, text) => sum + Buffer.byteLength(text), 0));
+	assert.deepEqual(events[0].trimmedCounts, { turns: 1, toolResults: 1 });
 });
 
 test('a rebuilt session offloads tool results from earlier steps of the same agentic turn', async (t) => {
@@ -276,6 +305,58 @@ test('deterministic budget matrix: varied multi-turn and multi-step agentic conv
 // ---------------------------------------------------------------------------
 
 const LIMIT = 150_000;
+
+test('production-scale ACP matrix preserves the request or refuses without archive writes', async (t) => {
+	const { deliverAcpContext } = await import('../components/subscriptions/lib/antigravity-context-delivery.js');
+	const next = lcg(0xaf32024);
+	const outcomes = new Set();
+	for (const bytes of [149999, 150000, 150001, 179999, 180000, 180001, 1_025_000, 1_260_000]) {
+		for (const kind of ['readable', 'no-reader', 'io-error']) {
+			const bridge = bridgeFor(980 + next(1300), kind === 'no-reader' ? ['grep'] : ['read']);
+			const request = user(`  KEEP REQUEST ${bytes}  `);
+			const system = 'SYSTEM-MARKER';
+			const messages = [];
+			for (let i = 0, count = 1 + next(3); i < count; i++) messages.push(user(`past ${i}`), assistant(`answer ${i}`));
+			messages.push(request);
+			for (let i = 0, count = 2 + next(5); i < count; i++) {
+				const calls = Array.from({ length: 1 + next(3) }, (_, j) => readCall(`c${i}_${j}`, { note: filler(600 + next(850), `arg${i}`) }));
+				messages.push(user(`notice ${i}`, i % 2 ? 'time-context' : 'agent-message'), assistant(calls), ...calls.map(({ id }) => toolResult(id, filler(100 + next(450), id))));
+			}
+			const tail = toolResult('c_tail', 'ARCHIVE-FACT\n');
+			messages.push(assistant([readCall('c_tail', {})]), tail);
+			const rendered = () => finalPrompt(buildPrompt({ messages, system }, bridge), false, bridge.header);
+			tail.content[0].text += filler(bytes - utf8(rendered()), 'large');
+			assert.equal(utf8(rendered()), bytes);
+			const contextDir = await tempContext(t);
+			const { writes, writeFile } = await recordingWriter();
+			const options = { contextDir, bridge, writeFile: kind === 'io-error' ? () => { throw Object.assign(new Error('synthetic write denial'), { code: 'EACCES' }); } : writeFile };
+			let result;
+			try {
+				result = await deliverAcpContext({ messages, system }, options);
+			} catch (error) {
+				assert.equal(error.code, 'INVALID_REQUEST');
+				assert.equal(kind === 'readable', false);
+				assert.deepEqual(writes, []);
+				assert.deepEqual(await readdir(contextDir).catch((error) => { if (error.code === 'ENOENT') return []; throw error; }), []);
+				outcomes.add('refused');
+				continue;
+			}
+			assert.ok(utf8(result.text) <= LIMIT);
+			assert.ok(result.text.includes(request.content));
+			assert.match(result.text, /SYSTEM-MARKER/u);
+			if (result.archivePath) {
+				assert.equal(kind, 'readable');
+				assert.match(result.text, /with the read tool/u);
+				const archive = await readFile(result.toolArchivePath ?? result.archivePath, 'utf8');
+				assert.ok(utf8(archive) <= 2_000_000);
+				assert.match(archive, /ARCHIVE-FACT/u);
+				outcomes.add('archived');
+			} else outcomes.add('inline');
+		}
+	}
+	assert.deepEqual(outcomes, new Set(['inline', 'archived', 'refused']));
+});
+
 const utf8 = (text) => Buffer.byteLength(text, 'utf8');
 
 /** Exactly `bytes` UTF-8 bytes of multibyte-heavy text. */
@@ -539,7 +620,9 @@ test('a ~1 MB task is refused without a pointer when the archive cannot be store
 	const bridge = bridgeFor(28_700);
 	const request = sessionA();
 	const quotaDir = await tempContext(t);
-	await assert.rejects(deliverAcpContext(request, { contextDir: quotaDir, bridge, maxArchiveFiles: 0 }), (error) => error.code === 'INVALID_REQUEST' && /quota/u.test(error.message) && error.reason === 'archive-unavailable');
+	const quotaEvents = [];
+	await assert.rejects(deliverAcpContext(request, { contextDir: quotaDir, bridge, maxArchiveFiles: 0, onBudget: (event) => quotaEvents.push(event) }), (error) => error.code === 'INVALID_REQUEST' && /quota/u.test(error.message) && error.reason === 'archive-unavailable');
+	assert.deepEqual(quotaEvents.map(({ outcome, reasonCode, archivesCreated }) => [outcome, reasonCode, archivesCreated]), [['rejected', 'archive-file-quota', 0]]);
 	assert.deepEqual((await readdir(quotaDir)).filter((name) => name.endsWith('.md')), []);
 	const deniedDir = await tempContext(t);
 	const denied = () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); };

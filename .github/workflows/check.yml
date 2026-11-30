@@ -1,0 +1,27 @@
+name: Standalone checks
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Static checks and offline tests (no installed DSH)
+    runs-on: ubuntu-latest
+    env:
+      DSH_AGY_DEBUG: '0'
+      DSH_STRICT_INTEGRATION: '0'
+      DSH_INSTALL_DIR: ''
+      DSH_NODE_EXECUTABLE: ''
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm exec --yes --package=pnpm@11.22.0 -- pnpm install --frozen-lockfile --ignore-scripts
+      - run: npm run check
+      # Expected DSH skips here: this is not the strict release acceptance gate.
+      - run: npm test

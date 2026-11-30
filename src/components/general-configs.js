@@ -1,5 +1,6 @@
 import { dshHomePath } from "@deepseek-ai/dsh-home-paths";
 import { installAgyOverflowRecovery } from "../../components/subscriptions/lib/antigravity-cli-recovery.js";
+import { agyBudgetLog, lifecycleLog, newMountId } from "../../components/subscriptions/lib/lifecycle-journal.js";
 import {
   COMPACTION_EFFORTS,
   CompactionModelStore,
@@ -50,10 +51,20 @@ function createCompactionBridge(ctx, { onWarn }) {
   ctx.effect(() => installCompactionRouting(ctx, { store, onWarn }), "spig-dsh-toolkit:general-configs compaction routing");
   // Size the Antigravity CLI overflow recovery for the chosen summarizer, so a
   // non-CLI compaction model still summarizes the whole history in few spans.
-  ctx.effect(() => installAgyOverflowRecovery(ctx, {
-    onWarn,
-    chunkBudgetFor: (_agent, signal) => summaryChunkBudget({ store, llm: ctx.get?.("llm") ?? ctx.llm, signal }),
-  }), "spig-dsh-toolkit:general-configs antigravity overflow recovery");
+  ctx.effect(() => {
+    const owner = { component: "general-configs", provider: "antigravity", mountId: newMountId() };
+    const dispose = installAgyOverflowRecovery(ctx, {
+      provider: owner.provider,
+      onWarn,
+      onBudget: agyBudgetLog,
+      chunkBudgetFor: (_agent, signal) => summaryChunkBudget({ store, llm: ctx.get?.("llm") ?? ctx.llm, signal }),
+    });
+    void lifecycleLog({ event: "recovery:installed", ...owner });
+    return () => {
+      dispose();
+      void lifecycleLog({ event: "recovery:disposed", ...owner });
+    };
+  }, "spig-dsh-toolkit:general-configs antigravity overflow recovery");
 
   async function getView() {
     const llm = ctx.get?.("llm") ?? ctx.llm;
