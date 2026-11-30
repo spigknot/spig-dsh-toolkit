@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
-import { buildPrompt } from '../components/subscriptions/lib/antigravity-cli-local.js';
+import { dirname, isAbsolute, join } from 'node:path';
+import { buildPrompt, finalPrompt, renderPrompt, splitPrompt } from '../components/subscriptions/lib/antigravity-cli-local.js';
 
 const user = (content, kind = 'user') => ({ role: 'user', source: { kind }, content });
 const assistant = (content) => ({ role: 'assistant', content });
@@ -264,4 +264,317 @@ test('deterministic budget matrix: varied multi-turn and multi-step agentic conv
 		checked += 1;
 	}
 	assert.equal(checked, 36);
+});
+
+// ---------------------------------------------------------------------------
+// Incident shapes, synthetic content only. Each shape is padded until the
+// pre-fix planner's measure ("the active request and its instructions") is the
+// exact number the incident reported: 158 320 and 242 651 (25-26/11, fixed by
+// active tool-result offload) and 990 700, 990 995, 990 972 and 977 240
+// (29/11). In the 29/11 shapes the active span still exceeds 150 000 bytes
+// after removing every tool result, so offloading results alone cannot fit.
+// ---------------------------------------------------------------------------
+
+const LIMIT = 150_000;
+const utf8 = (text) => Buffer.byteLength(text, 'utf8');
+
+/** Exactly `bytes` UTF-8 bytes of multibyte-heavy text. */
+function filler(bytes, tag) {
+	const unit = `${tag} registro ó😀 0123456789\n`;
+	const count = Math.floor(bytes / utf8(unit));
+	return unit.repeat(count) + 'x'.repeat(bytes - count * utf8(unit));
+}
+
+function lcg(seed) {
+	let state = seed >>> 0;
+	return (max) => {
+		state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+		return state % max;
+	};
+}
+
+const readCall = (id, args) => ({ type: 'tool-call', id, name: 'read', arguments: JSON.stringify(args) });
+const toolResult = (id, text) => ({ role: 'tool', toolCallId: id, content: [{ type: 'text', text }] });
+const bridgeFor = (catalogBytes, names = ['read', 'grep', 'pwsh']) => ({
+	tag: 'dsh_tc_a1b2c3d4e5f6', header: `Tool protocol (synthetic)\n${filler(catalogBytes, 'catalog')}`, names,
+});
+const BRIDGE_CONTINUATION_END = 'otherwise answer the most recent request.';
+
+/** The pre-fix planner's measure: instructions plus the whole active span, before offload. */
+function legacyFloor(request, bridge) {
+	const split = splitPrompt(request, bridge === undefined ? undefined : { bridge });
+	const first = split.history.findIndex((part) => part.turn >= split.activeTurn);
+	const active = first < 0 ? [] : split.history.slice(first);
+	const render = (history, context) => utf8(finalPrompt(renderPrompt({ ...split, history, context }), false, bridge?.header));
+	return {
+		bytes: render(active, split.context),
+		withoutResults: render(active.filter((part) => !part.tool), split.context.filter((part) => !part.tool)),
+	};
+}
+
+/** Pad the shape's designated tool result with ASCII until the legacy measure equals `target`. */
+function exactShape(build, target, bridge) {
+	const base = legacyFloor(build({ pad: 0 }), bridge).bytes;
+	assert.ok(base <= target, `fixture base ${base} already exceeds ${target}`);
+	const request = build({ pad: target - base });
+	assert.equal(legacyFloor(request, bridge).bytes, target);
+	return request;
+}
+
+/** 25/11: large tool results arrived after the last answer. */
+function legacy158({ pad = 0 } = {}) {
+	const messages = [user('old question'), assistant('old answer'), user('LEGACY-158 inspect the logs'),
+		assistant([{ type: 'text', text: 'Reading.' }, readCall('h_0', { file_path: 'a.log' }), readCall('h_1', { file_path: 'b.log' }), readCall('h_2', { file_path: 'c.log' })])];
+	for (let i = 0; i < 3; i += 1) messages.push(toolResult(`h_${i}`, `${i === 0 ? `FACT-H158 ${'p'.repeat(pad)}\n` : ''}${filler(40_000, `log${i}`)}`));
+	return { messages };
+}
+
+/** 26/11: a session rebuilt mid-turn resends the results of earlier steps of the same turn. */
+function legacy243({ pad = 0 } = {}) {
+	const messages = [user('old question'), assistant('old answer'), user('LEGACY-243 audit the four modules')];
+	for (let step = 0; step < 4; step += 1) {
+		const id = `r_${step}`;
+		messages.push(assistant([{ type: 'text', text: `module ${step}` }, readCall(id, { file_path: `m${step}.js` })]));
+		messages.push(toolResult(id, `${step === 0 ? `FACT-H243 ${'p'.repeat(pad)}\n` : ''}${filler(50_000, `mod${step}`)}`));
+	}
+	return { messages };
+}
+
+/**
+ * 29/11, session A: Codex/Sol → Hydrogen. Five finished turns carry the
+ * session-wide injections; then one unfinished task of 136 tool steps
+ * (~252 calls, agent/subagent/job/clock notices) and later requests.
+ */
+function sessionA({ pad = 0, tail = [] } = {}) {
+	const next = lcg(0xa11ce);
+	const messages = [
+		{ role: 'system', content: `SYSTEM-MARKER-A\n${filler(6_350, 'sys')}` },
+		user(`old request 1 ${filler(200, 'u1')}`),
+		user(`AGENT-INSTRUCTIONS-MARKER\n${filler(8_700, 'agents')}`, 'agent-instructions'),
+		user(`RUNTIME-MARKER ${filler(860, 'runtime')}`, 'runtime-context'),
+		user(filler(16_800, 'skills'), 'skill-catalog'),
+	];
+	for (let turn = 1; turn <= 5; turn += 1) {
+		if (turn > 1) messages.push(user(`old request ${turn} ${filler(150, `u${turn}`)}`));
+		for (let step = 0; step < 4; step += 1) {
+			const id = `old_${turn}_${step}`;
+			messages.push(assistant([{ type: 'text', text: `old step ${turn}.${step}` }, readCall(id, { file_path: `old/${turn}/${step}.js` })]));
+			messages.push(toolResult(id, filler(16_000, `old${turn}`)));
+		}
+		messages.push(assistant(`OLD-ANSWER-${turn} ${filler(1_200, `ans${turn}`)}`));
+	}
+	messages.push(user(`ACTIVE-REQUEST-A ${filler(200, 'req')}`));
+	for (let step = 0; step < 136; step += 1) {
+		const calls = Array.from({ length: step % 7 < 6 ? 2 : 1 }, (_, c) => readCall(`a_${step}_${c}`, { file_path: `src/${step}/${c}.js`, note: filler(380, 'arg') }));
+		messages.push(assistant([{ type: 'text', text: `step ${step}` }, ...calls]));
+		calls.forEach((block, c) => {
+			const fact = step === 0 && c === 0 ? `FACT-A-0001 ${'p'.repeat(pad)}\n` : '';
+			messages.push(toolResult(block.id, fact + filler(1_000 + next(4_000), `res${step}`)));
+		});
+		if (step === 135) continue;
+		if (step % 4 === 3) messages.push(user(`agent note ${step} ${filler(780, 'agent')}`, 'agent-message'));
+		if (step === 60 || step === 120) messages.push(user(filler(3_300, 'settled'), 'subagent-settled'));
+		if (step === 90) messages.push(user(filler(800, 'jobs'), 'tool-jobs'));
+		if (step % 34 === 0) messages.push(user(filler(250, 'clock'), 'time-context'));
+	}
+	messages.push(user('second request after the quota error'), user('ACTIVE-LAST-A please carry on'), user(filler(140, 'switch'), 'model-selection'), ...tail);
+	return { messages };
+}
+
+/** 29/11, session B (SIG): a rebuilt ACP session at step 30 of one Hydrogen turn; no new request. */
+function sessionB({ pad = 0 } = {}) {
+	const next = lcg(0xb0b);
+	const messages = [
+		{ role: 'system', content: `SYSTEM-MARKER-B\n${filler(6_350, 'sys')}` },
+		user(`old request 1 ${filler(200, 'u1')}`),
+		user(filler(33_500, 'checkpoint'), 'compact-checkpoint'),
+		user(`AGENT-INSTRUCTIONS-MARKER\n${filler(14_850, 'agents')}`, 'agent-instructions'),
+		user(filler(950, 'runtime'), 'runtime-context'),
+		user(filler(32_000, 'skills'), 'skill-catalog'),
+	];
+	for (let turn = 1; turn <= 6; turn += 1) {
+		if (turn > 1) messages.push(user(`old request ${turn}`));
+		for (let step = 0; step < 4; step += 1) {
+			const id = `old_${turn}_${step}`;
+			messages.push(assistant([{ type: 'text', text: `old step ${turn}.${step}` }, readCall(id, { file_path: `old/${turn}/${step}.kt` })]));
+			messages.push(toolResult(id, filler(20_000, `old${turn}`)));
+		}
+		messages.push(assistant(`OLD-ANSWER-${turn} ${filler(2_000, `ans${turn}`)}`));
+	}
+	messages.push(user('ACTIVE-REQUEST-B investigate the build'), user(filler(250, 'clock'), 'time-context'), user(filler(120, 'switch'), 'model-selection'), user(filler(250, 'clock'), 'time-context'));
+	for (let step = 0; step < 29; step += 1) {
+		const count = step === 28 ? 18 : step < 7 ? 8 : 7; // 221 calls; the last step's 18 results follow the last assistant
+		const calls = Array.from({ length: count }, (_, c) => readCall(`b_${step}_${c}`, { file_path: `app/${step}/${c}.kt`, note: filler(step === 10 && c === 0 ? 17_000 : 600, 'arg') }));
+		messages.push(assistant([{ type: 'text', text: `progress ${step} ${filler(300, 'prog')}` }, ...calls]));
+		calls.forEach((block, c) => {
+			const fact = step === 0 && c === 0 ? `FACT-B-0001 ${'p'.repeat(pad)}\n` : '';
+			messages.push(toolResult(block.id, fact + (step === 28 ? filler(150, 'tail') : filler(1_500 + next(4_000), `res${step}`))));
+		});
+	}
+	return { messages };
+}
+
+const A_TAIL_RETRY = [user('continue'), user(filler(268, 'clock'), 'time-context')];
+const A_TAIL_LATER = [...A_TAIL_RETRY, user(filler(870, 'runtime'), 'runtime-context'), user(filler(268, 'clock'), 'time-context'), user('continue')];
+
+async function recordingWriter() {
+	const { writeFile } = await import('node:fs/promises');
+	const writes = [];
+	return { writes, writeFile: async (path, data, options) => { writes.push({ path, bytes: utf8(data) }); return writeFile(path, data, options); } };
+}
+
+/** Line ranges of the archive index, and the line of `needle`. */
+function archiveIndex(archive, needle) {
+	const lines = archive.split('\n');
+	const entries = [...archive.matchAll(/^- (.+): lines (\d+)-(\d+)$/gmu)].map(([, title, start, end]) => ({ title, start: +start, end: +end }));
+	return { entries, line: lines.findIndex((line) => line.includes(needle)) + 1 };
+}
+
+async function deliverShape(t, request, { bridge, lastRequest, inline = [], fact, archiveLimitBytes }) {
+	const { deliverAcpContext } = await import('../components/subscriptions/lib/antigravity-context-delivery.js');
+	const contextDir = await tempContext(t);
+	const { writes, writeFile } = await recordingWriter();
+	const result = await deliverAcpContext(request, { contextDir, bridge, writeFile, ...(archiveLimitBytes === undefined ? {} : { archiveLimitBytes }) });
+	const bytes = utf8(result.text);
+	assert.ok(bytes <= LIMIT, `${bytes} > ${LIMIT}`);
+	assert.ok(result.text.endsWith(lastRequest), 'the request being answered is delivered last and verbatim');
+	for (const marker of inline) assert.ok(result.text.includes(marker), `${marker} stays inline`);
+	assert.match(result.text, /with the read tool/u);
+	assert.doesNotMatch(result.text, /read_file/u, 'a bridged route never points at the disabled native reader');
+	const archives = [result.archivePath, result.toolArchivePath].filter(Boolean);
+	assert.ok(archives.length >= 1, 'something was moved out of the prompt');
+	for (const name of result.text.match(/agy-(?:context|tool-results)-[a-f\d-]{36}\.md/gu) ?? []) {
+		assert.ok(archives.some((path) => path.endsWith(name)), `${name} is a persisted archive`);
+	}
+	assert.ok(writes.length <= 2 && writes.length === archives.length, `${writes.length} archive writes`);
+	const texts = [];
+	for (const path of archives) {
+		assert.equal(dirname(path), contextDir);
+		const archive = await readFile(path, 'utf8');
+		assert.ok(utf8(archive) <= (archiveLimitBytes ?? 2_000_000));
+		texts.push(archive);
+	}
+	if (fact !== undefined) {
+		const archive = texts.find((text) => text.includes(fact));
+		assert.ok(archive !== undefined || result.text.includes(fact), `${fact} is still reachable`);
+		if (archive !== undefined && /## Index/u.test(archive)) {
+			const { entries, line } = archiveIndex(archive, fact);
+			assert.ok(entries.some((entry) => entry.start <= line && line <= entry.end), `${fact} is inside an indexed section`);
+		}
+	}
+	return { result, writes, contextDir };
+}
+
+test('the 25/11 and 26/11 shapes (158 320 and 242 651 bytes) still fit by offloading tool results', async (t) => {
+	const bridge = bridgeFor(28_700);
+	await deliverShape(t, exactShape(legacy158, 158_320, bridge), { bridge, lastRequest: BRIDGE_CONTINUATION_END, inline: ['LEGACY-158'], fact: 'FACT-H158' });
+	await deliverShape(t, exactShape(legacy243, 242_651, bridge), { bridge, lastRequest: BRIDGE_CONTINUATION_END, inline: ['LEGACY-243'], fact: 'FACT-H243' });
+});
+
+for (const [name, build, target, bridge, lastRequest] of [
+	['A1 (codex/sol → hydrogen)', (options) => sessionA(options), 990_700, bridgeFor(28_700), 'ACTIVE-LAST-A please carry on'],
+	['A2 (retry 65 min later)', (options) => sessionA({ ...options, tail: A_TAIL_RETRY }), 990_995, bridgeFor(28_700), 'continue'],
+	['A3 (retry with runtime context and 2 tools removed)', (options) => sessionA({ ...options, tail: A_TAIL_LATER }), 990_972, bridgeFor(27_300), 'continue'],
+	['B (rebuilt session at step 30)', (options) => sessionB(options), 977_240, bridgeFor(28_200), BRIDGE_CONTINUATION_END],
+]) {
+	test(`29/11 shape ${name}: ${target} bytes no longer fail; the request and instructions stay inline`, async (t) => {
+		const request = exactShape(build, target, bridge);
+		const { withoutResults } = legacyFloor(request, bridge);
+		assert.ok(withoutResults > LIMIT, `premise: without any tool result the active span is still ${withoutResults} bytes`);
+		const marker = name.startsWith('B') ? 'B' : 'A';
+		const { result, writes } = await deliverShape(t, request, {
+			bridge, lastRequest,
+			inline: [`SYSTEM-MARKER-${marker}`, `ACTIVE-REQUEST-${marker}`, 'AGENT-INSTRUCTIONS-MARKER', bridge.header.slice(0, 200)],
+			fact: `FACT-${marker}-0001`,
+		});
+		assert.equal(writes.length, 1, 'one archive with one index, not one file per result');
+		const archive = await readFile(result.archivePath, 'utf8');
+		assert.equal((result.text.match(/agy-context-[a-f\d-]{36}\.md/gu) ?? []).length, 1, 'the archive path appears once');
+		assert.match(archive, /^## Index$/mu);
+		assert.match(archive, /Current task item \d+: lines/u);
+		for (const [, section] of result.text.matchAll(/archive section "([^"]+)"/gu)) {
+			assert.match(archive, new RegExp(`^## ${section}$`, 'mu'), `${section} referenced inline exists`);
+		}
+	});
+}
+
+test('a bridged route without the read tool refuses a ~1 MB task instead of pointing at an unreadable archive', async (t) => {
+	const { deliverAcpContext } = await import('../components/subscriptions/lib/antigravity-context-delivery.js');
+	const bridge = bridgeFor(28_700, ['grep', 'pwsh']);
+	const request = exactShape((options) => sessionA(options), 990_700, bridge);
+	const contextDir = await tempContext(t);
+	const { writes, writeFile } = await recordingWriter();
+	await assert.rejects(deliverAcpContext(request, { contextDir, bridge, writeFile }), (error) => error.code === 'INVALID_REQUEST' && /readable archive/u.test(error.message));
+	assert.equal(writes.length, 0);
+});
+
+test('a bridged route without the read tool drops old turns inline instead of pointing at read_file', async (t) => {
+	const { deliverAcpContext } = await import('../components/subscriptions/lib/antigravity-context-delivery.js');
+	const contextDir = await tempContext(t);
+	const warnings = [];
+	const bridge = { tag: 'dsh_tc_0123456789ab', header: 'Tool protocol', names: ['grep'] };
+	const request = { messages: [user('large old question '.repeat(100)), assistant('large old answer'), user('recent question'), assistant('recent answer'), user('current request exactly')] };
+	const result = await deliverAcpContext(request, { contextDir, limitBytes: 700, bridge, onWarn: (warning) => warnings.push(warning) });
+	assert.equal(result.archivePath, undefined);
+	assert.doesNotMatch(result.text, /read_file|Archive:/u);
+	assert.ok(result.text.endsWith('current request exactly'));
+	assert.equal(warnings.length, 1);
+	assert.deepEqual(await readdir(contextDir).catch(() => []), []);
+});
+
+test('an essential floor above the limit is refused before any archive write', async (t) => {
+	const { deliverAcpContext } = await import('../components/subscriptions/lib/antigravity-context-delivery.js');
+	const bridge = bridgeFor(28_700);
+	const request = sessionA({ tail: [user(`HUGE-REQUEST ${filler(160_000, 'big')}`)] });
+	const contextDir = await tempContext(t);
+	const { writes, writeFile } = await recordingWriter();
+	await assert.rejects(deliverAcpContext(request, { contextDir, bridge, writeFile }), (error) => error.code === 'INVALID_REQUEST'
+		&& /needs \d+ UTF-8 bytes for the active request and its instructions \(limit 150000\)/u.test(error.message)
+		&& error.reason === 'essential');
+	assert.equal(writes.length, 0);
+});
+
+test('a ~1 MB task is refused without a pointer when the archive cannot be stored, aborted or written', async (t) => {
+	const { deliverAcpContext } = await import('../components/subscriptions/lib/antigravity-context-delivery.js');
+	const bridge = bridgeFor(28_700);
+	const request = sessionA();
+	const quotaDir = await tempContext(t);
+	await assert.rejects(deliverAcpContext(request, { contextDir: quotaDir, bridge, maxArchiveFiles: 0 }), (error) => error.code === 'INVALID_REQUEST' && /quota/u.test(error.message) && error.reason === 'archive-unavailable');
+	assert.deepEqual((await readdir(quotaDir)).filter((name) => name.endsWith('.md')), []);
+	const deniedDir = await tempContext(t);
+	const denied = () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); };
+	await assert.rejects(deliverAcpContext(request, { contextDir: deniedDir, bridge, writeFile: denied }), (error) => error.code === 'INVALID_REQUEST' && /EACCES/u.test(error.message));
+	const abortedDir = await tempContext(t);
+	const { writes, writeFile } = await recordingWriter();
+	await assert.rejects(deliverAcpContext(request, { contextDir: abortedDir, bridge, writeFile, signal: AbortSignal.abort() }));
+	assert.equal(writes.length, 0, 'a cancelled turn writes no archive');
+});
+
+test('a small archive byte limit keeps the newest current-task items and names only sections it stored', async (t) => {
+	const bridge = bridgeFor(28_700);
+	const { result } = await deliverShape(t, sessionA(), { bridge, lastRequest: 'ACTIVE-LAST-A please carry on', inline: ['ACTIVE-REQUEST-A'], archiveLimitBytes: 300_000 });
+	const archive = await readFile(result.archivePath, 'utf8');
+	assert.ok(utf8(archive) <= 300_000, `${utf8(archive)} bytes`);
+	assert.match(archive, /omitted by the archive byte limit/u);
+	for (const [, section] of result.text.matchAll(/archive section "([^"]+)"/gu)) assert.match(archive, new RegExp(`^## ${section}$`, 'mu'));
+});
+
+test('the tool-results archive respects its byte limit with multibyte output and truncation markers', async (t) => {
+	const { deliverAcpContext } = await import('../components/subscriptions/lib/antigravity-context-delivery.js');
+	const bridge = { tag: 'dsh_tc_0123456789ab', header: 'Tool protocol', names: ['read'] };
+	const request = { messages: [toolResult('call_wide', 'é'.repeat(4_000))] };
+	for (const archiveLimitBytes of [600, 200]) {
+		const contextDir = await tempContext(t);
+		const { writes, writeFile } = await recordingWriter();
+		const outcome = await deliverAcpContext(request, { contextDir, incremental: true, limitBytes: 1_000, archiveLimitBytes, bridge, writeFile }).catch((error) => error);
+		for (const write of writes) assert.ok(write.bytes <= archiveLimitBytes, `${write.bytes} > ${archiveLimitBytes}`);
+		if (outcome instanceof Error) {
+			assert.equal(outcome.code, 'INVALID_REQUEST');
+			continue;
+		}
+		assert.ok(utf8(outcome.text) <= 1_000);
+		const archive = await readFile(outcome.archivePath, 'utf8');
+		assert.match(archive, /\[truncated \d+ bytes by archive limit\]/u);
+		assert.doesNotMatch(outcome.text, /Full output saved/u, 'a truncated archive is not called full');
+	}
 });

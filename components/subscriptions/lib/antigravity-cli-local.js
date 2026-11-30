@@ -406,12 +406,14 @@ export function splitPrompt({ messages, system }, options) {
 		if (role === 'assistant' && text.trim() && !(Array.isArray(message.content) && message.content.some((block) => block?.type === 'tool-call'))) {
 			turnAnswered = true;
 		}
+		// `role` and `sourceKind` are delivery metadata for the ACP budget planner
+		// (antigravity-context-delivery.js); renderPrompt reads only label and text.
 		if (index === 0 && role === 'system') {
-			if (text.trim().length > 0) head.push({ label: LABELS.system, text });
+			if (text.trim().length > 0) head.push({ label: LABELS.system, text, role });
 			return;
 		}
 		if (index <= lastAnswer) {
-			if (text.trim().length > 0) history.push({ label: role === 'user' ? LABELS[userKind(message)] : LABELS[role] ?? LABELS.user, text, turn, sourceKind: message?.source?.kind, tool: role === 'tool' });
+			if (text.trim().length > 0) history.push({ label: role === 'user' ? LABELS[userKind(message)] : LABELS[role] ?? LABELS.user, text, turn, sourceKind: message?.source?.kind, tool: role === 'tool', role });
 			return;
 		}
 		if (realUser || role === 'tool') activeTurn = Math.min(activeTurn, turn);
@@ -421,7 +423,7 @@ export function splitPrompt({ messages, system }, options) {
 			if (!lastRequestEmpty) requests.push({ label: LABELS.user, text: request, retry: message?.source?.kind === 'retry' && text.trim().length === 0 });
 			return;
 		}
-		if (text.trim().length > 0) context.push({ label: role === 'user' ? LABELS.context : LABELS[role] ?? LABELS.context, text, tool: role === 'tool' });
+		if (text.trim().length > 0) context.push({ label: role === 'user' ? LABELS.context : LABELS[role] ?? LABELS.context, text, tool: role === 'tool', role, sourceKind: message?.source?.kind });
 	});
 	if (lastRequestEmpty) throw new AgyCliError('Antigravity CLI route received an empty request; nothing was sent', 'EMPTY_REQUEST');
 	if (requests.length === 0) {

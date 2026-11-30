@@ -169,6 +169,36 @@ test('long-session handshake rejection refuses destructive stream-json fallback 
   assert.ok(warnings.some(w => w.includes('stage=initialize') && w.includes('unsupported-cli-version')));
 });
 
+test('a request whose essential part exceeds the ACP budget never reaches session/prompt or the fallback',async t=>{
+  const f=await fixture(t);
+  await assert.rejects(collect(f.transport.stream(f.options([ask(`HUGE ${'é'.repeat(80_000)}`)]))),err=>err.code==='INVALID_REQUEST'&&err.reason==='essential');
+  assert.equal(f.events.filter(([type])=>type==='prompt').length,0,'no RPC carries an oversized prompt');
+  assert.equal(f.events.filter(([type])=>type==='fallback').length,0,'a budget refusal is not a transport failure');
+  const archives=(await fs.readdir(f.root,{recursive:true})).filter(name=>/agy-(?:context|tool-results)-.+\.md$/u.test(name));
+  assert.deepEqual(archives,[],'nothing is archived for a refused request');
+});
+
+test('a ~1 MB current task reaches session/prompt within the ACP budget with a persisted archive and the allowed reader',async t=>{
+  const f=await fixture(t);
+  const messages=[ask('old question'),answer('old answer'),ask('TASK-REQUEST inspect every module')];
+  for(let step=0;step<150;step+=1){
+    const id=`c_${step}`;
+    messages.push({role:'assistant',content:[{type:'text',text:`progress ${step} ${'p'.repeat(1_500)}`},{type:'tool-call',id,name:'read',arguments:'{}'}]});
+    messages.push({role:'tool',toolCallId:id,content:[{type:'text',text:`${step===0?'FACT-TRANSPORT ':''}${'r'.repeat(5_000)}`}]});
+  }
+  messages.push(ask('LAST-REQUEST keep going'));
+  await collect(f.transport.stream(f.options(messages)));
+  const [prompt]=f.events.filter(([type])=>type==='prompt').map(([,text])=>text);
+  assert.ok(Buffer.byteLength(prompt,'utf8')<=150_000,`${Buffer.byteLength(prompt,'utf8')} bytes`);
+  assert.ok(prompt.endsWith('LAST-REQUEST keep going'));
+  assert.match(prompt,/TASK-REQUEST inspect every module/u);
+  assert.equal(f.events.find(([type])=>type==='init')[1].denyNativeTools,false);
+  assert.match(prompt,/read_file \(StartLine\/EndLine/u,'without the bridge the CLI reader is the allowed one');
+  const archivePath=/Archive: (\S+\.md)/u.exec(prompt)?.[1];
+  assert.ok(archivePath,'the prompt names one archive');
+  assert.match(await fs.readFile(archivePath,'utf8'),/FACT-TRANSPORT/u,'the archive was stored before the RPC');
+});
+
 test('transport switch defaults to compaction and changes only on valid values',()=>{
   assert.equal(local.agyTransport?.(),'compaction');
   local.setAgyTransport('acp');assert.equal(local.agyTransport(),'acp');

@@ -257,7 +257,7 @@ export function createAcpTransport({
               assertCurrent();
             }
             const client = clientFactory({...dirs,workspaceDir,startupTimeoutMs,turnTimeoutMs,denyNativeTools,onWarn:warn});
-            rec = {client,...dirs};
+            rec = {client,...dirs,denyNativeTools};
             live.set(key,rec);
             stage = 'initialize';
             await client.initialize(options.signal);
@@ -275,7 +275,10 @@ export function createAcpTransport({
           clearTimeout(rec.timer);
           const request = incremental ? {messages:options.messages.slice(entry.syncedCount+1)} : options;
           stage = 'context-delivery';
-          const payload = await deliverAcpContext(request,{contextDir:rec.contextDir,incremental,onWarn:warn,bridge});
+          // The archive pointer must name a reader this process allows: the DSH
+          // read tool on a bridged route, the CLI's read_file only when native
+          // tools are not denied. Cancellation stops before any archive write.
+          const payload = await deliverAcpContext(request,{contextDir:rec.contextDir,incremental,onWarn:warn,bridge,nativeRead:rec.denyNativeTools!==true,signal:options.signal});
           assertCurrent();
           // Clear the durable checkpoint before the RPC: an interrupted provider
           // turn may have mutated upstream even if it never produced its answer.
