@@ -50,12 +50,12 @@ if (runtime.executable) {
 		const ctx = new Context();
 		const root = await mkdtemp(join(tmpdir(), 'acp-attachment-names-'));
 		const sent = [], events = [];
-		let fallbacks = 0, serial = 0;
+		let fallbacks = 0, serial = 0, clients = 0;
 		const transport = createAcpTransport({
 			root, modeOf: () => 'acp', bridgeEnabledOf: () => false,
 			onBudget: event => events.push(event),
 			fallback: async function* () { fallbacks++; throw new Error('unexpected CLI fallback'); },
-			clientFactory: options => createAcpClient({ ...options, spawn: () => offlinePeer(sent) }),
+			clientFactory: options => { clients++; return createAcpClient({ ...options, spawn: () => offlinePeer(sent) }); },
 		});
 		const fiber = ctx.plugin(llm.default ?? llm);
 		t.after(async () => { try { await transport.disposeAll(); await fiber.dispose(); } finally { await rm(root, { recursive: true, force: true }); } });
@@ -71,22 +71,27 @@ if (runtime.executable) {
 		const route = { provider: 'synthetic', model: 'offline' };
 		ctx.llm.registerAdapter([route.provider], new Local());
 		const baseText = 'Verifique: ';
-		async function deliver(attachment, text, handle) {
+		async function run(messages, sessionId) {
+			const options = { ...route, sessionId, messages };
+			const call = dispatch === 'prepared' ? await ctx.llm.prepareCall(route) : undefined;
+			let finish, answer = '';
+			for await (const chunk of call ? call.stream({ ...options, ...call.config }) : ctx.llm.stream(options)) {
+				if (chunk.type === 'finish') finish = chunk.reason;
+				if (chunk.type === 'text-delta') answer += chunk.text;
+			}
+			return { finish, answer };
+		}
+		async function deliver(attachment, text, handle, { sessionId = `new-${++serial}`, history = [] } = {}) {
 			const expected = `${text}\n${handle}`;
 			const target = Buffer.byteLength(expected);
 			sent.length = events.length = 0;
 			const message = llm.createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }, { type: 'file', attachment }] });
-			const options = { ...route, sessionId: `new-${++serial}`, messages: [message] };
-			const call = dispatch === 'prepared' ? await ctx.llm.prepareCall(route) : undefined;
-			let finish;
-			for await (const chunk of call ? call.stream({ ...options, ...call.config }) : ctx.llm.stream(options)) {
-				if (chunk.type === 'finish') finish = chunk.reason;
-			}
+			const { finish } = await run([...history, message], sessionId);
 			const delivery = events.filter(event => event.stage === 'context-delivery');
 			const label = `${dispatch}: ${Buffer.byteLength(attachment.name)}-byte filename, ${target}-byte prompt`;
 			assert.equal(delivery.length, 1, label);
 			const event = delivery[0];
-			assert.equal(event.incremental, false, label);
+			assert.equal(event.incremental, history.length > 0, label);
 			assert.equal(event.fullTextBytes, target, label);
 			assert.equal(fallbacks, 0, label);
 			if (target <= limit) {
@@ -140,6 +145,23 @@ if (runtime.executable) {
 						commonText = 'x'.repeat(limit - Buffer.byteLength(`\n${handle}`));
 						assert.equal(await deliver(ref, commonText.slice(1), handle), limit - 1);
 						assert.equal(await deliver(ref, commonText, handle), limit);
+						// Each boundary is a real second turn: seed a fresh binding, then pass the
+						// full transcript back through DSH. Only the new prompt belongs on the wire.
+						for (const delta of [-1, 0, 1]) {
+							const sessionId = `incremental-${delta}`;
+							const seed = `first turn only: ${sessionId}`;
+							const first = llm.createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: seed }] });
+							sent.length = 0;
+							const { finish, answer } = await run([first], sessionId);
+							assert.equal(finish?.kind, 'stop');
+							assert.equal(answer, 'ok');
+							assert.deepEqual(sent, [seed]);
+							const history = [first, { role: 'assistant', source: { kind: 'model', ...route }, content: [{ type: 'text', text: answer }] }];
+							const before = clients;
+							const text = delta < 0 ? commonText.slice(1) : commonText + 'x'.repeat(delta);
+							assert.equal(await deliver(ref, text, handle, { sessionId, history }), delta > 0 ? 0 : limit + delta);
+							assert.equal(clients, before, 'must reuse the live ACP peer');
+						}
 					} else {
 						assert.deepEqual(ref, firstRef);
 						assert.equal(Buffer.byteLength(handle) - Buffer.byteLength(firstHandle), 1);
