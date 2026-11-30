@@ -19,6 +19,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { bridgeHeader, bridgeTag, serializeToolsCompact, shouldBridge } from './antigravity-tool-bridge.js';
 import { ANTIGRAVITY_TIMEOUTS, formatTimeoutDiagnostic } from './antigravity-timeouts.js';
+import { isSwitchSummaryMessages, switchSummaryHint } from './compaction-switch-wire.js';
 import { AGY_TEXT_LIMITS, measureAgyText, utf8Bytes } from './antigravity-budget.js';
 import { beginBudgetOperation, emitAgyBudget, noopBudget, noteBudgetOverflow } from './antigravity-budget-metrics.js';
 
@@ -816,8 +817,20 @@ export function createAgy({ spawn = nodeSpawn, bin = defaultBin(), timeoutMs = A
 			if (bridge !== undefined) journal.bridge = bridge.journal;
 			const list = Array.from(messages ?? []);
 			const parts = splitPrompt({ messages: list, system }, { bridge, measure: true });
-			const { prompt, utf8Buckets } = renderMeasuredPrompt(parts, fix, bridge?.header);
-			const { textBytes, limitBytes, fits } = measureAgyText(prompt, 'stream-json');
+			let { prompt, utf8Buckets } = renderMeasuredPrompt(parts, fix, bridge?.header);
+			const { textBytes: stockBytes, limitBytes, fits } = measureAgyText(prompt, 'stream-json');
+			let textBytes = stockBytes;
+			if (fits && purpose === 'compaction' && isSwitchSummaryMessages(messages) && Number.isSafeInteger(options.maxTokens) && options.maxTokens > 0) {
+				// agy has no maxTokens flag. The hint is expendable; history and the
+				// normal input guard are not. Price the full rendered text, not NDJSON.
+				const hint = switchSummaryHint(options.maxTokens);
+				const hintBytes = utf8Bytes(hint);
+				if (stockBytes + hintBytes <= limitBytes) {
+					prompt += hint;
+					textBytes += hintBytes;
+					utf8Buckets.injected += hintBytes;
+				}
+			}
 			journal.promptBytes = textBytes;
 			if (!guard && !fits) journal.budgetOutcome = 'bypass-configured';
 			if (purpose !== 'compaction' && sessionId !== undefined && sessionId !== null) {

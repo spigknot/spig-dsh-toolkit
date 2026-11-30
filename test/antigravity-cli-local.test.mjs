@@ -6,8 +6,24 @@ import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { agyBridgeFor, buildPrompt, createAgy, noteRecoveryFailure, parseModels, classifyFailure, parseUsage } from '../components/subscriptions/lib/antigravity-cli-local.js';
+import { agyBridgeFor, buildPrompt, createAgy, finalPrompt, noteRecoveryFailure, parseModels, classifyFailure, parseUsage } from '../components/subscriptions/lib/antigravity-cli-local.js';
 import { streamCliResult } from '../components/subscriptions/lib/antigravity-cli-adapter.js';
+
+import { markSwitchSummaryMessages, isSwitchSummaryMessages } from '../components/subscriptions/lib/compaction-switch-wire.js';
+
+test('marking a switch summary creates a call-local, non-serializable identity', () => {
+	const stock = Object.freeze([{ role: 'user', content: [{ type: 'text', text: 'summarize' }] }]);
+	const marked = markSwitchSummaryMessages(stock);
+	assert.notEqual(marked, stock);
+	assert.notEqual(marked[0], stock[0]);
+	assert.equal(marked[0].content, stock[0].content);
+	assert.equal(JSON.stringify(marked), JSON.stringify(stock));
+	assert.ok(isSwitchSummaryMessages(marked));
+	assert.ok(!isSwitchSummaryMessages(stock));
+	assert.ok(isSwitchSummaryMessages([...marked]), 'file projection copies the array but keeps the stock instruction object');
+	assert.ok(!isSwitchSummaryMessages([{ ...marked[0] }]));
+	assert.notEqual(marked[0], markSwitchSummaryMessages(stock)[0]);
+});
 
 /** Minimal stand-in for a spawned CLI that records its argv and what it was fed on stdin. */
 function fakeSpawn(behaviour) {
@@ -33,6 +49,70 @@ function fakeSpawn(behaviour) {
 	};
 	return { spawn, calls };
 }
+
+const wireText = call => JSON.parse(call.stdin).message.content[0].text;
+function switchWireFixture() {
+	const { spawn, calls } = fakeSpawn(({ stdout, child }) => {
+		stdout.end('{"event":"result","result":{"status":"SUCCESS","response":"ok"}}\n');
+		child.emit('close', 0);
+	});
+	const events = [];
+	const agy = createAgy({ spawn, fixOf: () => true, guardOf: () => true, onBudget: event => events.push(event) });
+	const stock = [
+		{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'MAP=produção 🐈' }] },
+		{ role: 'assistant', content: [{ type: 'text', text: 'saved' }] },
+		{ role: 'user', content: [{ type: 'text', text: 'You are now acting as a compaction engine for this AI coding assistant.' }] }
+	];
+	const opts = { model: 'fake', purpose: 'compaction', sessionId: 'same', maxTokens: 1936, messages: stock };
+	return { run: agy.run, calls, events, stock, opts };
+}
+
+test('CLI puts the effective switch summary cap on the real wire once, with no cross-talk', async () => {
+	const { run, calls, events, stock, opts } = switchWireFixture();
+	const original = finalPrompt(buildPrompt(opts), true);
+	// Same content/session for every call. The final text-only instruction survives
+	// DSH's file projection, which may return a *different* array to the adapter.
+	await Promise.all([512, 1936].map(maxTokens => run({ ...opts, maxTokens, messages: [...markSwitchSummaryMessages(stock)] })));
+	await run(opts);
+	await run({ ...opts, purpose: undefined, messages: markSwitchSummaryMessages(stock) });
+	assert.equal(calls.length, 4);
+	for (const limit of [409, 1548]) {
+		const needle = `Keep the checkpoint under ${limit} output tokens`;
+		const text = calls.map(wireText).find(s => s.includes(needle));
+		assert.ok(text?.startsWith(original), `missing exactly preserved stock prefix with hint for ${limit}`);
+		assert.equal(text.split('Keep the checkpoint under').length, 2, 'one hint on the wire');
+		const e = events.find(e => e.deliveredTextBytes === Buffer.byteLength(text));
+		assert.equal(e?.fullTextBytes, Buffer.byteLength(text));
+		assert.equal(Object.values(e.utf8Buckets).reduce((a, b) => a + b), e.fullTextBytes);
+	}
+	assert.equal(wireText(calls[2]), original);
+	assert.equal(wireText(calls[3]), original, 'a conversation never receives a summary hint');
+	assert.doesNotMatch(JSON.stringify(events), /Keep the checkpoint|maxTokens|MAP=|switchSummary/iu);
+});
+
+test('switch hints never change CLI admission at 179999, 180000 or 180001 UTF-8 bytes', async () => {
+	for (const bytes of [179_999, 180_000, 180_001]) {
+		const { run, calls, events, stock, opts } = switchWireFixture();
+		const block = stock[0].content[0];
+		block.text += 'b'.repeat(bytes - Buffer.byteLength(finalPrompt(buildPrompt(opts), true)));
+		const original = finalPrompt(buildPrompt(opts), true);
+		assert.equal(Buffer.byteLength(original), bytes);
+		const invoke = () => run({ ...opts, messages: markSwitchSummaryMessages(stock) });
+		if (bytes > 180_000) {
+			await assert.rejects(invoke, error => error.code === 'INVALID_REQUEST' && error.message.includes(`${bytes} UTF-8 bytes`));
+			assert.equal(calls.length, 0, 'the guard rejected the original, with no provider fallback');
+			assert.equal(events.at(-1).reasonCode, 'compaction-input-over-limit');
+			assert.equal(events.at(-1).deliveredTextBytes, 0);
+		} else {
+			await invoke();
+			assert.equal(calls.length, 1);
+			assert.equal(wireText(calls[0]), original);
+			assert.equal(events.at(-1).deliveredTextBytes, bytes);
+		}
+		assert.equal(events.at(-1).fullTextBytes, bytes);
+		assert.equal(Object.values(events.at(-1).utf8Buckets).reduce((a, b) => a + b), bytes);
+	}
+});
 
 const modelsOutput = [
 	'Fetching available models...',

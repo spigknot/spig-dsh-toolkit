@@ -16,6 +16,8 @@ import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
+import { isSwitchSummaryMessages, markSwitchSummaryMessages, switchSummaryHint } from '../../../components/subscriptions/lib/compaction-switch-wire.js';
+
 export const COMPACTION_SCOPES = ['all', 'antigravity'];
 
 /**
@@ -114,8 +116,13 @@ function withSummaryBudget(options, meter) {
 	// Leave room for checkpoint framing and tokenizer differences. Don't force a
 	// tiny output cap on the structured checkpoint (DSH rejects truncated output).
 	const cap = Math.floor((span - 128) / 2);
-	if (!Number.isSafeInteger(cap) || cap < 512 || cap >= (options.maxTokens ?? Infinity)) return options;
-	const note = `\nKeep the checkpoint under ${Math.floor(cap * 0.8)} output tokens; prioritize the facts needed to resume and finish within that budget.`;
+	if (!Number.isSafeInteger(cap) || cap < 512) return options;
+	if (options.provider === 'antigravity') {
+		// Only the CLI knows the final byte cost after runtime projection and framing.
+		return { ...options, maxTokens: Math.min(cap, options.maxTokens ?? cap), messages: markSwitchSummaryMessages(messages) };
+	}
+	if (cap >= (options.maxTokens ?? Infinity)) return options;
+	const note = switchSummaryHint(cap);
 	return { ...options, maxTokens: cap, messages: [...messages.slice(0, -1), { ...tail, content: [{ ...block, text: block.text + note }] }] };
 }
 
@@ -132,13 +139,43 @@ function routes(target, options) {
  * @returns the listener disposer.
  */
 export function installCompactionRouting(ctx, { store, onWarn = () => {} }) {
-	return ctx.on('llm/stream', function (options, next) {
+	// rc.5 exposes no trigger on the summary stream. Observe the step's frozen route
+	// and the native switch window: after step/start, before header admission. This
+	// deliberately excludes pre-step pressure, idle manual compaction and CLI recovery.
+	const pending = new WeakMap();
+	const active = new WeakMap();
+	const offStep = ctx.on('agent/pre-step', async ({ agent, modelSelection, signal, turn, step }, next) => {
+		const session = agent.session;
+		const prior = pending.get(session);
+		if (prior) { active.delete(prior.signal); pending.delete(session); }
+		const decision = await next();
+		const previous = session.requestHeader()?.config;
+		if (decision.kind === 'enter' && !signal.aborted && previous && modelSelection?.provider && modelSelection.model
+			&& (previous.provider !== modelSelection.provider || previous.model !== modelSelection.model)) {
+			pending.set(session, { signal, turn, step, sessionId: session.id, admitted: false });
+		}
+		return decision;
+	});
+	const offEvents = ctx.on('session/event', (session, { type, data }) => {
+		const state = pending.get(session);
+		if (!state) return;
+		if (type === 'step/start' && data.turn === state.turn && data.step === state.step) state.admitted = true;
+		if (type === 'compaction/start' && data.turn === state.turn && state.admitted) active.set(state.signal, state);
+		if (type === 'compaction/end') active.delete(state.signal);
+		if (type === 'request/header' || type === 'step/end' || type === 'turn/end') {
+			active.delete(state.signal);
+			pending.delete(session);
+		}
+	});
+	const offStream = ctx.on('llm/stream', function (options, next) {
 		if (options.purpose !== 'compaction') return next();
 		const target = store.get();
 		if (!routes(target, options)) {
+			const state = active.get(options.signal);
+			if (!state || state.sessionId !== options.sessionId || options.signal.aborted || isSwitchSummaryMessages(options.messages)) return next();
 			const budgeted = withSummaryBudget(options, ctx.get?.('tokenMeter'));
-			// next() cannot take replacement options. The lowered cap makes this
-			// re-entry idempotent: the inner listener calls next() exactly once.
+			// next() cannot take replacement options. For the nested stream the cap
+			// is already bounded (or its final CLI instruction is already marked).
 			return budgeted === options ? next() : this.stream(budgeted);
 		}
 		const runtime = this;
@@ -179,6 +216,7 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {} }) {
 			});
 		})();
 	});
+	return () => { offStream(); offEvents(); offStep(); };
 }
 
 /**

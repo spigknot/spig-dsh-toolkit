@@ -1,6 +1,10 @@
 /** Installed DSH agent loop and compactor; only the model adapter is synthetic. */
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { createAgy } from '../components/subscriptions/lib/antigravity-cli-local.js';
+import { createCliAdapter } from '../components/subscriptions/lib/antigravity-cli-adapter.js';
 import { dshIntegrationRuntime, runDshIntegrationFile } from '../scripts/strict-integration.mjs';
 import { installCompactionRouting } from '../src/components/general-configs/compaction-model.js';
 
@@ -13,23 +17,46 @@ const configuredCap = 8192;
 const textOf = message => Array.isArray(message.content)
 	? message.content.map(block => block.type === 'text' ? block.text : '').join('') : message.content;
 
+/** Exercise the real CLI renderer and NDJSON channel; no profile or child process. */
+function offlineCli(sent) {
+	const agy = createAgy({ spawn() {
+		const child = new EventEmitter();
+		child.stdin = new PassThrough();
+		child.stdout = new PassThrough();
+		child.stderr = new PassThrough();
+		child.kill = () => {};
+		let ndjson = '';
+		child.stdin.on('data', chunk => { ndjson += chunk; });
+		child.stdin.on('end', () => {
+			const text = JSON.parse(ndjson).message.content[0].text;
+			sent.push(text);
+			const result = { status: 'SUCCESS', response: text.includes(FACT) ? FACT : 'missing' };
+			child.stdout.end(`${JSON.stringify({ event: 'result', result })}\n`);
+			child.emit('close', 0);
+		});
+		return child;
+	} });
+	return createCliAdapter({ list: async () => [{ id: 'summary', name: 'summary' }], run: agy.run });
+}
+
 /** Same unbounded summary in both arms; the honoring adapter plans a complete answer within maxTokens. */
-async function trial({ routing = true, redirect = false, behavior = 'honor', words = 4000 } = {}) {
+async function trial({ routing = true, redirect = false, behavior = 'honor', words = 4000, wire = false } = {}) {
 	const dsh = name => requireDsh(`@deepseek-ai/dsh-${name}`);
 	const { Context } = requireDsh('@deepseek-ai/cordis');
 	const { LlmAdapter, LlmError, createUserMessage } = dsh('llm');
 	const ctx = new Context();
-	const fibers = [], calls = [];
+	const fibers = [], calls = [], sent = [];
 	let disposeRouting;
 	try {
 		for (const name of packages) {
 			const plugin = dsh(name);
 			const fiber = ctx.plugin(plugin.default ?? plugin, name === 'compaction-basic'
-				? { headroomTokens: 128, retainTokens: 0, maxTokens: configuredCap } : undefined);
+				? { headroomTokens: 128, retainTokens: 0, maxTokens: wire ? 512 : configuredCap } : undefined);
 			fibers.push(fiber);
 			await fiber;
 		}
-		if (routing) disposeRouting = installCompactionRouting(ctx, { store: { get: () => redirect ? { scope: 'all', provider: 'fixture', model: 'summary' } : undefined } });
+		if (routing) disposeRouting = installCompactionRouting(ctx, { store: { get: () => redirect ? { scope: 'all', provider: wire ? 'antigravity' : 'fixture', model: 'summary' } : undefined } });
+		const cli = wire && offlineCli(sent);
 		class Local extends LlmAdapter {
 			async listModels() { return []; }
 			async resolveModel(provider, id) {
@@ -39,6 +66,10 @@ async function trial({ routing = true, redirect = false, behavior = 'honor', wor
 			async *stream(options) {
 				const { model, purpose, maxTokens, messages } = options;
 				calls.push({ model, purpose, maxTokens, messages });
+				if (wire && options.provider === 'antigravity') {
+					yield* cli.stream(options);
+					return;
+				}
 				let text = 'ok';
 				if (purpose === 'compaction') {
 					assert.ok(messages.some(message => textOf(message)?.includes(FACT)), 'the selected region must contain the fact');
@@ -55,7 +86,7 @@ async function trial({ routing = true, redirect = false, behavior = 'honor', wor
 				yield { type: 'finish', reason: { kind: purpose === 'compaction' && behavior === 'truncated' ? 'max-tokens' : 'stop' } };
 			}
 		}
-		ctx.llm.registerAdapter(['fixture'], new Local());
+		ctx.llm.registerAdapter(wire ? ['fixture', 'antigravity'] : ['fixture'], new Local());
 		const agent = await ctx.agentLoop.create('switch-fixture', { provider: 'fixture', model: 'A' });
 		async function turn(text) {
 			let stop;
@@ -64,7 +95,9 @@ async function trial({ routing = true, redirect = false, behavior = 'honor', wor
 			}); });
 			const timer = setTimeout(() => agent.cancel({ kind: 'disposed' }), 10_000);
 			try {
-				agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] }));
+				const content = [{ type: 'text', text }];
+				if (wire && text.startsWith(FACT)) content.push({ type: 'file', attachment: { attachmentId: 'fixture-file', name: 'fixture-map.txt', bytes: 42 } });
+				agent.followup(createUserMessage({ source: { kind: 'user' }, content }));
 				await end;
 				return agent.session.snapshotEvents(0).findLast(e => e.type === 'turn/end').data.reason;
 			} finally { clearTimeout(timer); stop(); }
@@ -77,7 +110,7 @@ async function trial({ routing = true, redirect = false, behavior = 'honor', wor
 		const auxiliary = calls.filter(c => c.purpose === 'compaction');
 		assert.equal(auxiliary.length, 1, `unexpected summary calls: ${auxiliary.length}`);
 		assert.equal(auxiliary[0].model, redirect ? 'summary' : 'A');
-		return { reason, summaries, prices, cap: auxiliary[0].maxTokens, calls,
+		return { reason, summaries, prices, cap: auxiliary[0].maxTokens, calls, sent,
 			target: calls.filter(c => c.model === 'B'), committed: agent.session.requestHeader().config.model };
 	} finally {
 		disposeRouting?.();
@@ -126,6 +159,18 @@ if (executable) {
 		assert.ok(r.cap < configuredCap);
 		assert.deepEqual(r.calls.map(c => c.model), ['A', 'summary', 'B']);
 		assert.ok(r.target[0].messages.some(m => m.source?.kind === 'compact-checkpoint' && textOf(m).includes(FACT)));
+	});
+	test('projected file and effective lower cap reach the final Antigravity CLI switch summary exactly once', { skip }, async () => {
+		const r = await trial({ redirect: true, wire: true });
+		assert.equal(r.reason.kind, 'completed', r.reason.error?.message);
+		assert.equal(r.cap, 512);
+		assert.equal(r.sent.length, 1, 'one provider invocation, including after file projection');
+		assert.ok(r.sent[0].includes('fixture-map.txt'), 'projected file reference missing');
+		assert.equal(r.sent[0].split('Keep the checkpoint under 409 output tokens').length, 2);
+		assert.ok(r.sent[0].includes(FACT));
+		assert.deepEqual(r.calls.map(c => c.model), ['A', 'summary', 'B']);
+		assert.ok(r.target[0].messages.some(m => m.source?.kind === 'compact-checkpoint' && textOf(m).includes(FACT)));
+		assert.ok(r.target[0].messages.some(m => m.role === 'user' && textOf(m) === CURRENT));
 	});
 	test('summarizer quota is terminal without another summary or a B call', { skip }, async () => {
 		assertBlocked(await trial({ behavior: 'quota' }), /fixture quota exhausted/u);

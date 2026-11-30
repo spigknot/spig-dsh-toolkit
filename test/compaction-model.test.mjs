@@ -90,11 +90,24 @@ test('summary sizing prices only the selected span and never mutates or raises a
 	const region = msg('user', 'FACT');
 	const tail = msg('user', instruction);
 	const seen = [];
-	let listener;
-	const ctx = { on: (_, cb) => { listener = cb; }, get: () => ({ estimateMessage: m => { seen.push(m); return 4000; } }) };
-	installCompactionRouting(ctx, { store: { get: () => undefined } });
-	const options = { purpose: 'compaction', maxTokens: 8192, messages: [msg('system', 'header'), region, tail] };
+	const hooks = new Map();
+	const ctx = { on: (key, cb) => { hooks.set(key, cb); return () => hooks.delete(key); }, get: () => ({ estimateMessage: m => { seen.push(m); return 4000; } }) };
+	const dispose = installCompactionRouting(ctx, { store: { get: () => undefined } });
+	const session = { id: 's', requestHeader: () => ({ config: { provider: 'p', model: 'A' } }) };
+	const signal = new AbortController().signal;
+	const options = { sessionId: 's', signal, provider: 'p', purpose: 'compaction', maxTokens: 8192, messages: [msg('system', 'header'), region, tail] };
+	const listener = hooks.get('llm/stream');
 	const runtime = fakeRuntime();
+	const untouched = async o => assert.equal((await drain(listener.call(runtime, o, nextMarker)))[0].from, 'next');
+	await untouched(options); // A stock summary is not evidence of a switch.
+	const step = { agent: { session }, signal, turn: 2, step: 1, modelSelection: { provider: 'p', model: 'B' } };
+	const event = (type, data = {}) => hooks.get('session/event')(session, { type, data });
+	await hooks.get('agent/pre-step')(step, async () => ({ kind: 'enter', messages: [region] }));
+	await untouched(options); // Pre-step pressure, even when the next route differs.
+	event('step/start', step);
+	event('compaction/start', { turn: 2 });
+	await untouched({ ...options, sessionId: 'other' });
+	await untouched({ ...options, signal: new AbortController().signal });
 	await drain(listener.call(runtime, options, nextMarker));
 	assert.deepEqual(seen, [region]);
 	const [bounded] = runtime.calls;
@@ -106,7 +119,20 @@ test('summary sizing prices only the selected span and never mutates or raises a
 		{ ...options, messages: [region, msg('user', 'custom summary')] }]) {
 		assert.equal((await drain(listener.call(runtime, other, nextMarker)))[0].from, 'next');
 	}
-	assert.equal(runtime.calls.length, 1);
+	for (const input of [512, 1936, 8192, undefined]) {
+		await drain(listener.call(runtime, { ...options, provider: 'antigravity', maxTokens: input }, nextMarker));
+		const call = runtime.calls.at(-1);
+		assert.equal(call.maxTokens, Math.min(input ?? Infinity, 1936));
+		assert.deepEqual(call.messages, options.messages, 'CLI owns final byte-aware note');
+		await untouched(call); // The bounded auxiliary call is never rerouted recursively.
+	}
+	event('compaction/end');
+	await untouched(options);
+	event('request/header');
+	event('compaction/start', { turn: 2 });
+	await untouched(options); // Overflow on the new model isn't switch compaction.
+	dispose();
+	assert.equal(hooks.size, 0);
 });
 
 test('the chosen reasoning effort goes to the summary call only', async (t) => {
