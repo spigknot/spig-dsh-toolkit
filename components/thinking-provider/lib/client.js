@@ -11325,9 +11325,11 @@ function MigrationOverlayGate({ settings, t, switches }) {
 		t
 	});
 }
-const SLOT_NAME = "settings.section";
-const SLOT_ID = "thinking-effort";
-const SLOT_ORDER = 12;
+function mountSelectorLocale(context) {
+	const locale = context.get("locale");
+	context.effect(() => locale.register(LOCALE_NS, LOCALE_DATA), "spig-dsh-toolkit: shared model selector locales");
+	return locale.bind(LOCALE_NS);
+}
 const OVERLAY_NAME = "shell.overlay";
 const OVERLAY_ID = "thinking-effort-legacy-migration";
 const OVERLAY_ORDER = 40;
@@ -11357,10 +11359,7 @@ function configFormsView(context) {
 	return { get: (entryId) => resolve()?.get(entryId) };
 }
 function apply$2(context, options = {}) {
-	const { switches, reread } = options;
-	const onMounted = reread === void 0 ? void 0 : () => {
-		reread();
-	};
+	const { switches, sharedLocale } = options;
 	const slots = context.get("slots");
 	if (slots === void 0) return;
 	const connection = context.get("connection");
@@ -11369,12 +11368,10 @@ function apply$2(context, options = {}) {
 	const mount = (settings) => {
 		if (mounted || settings === void 0) return;
 		mounted = true;
-		const runtime = createTakeoverRuntimeStore();
-		const observedSettings = observeTakeoverSettings(settings, runtime.update);
 		const translate = locale.bind(LOCALE_NS);
 		context.effect(() => {
 			const languageDisposers = [];
-			const disposeDictionaries = locale.register(LOCALE_NS, LOCALE_DATA);
+			const disposeDictionaries = sharedLocale ? undefined : locale.register(LOCALE_NS, LOCALE_DATA);
 			const canRegisterExternalLanguages = settings.externalLanguages && typeof locale.addLanguage === "function";
 			try {
 				if (canRegisterExternalLanguages && !hasLanguage(locale, "ja")) languageDisposers.push(locale.addLanguage({
@@ -11389,32 +11386,14 @@ function apply$2(context, options = {}) {
 				}));
 			} catch (error) {
 				for (const dispose of languageDisposers.reverse()) dispose();
-				disposeDictionaries();
-				runtime.dispose();
-				observedSettings.dispose();
+				disposeDictionaries?.();
 				throw error;
 			}
 			return () => {
-				observedSettings.dispose();
-				runtime.dispose();
 				for (const dispose of languageDisposers.reverse()) dispose();
-				disposeDictionaries();
+				disposeDictionaries?.();
 			};
 		}, "dsh-thinking-effort: language pack dictionaries");
-		slots.inject(SLOT_NAME, () => registerComponentSlot(switches, "settings", () => slots.register({
-			name: SLOT_NAME,
-			id: SLOT_ID,
-			order: SLOT_ORDER,
-			locale: LOCALE_NS,
-			label: () => translate("pageTitle")
-		}, () => (0, react.createElement)(SectionEditor, {
-			settings: observedSettings,
-			locale,
-			t: translate,
-			takeoverRuntime: runtime,
-			switches,
-			onMounted
-		}))));
 		slots.inject(OVERLAY_NAME, () => slots.register({
 			name: OVERLAY_NAME,
 			id: OVERLAY_ID,
@@ -11530,7 +11509,8 @@ function modelChoicesOf(state) {
 * Render the composer model seat. The expanded panel presents reasoning before
 * the model row; the compact trigger preserves both model and effort labels.
 */
-function Slider({ directory, load, select, locked = false, t }) {
+function Slider({ directory, load, select, locked = false, t, placement }) {
+	const inFlow = placement === "in-flow";
 	const state = (0, react.useSyncExternalStore)((fn) => directory.subscribe(fn), () => directory.getSnapshot());
 	const [open, setOpen] = (0, react.useState)(false);
 	const [panelLeft, setPanelLeft] = (0, react.useState)(0);
@@ -11539,6 +11519,11 @@ function Slider({ directory, load, select, locked = false, t }) {
 	const [expandedModelGroup, setExpandedModelGroup] = (0, react.useState)(null);
 	const rootRef = (0, react.useRef)(null);
 	const triggerRef = (0, react.useRef)(null);
+	const panelRef = (0, react.useRef)(null);
+	const modelButtonRef = (0, react.useRef)(null);
+	const modelSearchRef = (0, react.useRef)(null);
+	const wasOpenRef = (0, react.useRef)(false);
+	const wasModelOpenRef = (0, react.useRef)(false);
 	const current = state.current;
 	const model = currentModelOf(state);
 	/** Provider group of the current selection, for the "provider: model" seat label. */
@@ -11590,7 +11575,7 @@ function Slider({ directory, load, select, locked = false, t }) {
 		};
 	}, [open]);
 	(0, react.useLayoutEffect)(() => {
-		if (!open) return;
+		if (!open || inFlow) return;
 		const compute = () => {
 			const root = rootRef.current;
 			if (root === null) return;
@@ -11609,9 +11594,19 @@ function Slider({ directory, load, select, locked = false, t }) {
 			window.removeEventListener("resize", compute);
 			window.removeEventListener("scroll", compute, true);
 		};
+	}, [open, inFlow]);
+	(0, react.useEffect)(() => {
+		if (!wasOpenRef.current && open) queueMicrotask(() => {
+			panelRef.current?.focus({ preventScroll: true });
+		});
+		wasOpenRef.current = open;
 	}, [open]);
 	(0, react.useEffect)(() => {
 		if (modelOpen) setExpandedModelGroup(selectedProvider ?? state.groups[0]?.id ?? null);
+		if (!wasModelOpenRef.current && modelOpen) queueMicrotask(() => {
+			modelSearchRef.current?.focus({ preventScroll: true });
+		});
+		wasModelOpenRef.current = modelOpen;
 	}, [
 		modelOpen,
 		selectedProvider,
@@ -11622,12 +11617,21 @@ function Slider({ directory, load, select, locked = false, t }) {
 		setModelQuery("");
 		setOpen(false);
 		queueMicrotask(() => {
-			triggerRef.current?.focus();
+			triggerRef.current?.focus({ preventScroll: true });
 		});
 	};
 	const onKeyDown = (event) => {
 		if (event.key !== "Escape" || !open) return;
 		event.preventDefault();
+		if (inFlow) event.stopPropagation();
+		if (modelOpen) {
+			setModelOpen(false);
+			setModelQuery("");
+			queueMicrotask(() => {
+				modelButtonRef.current?.focus({ preventScroll: true });
+			});
+			return;
+		}
 		closeWithFocus();
 	};
 	const submit = (selection) => {
@@ -11653,6 +11657,9 @@ function Slider({ directory, load, select, locked = false, t }) {
 		});
 		setModelOpen(false);
 		setModelQuery("");
+		queueMicrotask(() => {
+			modelButtonRef.current?.focus({ preventScroll: true });
+		});
 	};
 	const onModelChange = (event) => {
 		const choice = choices.find((item) => item.key === event.currentTarget.value);
@@ -11702,6 +11709,7 @@ function Slider({ directory, load, select, locked = false, t }) {
 		"data-seat-model-row": "true"
 	}, (0, react.createElement)("button", {
 		className: slider_module_css_default.modelRowButton,
+		ref: modelButtonRef,
 		type: "button",
 		disabled: busy,
 		"aria-haspopup": "listbox",
@@ -11742,9 +11750,11 @@ function Slider({ directory, load, select, locked = false, t }) {
 		className: slider_module_css_default.modelMenu,
 		role: "listbox",
 		"data-seat-model-menu": "true",
-		"aria-label": t("seatModelLabel")
+		"aria-label": t("seatModelLabel"),
+		style: inFlow ? { position: "static", inset: "auto", maxHeight: "220px", marginTop: "4px" } : void 0
 	}, (0, react.createElement)("input", {
 		className: slider_module_css_default.modelSearch,
+		ref: modelSearchRef,
 		"data-seat-model-search": "true",
 		type: "search",
 		value: modelQuery,
@@ -11831,8 +11841,12 @@ function Slider({ directory, load, select, locked = false, t }) {
 	];
 	const panel = open ? (0, react.createElement)("div", {
 		className: slider_module_css_default.panel,
+		ref: panelRef,
+		tabIndex: -1,
 		"data-seat-panel": "true",
-		style: { left: `${panelLeft}px` }
+		// The Settings column scrolls and clips an out-of-flow composer popup.
+		// Keep the identical control and styling, but let it expand in the card.
+		style: inFlow ? { position: "relative", inset: "auto", width: "min(336px, 100%)", maxWidth: "100%", border: "1px solid var(--dsw-alias-border-l2)", outline: "none" } : { left: `${panelLeft}px`, outline: "none" }
 	}, (0, react.createElement)("div", {
 		className: slider_module_css_default.reasoning,
 		"data-seat-reasoning": "true"
@@ -11942,7 +11956,7 @@ const inject = [
 	"locale"
 ];
 const SWITCHES_TIMEOUT_MS = 3e3;
-function apply(context) {
+function apply(context, { sharedLocale = false } = {}) {
 	const { store, update } = createComponentSwitchStore();
 	let mounted = false;
 	let timer;
@@ -11950,21 +11964,25 @@ function apply(context) {
 		if (mounted) return;
 		mounted = true;
 		if (timer !== void 0) clearTimeout(timer);
-		apply$2(context, {
-			switches: store,
-			reread
-		});
+		apply$2(context, { switches: store, sharedLocale });
 		apply$1(context, store);
 	};
-	const reread = readComponentSwitches(context, (switches) => {
+	readComponentSwitches(context, (switches) => {
 		update(switches);
 		mount();
 	});
-	if (!mounted && typeof setTimeout === "function") timer = setTimeout(mount, SWITCHES_TIMEOUT_MS);
+	if (!mounted && typeof setTimeout === "function") {
+		context.effect(() => {
+			timer = setTimeout(mount, SWITCHES_TIMEOUT_MS);
+			return () => clearTimeout(timer);
+		});
+	}
 }
 //#endregion
 exports.apply = apply;
 exports.inject = inject;
 exports.name = name;
+exports.Slider = Slider;
+exports.mountSelectorLocale = mountSelectorLocale;
 
 module.exports = exports; return module.exports; } });

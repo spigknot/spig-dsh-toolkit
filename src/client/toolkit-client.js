@@ -311,7 +311,16 @@ function createToolkitClient(require, componentFactories) {
     let components = [];
     const listeners = new Set();
     const clientForks = new Map();
+    let sharedThinkingLocale = false;
     const loadedModules = new Map();
+    const loadComponent = (id) => {
+      if (loadedModules.has(id)) return loadedModules.get(id);
+      const factory = componentFactories[id];
+      if (typeof factory !== "function") return undefined;
+      const mod = factory(require);
+      loadedModules.set(id, mod);
+      return mod;
+    };
 
     const notify = () => {
       for (const listener of listeners) listener(components);
@@ -322,19 +331,15 @@ function createToolkitClient(require, componentFactories) {
         const shouldMount = comp.enabled === true && comp.active === true && !comp.conflict;
         const existing = clientForks.get(comp.id);
         if (shouldMount && !existing) {
-          const factory = componentFactories[comp.id];
-          if (typeof factory !== "function") continue;
           try {
-            let mod = loadedModules.get(comp.id);
-            if (!mod) {
-              mod = factory(require);
-              loadedModules.set(comp.id, mod);
-            }
+            const mod = loadComponent(comp.id);
             if (mod && typeof mod.apply === "function") {
               const fork = ctx.plugin({
                 name: `spig-dsh-toolkit:client:${comp.id}`,
                 inject: mod.inject ?? [],
-                apply: (subCtx) => mod.apply(subCtx),
+                apply: (subCtx) => comp.id === "thinking-provider"
+                  ? mod.apply(subCtx, { sharedLocale: sharedThinkingLocale })
+                  : mod.apply(subCtx),
               });
               clientForks.set(comp.id, fork);
             }
@@ -384,6 +389,8 @@ function createToolkitClient(require, componentFactories) {
 
     return {
       getComponents: () => components,
+      loadComponent,
+      useSharedThinkingLocale: () => { sharedThinkingLocale = true; },
       subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
       refresh,
       setEnabled,
@@ -402,14 +409,26 @@ function createToolkitClient(require, componentFactories) {
 
     ctx.effect(() => () => controller.disposeAll(), "spig-dsh-toolkit: client component forks");
 
-    // Mount General Configs always-on inside Settings -> Spig Toolkit
-    const generalFactory = componentFactories["general-configs"];
-    if (typeof generalFactory === "function") {
-      const generalMod = generalFactory(require);
-      if (generalMod && typeof generalMod.mountInToolkit === "function") {
-        generalMod.mountInToolkit(ctx, connection);
+    // Settings → Spig Toolkit is independent of the optional chat override.
+    // Instantiate the Thinking Provider factory once; the two surfaces use
+    // the same Slider function, but only the composer may select the chat model.
+    let SubagentSection;
+    const subagentFactory = componentFactories["subagent-selection"];
+    if (typeof subagentFactory === "function") {
+      try {
+        const thinking = controller.loadComponent("thinking-provider");
+        if (typeof thinking?.Slider === "function") {
+          const { Section, mountLocales } = subagentFactory(require, thinking.Slider);
+          const translate = thinking.mountSelectorLocale(ctx);
+          controller.useSharedThinkingLocale();
+          mountLocales(ctx);
+          SubagentSection = ({ useSessions }) => h(Section, { ctx, connection, useSessions, translate });
+        }
+      } catch (error) {
+        console.warn("[spig-dsh-toolkit] could not mount subagent selection", error);
       }
     }
+    controller.loadComponent("general-configs")?.mountInToolkit(ctx, connection, SubagentSection);
 
     // Component toggles live in Plugins -> Spig DSH Toolkit
     ctx.slots.inject("plugins.bundle.config", () => ctx.slots.register({

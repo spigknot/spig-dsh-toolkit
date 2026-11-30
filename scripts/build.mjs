@@ -45,6 +45,12 @@ const CLIENT_COMPONENTS = [
     kind: "bundle",
   },
   {
+    id: "subagent-selection",
+    path: join(root, "src", "client", "subagent-selection-client.js"),
+    kind: "inline-factory",
+    factoryFn: "createSubagentSelectionClient",
+  },
+  {
     id: "general-configs",
     path: join(root, "src", "client", "general-configs-client.js"),
     kind: "inline-factory",

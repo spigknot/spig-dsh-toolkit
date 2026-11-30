@@ -1170,7 +1170,7 @@ function createGeneralConfigsClient(require) {
   /* -------------------------------------------------------------------------- */
   /* General Configs Settings Page                                              */
   /* -------------------------------------------------------------------------- */
-  function GeneralConfigsPage({ controller, connection, t }) {
+  function GeneralConfigsPage({ controller, connection, t, SubagentSection, useSessions }) {
     const [settings, setSettings] = useState(controller.getSettings());
     const [busyKey, setBusyKey] = useState(null);
     const [error, setError] = useState(null);
@@ -1300,7 +1300,8 @@ function createGeneralConfigsClient(require) {
           }),
         ),
       ),
-      // Section 2: Context / Compaction
+      SubagentSection && h(SubagentSection, { useSessions }),
+      // Context / Compaction
       h(CompactionSection, { connection, t }),
     );
   }
@@ -1458,7 +1459,7 @@ function createGeneralConfigsClient(require) {
     };
   }
 
-  function mountInToolkit(ctx, connection) {
+  function mountInToolkit(ctx, connection, SubagentSection) {
     ctx.effect(() => ctx.locale.register(NS, LOCALES), "spig-dsh-toolkit:general-configs locales");
     const t = ctx.locale.bind(NS);
     const controller = createGeneralConfigsController(ctx, connection, t);
@@ -1470,7 +1471,7 @@ function createGeneralConfigsClient(require) {
       id: "spig-toolkit",
       order: 85,
       label: () => t("nav"),
-      inject: () => ({ controller, connection, t }),
+      inject: () => ({ controller, connection, t, SubagentSection }),
     }, GeneralConfigsPage));
 
     controller.refresh().catch((err) => {
