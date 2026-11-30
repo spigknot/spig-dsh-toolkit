@@ -793,9 +793,9 @@ export function createAgy({ spawn = nodeSpawn, bin = defaultBin(), timeoutMs = A
 		const guard = guardOf() !== false;
 		const journal = { model, fix, guard, purpose, workspaceDir };
 		const requestCorrelation = sessionId === undefined || sessionId === null ? undefined : createRequestCorrelation(String(sessionId));
-		const budgetEvent = (outcome, reasonCode, { fullTextBytes, essentialBytes, deliveredTextBytes = 0, retryAttempt, utf8Buckets = 'unknown' } = {}) =>
+		const budgetEvent = (outcome, reasonCode, { fullTextBytes, essentialBytes, policyBytes, deliveredTextBytes = 0, retryAttempt, utf8Buckets = 'unknown' } = {}) =>
 			emitAgyBudget(onBudget, { transport: 'stream-json', stage: 'cli-prompt', outcome, reasonCode, limitBytes: MAX_AGY_PROMPT_BYTES,
-				fullTextBytes, essentialBytes, deliveredTextBytes, retryAttempt, startedAt, utf8Buckets, requestCorrelation });
+				fullTextBytes, essentialBytes, policyBytes, deliveredTextBytes, retryAttempt, startedAt, utf8Buckets, requestCorrelation });
 		let tmp, sentBytes;
 		try {
 			signal?.throwIfAborted();
@@ -832,14 +832,14 @@ export function createAgy({ spawn = nodeSpawn, bin = defaultBin(), timeoutMs = A
 				}
 				const { minimumBytes, policyBytes, hasPrefix } = cliPromptFloors(parts, list, fix, bridge?.header);
 				if (minimumBytes > limitBytes) {
-					budgetEvent('rejected', 'essential-over-limit', { fullTextBytes: textBytes, essentialBytes: minimumBytes, utf8Buckets });
+					budgetEvent('rejected', 'essential-over-limit', { fullTextBytes: textBytes, essentialBytes: minimumBytes, policyBytes, utf8Buckets });
 					throw new AgyCliError(`${detail} The current request with its instructions alone is ${minimumBytes} UTF-8 bytes, so compacting the history cannot help: shorten the request or use another route.`, 'INVALID_REQUEST');
 				}
 				if (policyBytes > limitBytes || !hasPrefix) {
-					budgetEvent('rejected', 'active-trajectory-over-limit', { fullTextBytes: textBytes, essentialBytes: minimumBytes, utf8Buckets });
+					budgetEvent('rejected', 'active-trajectory-over-limit', { fullTextBytes: textBytes, essentialBytes: minimumBytes, policyBytes, utf8Buckets });
 					throw new AgyCliError(`${detail} The active trajectory requires ${policyBytes} UTF-8 bytes under CLI policy (essential text: ${minimumBytes}); there is no recoverable history reduction. Use another route or start a smaller task.`, 'INVALID_REQUEST');
 				}
-				budgetEvent('rejected', 'compaction-required', { fullTextBytes: textBytes, essentialBytes: minimumBytes, utf8Buckets });
+				budgetEvent('rejected', 'compaction-required', { fullTextBytes: textBytes, essentialBytes: minimumBytes, policyBytes, utf8Buckets });
 				throw new AgyCliError(`${detail} The conversation history must be compacted first.`, AGY_PROMPT_TOO_LARGE, { promptBytes: journal.promptBytes, minimumBytes });
 			}
 			tmp = await mkdtemp(join(tmpdir(), 'dsh-agy-'));
@@ -859,7 +859,7 @@ export function createAgy({ spawn = nodeSpawn, bin = defaultBin(), timeoutMs = A
 				cwd = workspaceDir;
 			}
 			sentBytes = textBytes;
-			budgetEvent(fits ? 'normal' : 'bypass', fits ? 'fits' : 'guard-disabled', { fullTextBytes: textBytes, deliveredTextBytes: textBytes, utf8Buckets, essentialBytes: textBytes });
+			budgetEvent(fits ? 'normal' : 'bypass', fits ? 'fits' : 'guard-disabled', { fullTextBytes: textBytes, deliveredTextBytes: textBytes, utf8Buckets });
 			const { stdout, stderr } = await runProcess(spawn, args, { signal, cwd, timeoutMs, stdin: `${streamTurn(prompt)}\n`, doneWhen: hasResultLine });
 			const payload = parseStreamResult(stdout);
 			if (payload.status !== undefined && payload.status !== 'SUCCESS') {

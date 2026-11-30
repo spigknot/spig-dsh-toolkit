@@ -71,7 +71,7 @@ test('archives old complete turns with a line index, keeping the newest complete
 	assert.equal(events[0].outcome, 'adapted');
 	assert.equal(events[0].fullTextBytes, Buffer.byteLength(buildPrompt(request)));
 	assert.equal(events[0].deliveredTextBytes, Buffer.byteLength(text));
-	assert.ok(Number.isSafeInteger(events[0].essentialBytes));
+	assert.equal(Object.hasOwn(events[0], 'essentialBytes'), false);
 	assert.deepEqual(Object.keys(events[0].utf8Buckets).sort(), ['assistantText', 'bridge', 'callRecords', 'framing', 'injected', 'system', 'toolResults', 'user']);
 	assert.deepEqual(events[0].trimmedCounts, { turns: 1 });
 	assert.equal(events[0].archiveBytes, Buffer.byteLength(archive));

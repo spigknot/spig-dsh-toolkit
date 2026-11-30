@@ -62,7 +62,7 @@ test('acp delivery reports numeric buckets and essential bytes without prompts',
 	assert.ok(text.includes('CURRENT REQUEST'));
 	assert.equal(events.length, 1);
 	assert.deepEqual(Object.keys(events[0].utf8Buckets).sort(), ['assistantText', 'bridge', 'callRecords', 'framing', 'injected', 'system', 'toolResults', 'user']);
-	assert.ok(Number.isSafeInteger(events[0].essentialBytes));
+	assert.equal(Object.hasOwn(events[0], 'essentialBytes'), false);
 	assert.match(events[0].requestCorrelation, /^[a-f\d]{12}$/u);
 	assert.doesNotMatch(JSON.stringify(events[0]), /PRIVATE-ID/u);
 	const total = events[0].utf8Buckets.system + events[0].utf8Buckets.bridge + events[0].utf8Buckets.user + events[0].utf8Buckets.assistantText + events[0].utf8Buckets.callRecords + events[0].utf8Buckets.toolResults + events[0].utf8Buckets.injected + events[0].utf8Buckets.framing;

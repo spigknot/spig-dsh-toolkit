@@ -1,6 +1,6 @@
 import { AGY_BUDGET_REASON_CODES, AGY_BUDGET_STAGES, AGY_BUDGET_OUTCOMES } from './antigravity-budget-metrics.js';
 
-const numberFields = ['limitBytes', 'fullTextBytes', 'essentialBytes', 'deliveredTextBytes', 'archiveBytes', 'archivesCreated', 'retryAttempt', 'elapsedMs'];
+const numberFields = ['limitBytes', 'fullTextBytes', 'essentialBytes', 'policyBytes', 'pagedCandidateBytes', 'deliveredTextBytes', 'archiveBytes', 'archivesCreated', 'retryAttempt', 'elapsedMs'];
 const bucketFields = ['system', 'bridge', 'user', 'assistantText', 'callRecords', 'toolResults', 'injected', 'framing'];
 const countFields = ['turns', 'items', 'toolResults'];
 const nonnegative = (value) => Number.isSafeInteger(value) && value >= 0;

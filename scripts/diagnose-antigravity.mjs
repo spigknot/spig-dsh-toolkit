@@ -91,10 +91,10 @@ for (const event of budget) {
 if (!totals.size) console.log('  (no structured budget events recorded)');
 for (const [key, count] of totals) console.log(`  ${key}: ${count}`);
 for (const event of budget.filter((e) => e.outcome !== 'normal').slice(-8)) {
-	const { at, transport, stage, outcome, reasonCode, fullTextBytes, essentialBytes, deliveredTextBytes, limitBytes, archiveBytes, elapsedMs, retryAttempt, utf8Buckets, requestCorrelation } = event;
+	const { at, transport, stage, outcome, reasonCode, fullTextBytes, essentialBytes, policyBytes, pagedCandidateBytes, deliveredTextBytes, limitBytes, archiveBytes, elapsedMs, retryAttempt, utf8Buckets, requestCorrelation } = event;
 	const disposition = outcome === 'retry' && transport === 'acp' ? ' retryAcp=true' : outcome === 'fallback' ? ' fallback=true' : reasonCode.startsWith('fallback-') ? ' fallback=false' : '';
 	const correlation = typeof requestCorrelation === 'string' && /^[a-f\d]{12}$/u.test(requestCorrelation) ? ` correlation=${requestCorrelation}` : '';
-	console.log(`  ${at} ${transport} ${stage} ${outcome} ${reasonCode}${disposition} full=${fullTextBytes ?? '?'} essential=${essentialBytes ?? '?'} delivered=${deliveredTextBytes ?? '?'} limit=${limitBytes ?? '?'} archive=${archiveBytes ?? '?'} retry=${retryAttempt ?? '?'} elapsedMs=${elapsedMs ?? '?'} buckets=${JSON.stringify(utf8Buckets)}${correlation}`);
+	console.log(`  ${at} ${transport} ${stage} ${outcome} ${reasonCode}${disposition} full=${fullTextBytes ?? '?'} essential=${essentialBytes ?? '?'} policy=${policyBytes ?? '?'} pagedCandidate=${pagedCandidateBytes ?? '?'} delivered=${deliveredTextBytes ?? '?'} limit=${limitBytes ?? '?'} archive=${archiveBytes ?? '?'} retry=${retryAttempt ?? '?'} elapsedMs=${elapsedMs ?? '?'} buckets=${JSON.stringify(utf8Buckets)}${correlation}`);
 }
 
 // 3. Resolve session (optional query)

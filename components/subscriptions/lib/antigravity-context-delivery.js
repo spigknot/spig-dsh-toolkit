@@ -425,8 +425,11 @@ function budgetError(reason, { floor, limitBytes, detail }) {
 	if (reason === 'essential') {
 		return new AgyCliError(`Antigravity needs ${floor} UTF-8 bytes for the active request and its instructions (limit ${limitBytes}); shorten the request or use another route.`, 'INVALID_REQUEST', { reason, essentialBytes: floor, limitBytes });
 	}
+	if (reason === 'paging-reference') {
+		return new AgyCliError(`Antigravity's paged prompt with its archive reference takes ${floor} UTF-8 bytes (limit ${limitBytes}); nothing was sent. Use another route.`, 'INVALID_REQUEST', { reason, limitBytes });
+	}
 	if (reason === 'archive-unavailable') {
-		return new AgyCliError(`Antigravity must move earlier items of the current task out of the prompt to fit its ${limitBytes}-byte limit (the request and its instructions take ${floor} bytes), but no readable archive is available (${detail}); nothing was sent. Use another route or start a new session.`, 'INVALID_REQUEST', { reason, essentialBytes: floor, limitBytes });
+		return new AgyCliError(`Antigravity must move earlier items of the current task out of the prompt to fit its ${limitBytes}-byte limit (the paged candidate takes ${floor} bytes), but no readable archive is available (${detail}); nothing was sent. Use another route or start a new session.`, 'INVALID_REQUEST', { reason, limitBytes });
 	}
 	return new AgyCliError(`Antigravity could not plan a prompt within ${limitBytes} UTF-8 bytes (${detail}); nothing was sent.`, 'INVALID_REQUEST', { reason, limitBytes });
 }
@@ -455,7 +458,13 @@ async function pageCurrentTask({ prompt, turns, last, contextDir, limitBytes, ar
 		standing = [];
 		floor = measure(new Map(), standing);
 	}
-	if (floor > limitBytes) throw budgetError('essential', { floor, limitBytes });
+	const essentialBytes = utf8(render(units.filter((unit) => unit.fixed).flatMap((unit) => unit.parts)));
+	metrics.essentialBytes = essentialBytes;
+	metrics.pagedCandidateBytes = floor;
+	if (floor > limitBytes) {
+		if (essentialBytes > limitBytes) throw budgetError('essential', { floor: essentialBytes, limitBytes });
+		throw budgetError('paging-reference', { floor, limitBytes });
+	}
 	if (!directory) throw budgetError('archive-unavailable', { floor, limitBytes, detail: 'no context directory' });
 	if (!reader) throw budgetError('archive-unavailable', { floor, limitBytes, detail: 'no tool on this route can read it' });
 
@@ -511,7 +520,6 @@ async function pageCurrentTask({ prompt, turns, last, contextDir, limitBytes, ar
 			}
 			metrics.archiveBytes += utf8(archive.markdown);
 			metrics.archivesCreated += 1;
-			metrics.essentialBytes = floor;
 			metrics.reasonCode = archive.omitted || archive.truncated ? 'archive-byte-limit' : 'archive-created';
 			const modes = [...decisions.values()];
 			const inline = modes.filter((mode) => mode === 'inline').length;
@@ -533,21 +541,22 @@ export async function deliverAcpContext(request, { onBudget = noopBudget, increm
 	const startedAt = Date.now();
 	const correlation = requestCorrelation ?? (sessionId !== undefined ? createRequestCorrelation(String(sessionId)) : undefined);
 	const metrics = { archiveBytes: 0, archivesCreated: 0, ...(correlation !== undefined ? { requestCorrelation: correlation } : {}) };
-	const report = (outcome, reasonCode, deliveredTextBytes, essentialBytes) => emitAgyBudget(onBudget, {
+	const report = (outcome, reasonCode, deliveredTextBytes) => emitAgyBudget(onBudget, {
 		transport: 'acp', stage: 'context-delivery', outcome, reasonCode, limitBytes, incremental, retryAttempt, startedAt,
-		fullTextBytes: metrics.fullTextBytes, deliveredTextBytes, essentialBytes, trimmedCounts: metrics.trimmedCounts,
+		fullTextBytes: metrics.fullTextBytes, deliveredTextBytes, essentialBytes: metrics.essentialBytes, pagedCandidateBytes: metrics.pagedCandidateBytes, trimmedCounts: metrics.trimmedCounts,
 		archiveBytes: metrics.archiveBytes, archivesCreated: metrics.archivesCreated,
 		utf8Buckets: metrics.utf8Buckets, requestCorrelation: metrics.requestCorrelation,
 	});
 	try {
 		const result = await planAcpDelivery(request, { ...delivery, incremental, limitBytes }, metrics);
-		report(metrics.reasonCode === undefined ? 'normal' : 'adapted', metrics.reasonCode ?? 'fits', utf8(result.text), metrics.essentialBytes);
+		report(metrics.reasonCode === undefined ? 'normal' : 'adapted', metrics.reasonCode ?? 'fits', utf8(result.text));
 		return result;
 	} catch (error) {
 		if (error?.code === 'INVALID_REQUEST' && metrics.fullTextBytes > limitBytes) {
 			const reasonCode = error.reason === 'essential' ? 'essential-over-limit'
+				: error.reason === 'paging-reference' ? 'paging-reference-over-limit'
 				: error.reason === 'archive-unavailable' ? metrics.reasonCode ?? 'archive-unavailable' : 'budget-over-limit';
-			report('rejected', reasonCode, 0, error.essentialBytes);
+			report('rejected', reasonCode, 0);
 		}
 		throw error;
 	}
@@ -572,9 +581,6 @@ async function planAcpDelivery(request, { contextDir, incremental, onWarn, write
 	const { textBytes, fits } = measureAgyText(text, 'acp', limitBytes);
 	metrics.fullTextBytes = textBytes;
 	metrics.utf8Buckets = utf8Buckets;
-	// Essential core: instructions, head, current context and the request, without older history.
-	// Documented fallback when the adaptation does not compute a tighter floor.
-	metrics.essentialBytes = utf8(finalPrompt(renderPrompt({ instructions: split.instructions, head: split.head, history: [], context: split.context, requests: split.requests }), fix, header));
 	if (fits) return { text };
 
 	const turns = incremental ? [0] : historyTurns(prompt.history, prompt.activeTurn);
