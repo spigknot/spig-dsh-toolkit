@@ -1,4 +1,5 @@
 import { groupCliModels, pickCliModel } from './antigravity-cli-catalog.js';
+import { AGY_PROMPT_TOO_LARGE, AgyCliError } from './antigravity-cli-local.js';
 import { answerChunks, invalidCallFeedback, noteInvalidCalls, parseToolBridgeOutput } from './antigravity-tool-bridge.js';
 
 /** Gemini 4 generation window on the Antigravity subscription. */
@@ -24,7 +25,15 @@ export async function* streamCliResult(run, options, error = (message, code) => 
     const messages = [...(options.messages ?? []),
       {role:'assistant', content:[{type:'text', text}]},
       {role:'user', content:[{type:'text', text: invalidCallFeedback(bridge.tag, parsed.invalid)}]}];
-    const retry = await run({...options, messages});
+    let retry;
+    try {
+      retry = await run({...options, messages});
+    } catch (cause) {
+      // The corrective prompt contains synthetic messages absent from the DSH
+      // surface; compacting the surface cannot validate this retry's boundary.
+      if (cause?.code === AGY_PROMPT_TOO_LARGE) throw new AgyCliError(`Antigravity CLI bridge correction exceeds the local prompt budget (${cause.promptBytes} UTF-8 bytes); no retry was sent.`, 'INVALID_REQUEST');
+      throw cause;
+    }
     const retryText = typeof retry === 'string' ? retry : retry?.text;
     if (retryText?.trim()) {
       result = retry;

@@ -208,7 +208,7 @@ test('non-brace trailing content or a second glued object is still rejected', ()
 	assert.equal(junk.invalid.length, 1);
 });
 
-test('invalidCallFeedback includes a positional snippet when JSON.parse fails deep inside a large payload', () => {
+test('invalidCallFeedback excludes positional snippets and omits a correction that cannot fit', () => {
 	const tag = bridgeTag('p9');
 	const pad = 'a'.repeat(500);
 	const bad = '<' + tag + '>{"name":"read","arguments":{"file_path":"' + pad + 'onWarn(\\xboom)' + pad + '"}}</' + tag + '>';
@@ -216,6 +216,7 @@ test('invalidCallFeedback includes a positional snippet when JSON.parse fails de
 	assert.equal(parsed.calls.length, 0);
 	assert.equal(parsed.invalid.length, 1);
 	const feedback = invalidCallFeedback(tag, parsed.invalid);
-	assert.match(feedback, /near:/u);
-	assert.match(feedback, /onWarn/u);
+	assert.match(feedback, /strict JSON/u);
+	assert.doesNotMatch(feedback, /near:|onWarn/u);
+	assert.equal(invalidCallFeedback(tag, parsed.invalid, 32), undefined);
 });

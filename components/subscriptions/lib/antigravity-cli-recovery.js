@@ -23,7 +23,7 @@
  * prompt fits the route. Only this route's own failure code is handled; every
  * other failure, and every other provider, goes to `next()` untouched.
  */
-import { AGY_PROMPT_OVERHEAD_BYTES, AGY_PROMPT_TOO_LARGE, agyBridgeReserveBytes, MAX_AGY_PROMPT_BYTES, estimateMessageBytes, noteRecoveryFailure } from './antigravity-cli-local.js';
+import { AGY_PROMPT_OVERHEAD_BYTES, AGY_PROMPT_TOO_LARGE, AgyCliError, activeRequestStart, agyBridgeReserveBytes, isExplicitUserRequest, MAX_AGY_PROMPT_BYTES, estimateMessageBytes, noteRecoveryFailure, safeToolCuts } from './antigravity-cli-local.js';
 
 /** DSH's compaction instruction (~2.6 kB) plus labels and checkpoint framing. */
 const SUMMARY_RESERVE_BYTES = 8_000;
@@ -40,12 +40,25 @@ function surfaceEntries(session) {
 	});
 }
 
-/** Index of the first node after the last assistant answer: the request being answered and its context. */
-export function activeTailStart(entries) {
-	for (let index = entries.length - 1; index >= 0; index -= 1) {
-		if (entries[index].message?.role === 'assistant') return index + 1;
-	}
-	return 0;
+/** Protect the whole admitted turn when it maps to the surface, otherwise use the shared message anchor. */
+export function activeTailStart(entries, turnStartSeq) {
+	const fallback = activeRequestStart(entries.map((entry) => entry.message));
+	if (!Number.isSafeInteger(turnStartSeq)) return fallback;
+	// Replacement checkpoint seqs are newer than the turn but occupy the old
+	// history's position. Only a new admitted request proves the association.
+	const admitted = entries.findIndex(({ seq, event, message }) => seq > turnStartSeq
+		&& event?.type !== 'turn/start' && isExplicitUserRequest(message));
+	if (admitted < 0) return fallback;
+	let start = admitted;
+	while (start > 0 && entries[start - 1].seq > turnStartSeq
+		&& entries[start - 1].message?.source?.kind !== 'compact-checkpoint') start -= 1;
+	return Math.min(start, fallback);
+}
+
+function currentTurnStart(session, turn) {
+	if (!Number.isSafeInteger(turn)) return undefined;
+	const boundary = session.snapshotEvents?.(0).findLast((event) => event.type === 'turn/start' || event.type === 'turn/end');
+	return boundary?.type === 'turn/start' && boundary.data?.turn === turn ? boundary.seq : undefined;
 }
 
 /** Estimated CLI prompt bytes for the whole surface. */
@@ -59,17 +72,21 @@ export function surfaceBytes(entries) {
  * tail and never ends between a tool call and its results.
  * @returns inclusive surface seqs, or `null` when not even one node fits.
  */
-export function chooseCompactionRange(entries, budget = MAX_AGY_PROMPT_BYTES) {
-	const first = entries[0]?.message?.role === 'system' ? 1 : 0;
-	const tail = activeTailStart(entries);
-	const head = first === 1 ? estimateMessageBytes([entries[0].message]) : 0;
+export function chooseCompactionRange(entries, budget = MAX_AGY_PROMPT_BYTES, turnStartSeq) {
+	const messages = entries.map((entry) => entry.message);
+	const cuts = safeToolCuts(messages);
+	const tail = activeTailStart(entries, turnStartSeq);
+	let first = 0;
+	while (first < tail && (messages[first]?.role === 'system' || !cuts[first])) first += 1;
+	const head = messages[0]?.role === 'system' ? estimateMessageBytes([messages[0]]) : 0;
 	const room = budget - AGY_PROMPT_OVERHEAD_BYTES - SUMMARY_RESERVE_BYTES - head;
 	let end = -1;
 	let used = 0;
 	for (let index = first; index < tail; index += 1) {
-		used += estimateMessageBytes([entries[index].message]);
+		if (messages[index]?.role === 'system') break;
+		used += estimateMessageBytes([messages[index]]);
 		if (used > room) break;
-		if (entries[index + 1]?.event?.type !== 'tool/result') end = index;
+		if (cuts[index + 1]) end = index;
 	}
 	return end < first ? null : { start: entries[first].seq, end: entries[end].seq };
 }
@@ -80,7 +97,7 @@ export function chooseCompactionRange(entries, budget = MAX_AGY_PROMPT_BYTES) {
  * @returns the number of compactions performed.
  * @throws when the history cannot be brought under the ceiling.
  */
-export async function compactHistoryForAgy({ agent, compaction, signal, budget = MAX_AGY_PROMPT_BYTES, chunkBudget, reserveBytes = 0 }) {
+export async function compactHistoryForAgy({ agent, compaction, signal, turn, budget = MAX_AGY_PROMPT_BYTES, chunkBudget, reserveBytes = 0 }) {
 	// `budget` is what the conversation prompt must fit (the CLI ceiling);
 	// `chunkBudget` is what one summarization prompt may take — larger when the
 	// summary is made by a model outside the CLI route (see compaction-model.js).
@@ -91,21 +108,30 @@ export async function compactHistoryForAgy({ agent, compaction, signal, budget =
 	const reserve = Number.isFinite(reserveBytes) && reserveBytes > 0 ? reserveBytes : 0;
 	const target = budget - ESTIMATE_MARGIN_BYTES - reserve;
 	const initial = surfaceEntries(session);
-	const protectedSeqs = initial.slice(activeTailStart(initial)).map((entry) => entry.seq);
+	const turnStartSeq = currentTurnStart(session, turn);
+	const activeStart = activeTailStart(initial, turnStartSeq);
+	const protectedEntries = initial.filter((entry, index) => index >= activeStart || entry.message?.role === 'system');
+	const protectedSeqs = protectedEntries.map((entry) => entry.seq);
+	const protectedBytes = surfaceBytes(protectedEntries) + reserve;
+	if (protectedBytes > budget) {
+		throw new AgyCliError(`The protected Antigravity CLI turn and instructions need an estimated ${protectedBytes} UTF-8 bytes (limit ${budget}); summarizing earlier history cannot help.`, 'INVALID_REQUEST');
+	}
 	let rounds = 0;
 	for (let entries = initial; surfaceBytes(entries) > target; entries = surfaceEntries(session)) {
 		if (rounds >= MAX_ROUNDS) throw new Error(`history still above ${target} bytes after ${MAX_ROUNDS} compactions`);
 		signal?.throwIfAborted();
-		const range = chooseCompactionRange(entries, summaryBudget);
+		const range = chooseCompactionRange(entries, summaryBudget, turnStartSeq);
 		if (range === null) throw new Error('no history span small enough to summarize through this route (a single message is larger than the route allows)');
 		const before = { generation: session.surface.replaceGeneration, bytes: surfaceBytes(entries) };
 		await compaction.compactRegion(range.start, range.end, agent, signal);
+		signal?.throwIfAborted();
 		rounds += 1;
 		const nodes = session.surface.nodes;
 		// The request being answered must survive verbatim, in place, or the retry
 		// would answer something else: fail rather than retry on a mutilated surface.
 		if (!protectedSeqs.every((seq) => nodes.includes(seq))) throw new Error('compaction removed part of the current request');
 		if (session.surface.replaceGeneration <= before.generation) throw new Error('compaction did not change the history');
+		if (session.surface.replaceGeneration !== before.generation + 1) throw new AgyCliError('another replacement occurred during CLI history compaction', 'INVALID_REQUEST');
 		if (surfaceBytes(surfaceEntries(session)) >= before.bytes) throw new Error('compaction did not reduce the history');
 	}
 	return rounds;
@@ -132,7 +158,7 @@ export function installAgyOverflowRecovery(ctx, { provider = 'antigravity', budg
 		// step cannot loop.
 		const fail = (error) => {
 			onWarn(`Antigravity CLI history compaction failed: ${error instanceof Error ? error.message : String(error)}; the request was not sent`);
-			return noteRecoveryFailure(agent?.session?.id, error) ? { kind: 'retry' } : undefined;
+			return noteRecoveryFailure(agent?.session?.id, error, signal) ? { kind: 'retry' } : undefined;
 		};
 		const compaction = ctx.get('agentPresets')?.serviceFor?.(agent, 'compaction') ?? ctx.get('compaction');
 		if (compaction === undefined) return fail(new Error('no compaction service is available for this agent'));
@@ -140,7 +166,7 @@ export function installAgyOverflowRecovery(ctx, { provider = 'antigravity', budg
 			const chunkBudget = await chunkBudgetFor(agent, signal).catch(() => undefined);
 			let reserveBytes = 0;
 			try { reserveBytes = Number(reserveFor(agent)) || 0; } catch {}
-			const rounds = await compactHistoryForAgy({ agent, compaction, signal, budget, chunkBudget, reserveBytes });
+			const rounds = await compactHistoryForAgy({ agent, compaction, signal, turn, budget, chunkBudget, reserveBytes });
 			return rounds > 0 ? { kind: 'retry' } : undefined;
 		} catch (error) {
 			if (signal?.aborted) throw error;

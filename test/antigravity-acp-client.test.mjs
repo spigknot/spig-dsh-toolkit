@@ -107,6 +107,25 @@ function update(io, sessionId, sessionUpdate, fields) {
 	io.receive({ method: 'session/update', params: { sessionId, update: { sessionUpdate, ...fields } } });
 }
 
+test('direct ACP prompts count UTF-8 text, not JSON escaping, before writing to stdin', async (t) => {
+	const fx = fake(t, withInit((request, io) => {
+		if (request.method === 'session/new') io.reply(request, { sessionId: 'budget', ...defaultMode });
+		if (request.method === 'session/prompt') {
+			update(io, 'budget', 'agent_message_chunk', { content: { type: 'text', text: 'ok' } });
+			io.reply(request, { stopReason: 'end_turn' });
+		}
+	}));
+	await fx.client.initialize();
+	const sessionId = await fx.client.newSession({});
+	const prefix = 'é漢😀"\\\r\n';
+	const textOf = (bytes) => prefix + 'a'.repeat(bytes - Buffer.byteLength(prefix));
+	const send = async (text, signal) => { for await (const _ of fx.client.prompt({ sessionId, text, signal })) {} };
+	for (const bytes of [149999, 150000]) await send(textOf(bytes));
+	await assert.rejects(send(textOf(150001)), { code: 'INVALID_REQUEST' });
+	await assert.rejects(send('small', AbortSignal.abort()), { code: 'ABORTED' });
+	assert.deepEqual(fx.sent.filter((r) => r.method === 'session/prompt').map((r) => Buffer.byteLength(r.params.prompt[0].text)), [149999, 150000]);
+});
+
 test('creates a session in the private cwd and switches the exact model', async (t) => {
 	const fx = fake(t, withInit((request, io) => {
 		if (request.method === 'session/new') io.reply(request, { sessionId: 'created', ...defaultMode });

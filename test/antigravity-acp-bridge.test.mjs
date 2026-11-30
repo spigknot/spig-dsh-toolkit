@@ -25,7 +25,7 @@ const textChunks = (text) => [
 ];
 const collect = async (iter) => { const out = []; for await (const chunk of iter) out.push(chunk); return out; };
 
-async function fixture(t, { bridge = true } = {}) {
+async function fixture(t, { bridge = true, limitBytes } = {}) {
 	const root = await fs.mkdtemp(path.join(os.tmpdir(), 'spig-acp-bridge-'));
 	const prompts = [];
 	let sessions = 0;
@@ -33,6 +33,7 @@ async function fixture(t, { bridge = true } = {}) {
 	const transport = createAcpTransport({
 		root,
 		modeOf: () => 'acp',
+		limitBytes,
 		bridgeEnabledOf: () => bridge,
 		fallback: async function* () { throw new Error('fallback must not run'); },
 		clientFactory: () => ({
@@ -123,6 +124,36 @@ test('all-invalid bridge blocks trigger one corrective retry on the same ACP ses
 	assert.equal(call.block.name, 'read');
 	assert.equal(call.block.arguments, '{"file_path":"ok.txt"}');
 	assert.equal(chunks.at(-1).reason.kind, 'tool-calls');
+});
+
+test('a large batch of invalid calls gets one bounded correction without model-supplied excerpts', async (t) => {
+	const f = await fixture(t);
+	f.setReply((prompt) => {
+		const tag = tagOf(prompt);
+		return tag ? `<${tag}>{"name":"PRIVATE-MARKER-${'漢'.repeat(1800)}","arguments":{}}</${tag}>`.repeat(30) : 'corrected';
+	});
+	await collect(f.transport.stream(f.options([ask('use the listed tool')])));
+	assert.equal(f.prompts.length, 2);
+	assert.ok(Buffer.byteLength(f.prompts[1], 'utf8') <= 2048);
+	assert.doesNotMatch(f.prompts[1], /PRIVATE-MARKER/u);
+	assert.match(f.prompts[1], /"name":"TOOL_NAME"/u);
+});
+
+test('the ACP budget includes the bridge header before the first prompt', async (t) => {
+	const f = await fixture(t, { limitBytes: 350 });
+	await assert.rejects(collect(f.transport.stream(f.options([ask('hi')]))), { code: 'INVALID_REQUEST' });
+	assert.equal(f.prompts.length, 0);
+});
+
+test('cancelling during an invalid bridge reply prevents the corrective RPC', async (t) => {
+	const f = await fixture(t);
+	const control = new AbortController();
+	f.setReply((prompt) => {
+		control.abort();
+		return `<${tagOf(prompt)}>{invalid}</${tagOf(prompt)}>`;
+	});
+	await assert.rejects(collect(f.transport.stream(f.options([ask('read')], { signal: control.signal }))), { code: 'ABORTED' });
+	assert.equal(f.prompts.length, 1);
 });
 
 test('denied native CLI tool triggers one corrective retry on the same ACP session', async (t) => {

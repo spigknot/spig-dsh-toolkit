@@ -172,7 +172,8 @@ test('when every block is invalid the CLI is asked once to fix it', async () => 
 	const chunks = await stream(adapter);
 	assert.equal(seen.length, 2);
 	const feedback = seen[1].at(-1).content[0].text;
-	assert.match(feedback, /unknown tool "nope"/u);
+	assert.match(feedback, /Check the tool name/u);
+	assert.doesNotMatch(feedback, /nope/u);
 	assert.equal(seen[1].at(-2).role, 'assistant');
 	assert.equal(chunks.at(-1).reason.kind, 'tool-calls');
 });

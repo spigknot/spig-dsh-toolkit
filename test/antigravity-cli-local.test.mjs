@@ -6,7 +6,8 @@ import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { buildPrompt, createAgy, parseModels, classifyFailure, parseUsage } from '../components/subscriptions/lib/antigravity-cli-local.js';
+import { agyBridgeFor, buildPrompt, createAgy, parseModels, classifyFailure, parseUsage } from '../components/subscriptions/lib/antigravity-cli-local.js';
+import { streamCliResult } from '../components/subscriptions/lib/antigravity-cli-adapter.js';
 
 /** Minimal stand-in for a spawned CLI that records its argv and what it was fed on stdin. */
 function fakeSpawn(behaviour) {
@@ -370,6 +371,35 @@ test('a non-compactable oversized request fails with INVALID_REQUEST before spaw
 		{ role: 'user', content: 'é'.repeat(90_001) }
 	] }), { code: 'INVALID_REQUEST', message: /current request with its instructions alone/u });
 	assert.equal(calls.length, 0);
+});
+
+test('an oversized active tool trajectory is not recoverable by compacting earlier history', async () => {
+	const { spawn, calls } = fakeSpawn(() => {});
+	const agy = createAgy({ spawn, bin: 'agy-under-test', fixOf: () => false });
+	await assert.rejects(agy.run({ model: 'test', messages: [
+		{ role: 'user', content: 'prior question' },
+		{ role: 'assistant', content: 'prior answer' },
+		{ role: 'user', source: { kind: 'user' }, content: 'CURRENT REQUEST' },
+		{ role: 'assistant', content: [{ type: 'text', text: 'progress ' + '界'.repeat(60_000) }, { type: 'tool-call', id: 'A', name: 'read', arguments: {} }] },
+		{ role: 'tool', toolCallId: 'A', content: 'small result' }
+	] }), { code: 'INVALID_REQUEST', message: /active trajectory.*UTF-8 bytes/iu });
+	assert.equal(calls.length, 0);
+});
+
+test('late bridge correction overflow does not spawn or request surface recovery', async () => {
+	const options = { model: 'test', sessionId: 'cli-correction', tools: [{ name: 'read', description: 'Read', parameters: { type: 'object' } }],
+		messages: [{ role: 'user', content: 'current request' }] };
+	const { tag } = agyBridgeFor(options, { enabled: true });
+	const invalid = `${'界'.repeat(60_000)}\n<${tag}>{"name":"unknown","arguments":{}}</${tag}>`;
+	const { spawn, calls } = fakeSpawn(({ stdout, child }) => {
+		stdout.end(`${JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: invalid } })}\n`);
+		child.emit('close', 0);
+	});
+	const agy = createAgy({ spawn, bin: 'agy-under-test', bridgeOf: () => true });
+	await assert.rejects(async () => {
+		for await (const chunk of streamCliResult(agy.run, options)) assert.fail(`unexpected chunk: ${chunk.type}`);
+	}, { code: 'INVALID_REQUEST' });
+	assert.equal(calls.length, 1, 'only the initial prompt reached stdin');
 });
 
 test('oversized auxiliary compaction input fails without requesting another compaction', async () => {

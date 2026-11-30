@@ -1,6 +1,7 @@
 import { spawn as nodeSpawn } from 'node:child_process';
 import { realpath as fsRealpath, stat as fsStat } from 'node:fs/promises';
 import path from 'node:path';
+import { AGY_TEXT_LIMITS, measureAgyText } from './antigravity-budget.js';
 import { AgyCliError, classifyFailure } from './antigravity-cli-local.js';
 import { ANTIGRAVITY_TIMEOUTS, formatTimeoutDiagnostic } from './antigravity-timeouts.js';
 
@@ -83,7 +84,7 @@ export function createAcpClient({
 	bin = process.env.DSH_AGY_BIN?.trim() || 'agy', startupTimeoutMs = ANTIGRAVITY_TIMEOUTS.startupMs,
 	turnTimeoutMs = ANTIGRAVITY_TIMEOUTS.acpIdleMs, turnMaxMs = ANTIGRAVITY_TIMEOUTS.acpTotalMaxMs, shutdownGraceMs = 250, realpath = fsRealpath, stat = fsStat,
 	platform = process.platform, killTree = (child) => forceProcessTree(child, platform),
-	denyNativeTools = false, onWarn = () => {},
+	denyNativeTools = false, onWarn = () => {}, limitBytes = AGY_TEXT_LIMITS.acp,
 }) {
 	const cwd = path.resolve(contextDir);
 	const readRoots = [...new Set([...(workspaceDir ? [path.resolve(workspaceDir)] : []), cwd])];
@@ -336,6 +337,9 @@ export function createAcpClient({
 	async function* streamPrompt({ sessionId, text, signal }, owner) {
 		if (!alive || !sessionIds.has(sessionId)) throw transportError('Antigravity ACP session is not available');
 		if (turn) throw transportError('Antigravity ACP already has an active prompt');
+		if (signal?.aborted) throw aborted();
+		const budget = measureAgyText(text, 'acp', limitBytes);
+		if (!budget.fits) throw new AgyCliError(`Antigravity ACP prompt is ${budget.textBytes} UTF-8 bytes (limit ${budget.limitBytes}); nothing was sent.`, 'INVALID_REQUEST', { ...budget, reason: 'budget' });
 		const queue = [];
 		let ready;
 		const startedAt = Date.now();

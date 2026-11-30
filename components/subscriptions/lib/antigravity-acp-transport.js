@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, unlink, writeFile, realpath, lstat } from 'nod
 import path from 'node:path';
 import { ACP_DENIED_ANSWER, createAcpClient } from './antigravity-acp-client.js';
 import { deliverAcpContext } from './antigravity-context-delivery.js';
+import { AGY_TEXT_LIMITS, measureAgyText } from './antigravity-budget.js';
 import { agyBridgeFor, agyRouteFix, agyToolBridge, agyTransport, AGY_PROMPT_TOO_LARGE, AgyCliError, buildPrompt, debugLog, finalPrompt, MAX_AGY_PROMPT_BYTES, runAgy, splitPrompt } from './antigravity-cli-local.js';
 import { answerChunks, canonicalAnswer, deniedNativeToolFeedback, invalidCallFeedback, noteInvalidCalls, parseToolBridgeOutput } from './antigravity-tool-bridge.js';
 import { streamCliResult } from './antigravity-cli-adapter.js';
@@ -12,12 +13,13 @@ const FALLBACK_CODES = new Set(['ACP_TRANSPORT', 'TIMEOUT']);
 // Stages where recreating a fresh ACP session can recover from a broken/timed-out process.
 const SESSION_RETRY_STAGES = new Set(['session/load', 'session/new', 'session/prompt']);
 
-function measureCliPromptBytes(options, bridge) {
+function measureCliPromptBytes(options) {
   try {
+    const bridge = agyBridgeFor(options);
     const prompt = finalPrompt(buildPrompt(options, bridge), agyRouteFix(), bridge?.header);
-    return Buffer.byteLength(prompt, 'utf8');
+    return measureAgyText(prompt, 'stream-json').textBytes;
   } catch {
-    return 0;
+    return undefined;
   }
 }
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -46,7 +48,7 @@ function assistantText(message) {
  * raw tagged blocks never reach the person and a pre-answer failure can still
  * fall back. Errors and cancellations pass through unchanged.
  */
-async function* bridged(source, bridge, retry) {
+async function* bridged(source, bridge, retry, limitBytes) {
   const collectOne = async (stream) => {
     const buffered = [];
     let text = '', reasoning = '';
@@ -67,7 +69,10 @@ async function* bridged(source, bridge, retry) {
   if (retry && (turn.text === ACP_DENIED_ANSWER || (parsed.calls.length === 0 && parsed.invalid.length > 0))) {
     const feedback = turn.text === ACP_DENIED_ANSWER
       ? deniedNativeToolFeedback(bridge.tag)
-      : invalidCallFeedback(bridge.tag, parsed.invalid);
+      : invalidCallFeedback(bridge.tag, parsed.invalid, limitBytes);
+    if (feedback === undefined) {
+      throw new AgyCliError('Antigravity ACP corrective prompt cannot fit; no retry was sent.', 'INVALID_REQUEST', { reason: 'budget' });
+    }
     const second = await collectOne(retry(feedback));
     if (!second.done) { yield* second.buffered; return; }
     if (second.text.trim()) {
@@ -129,8 +134,9 @@ async function preparePolicy(root, key, { denyNativeTools = false } = {}) {
 export function createAcpTransport({
   root, modeOf = agyTransport, bridgeEnabledOf = agyToolBridge, onWarn, clientFactory = createAcpClient,
   fallback = options => streamCliResult(runAgy, options), idleTimeoutMs = 10 * 60_000,
-  startupTimeoutMs, turnTimeoutMs, maxProcesses = 8
+  startupTimeoutMs, turnTimeoutMs, maxProcesses = 8, limitBytes = AGY_TEXT_LIMITS.acp
 }) {
+  measureAgyText('', 'acp', limitBytes);
   if (!path.isAbsolute(root)) throw new TypeError('ACP storage path must be absolute');
   const bindingsFile = path.join(root, 'agy-acp-sessions.json');
   const live = new Map(), active = new Set(), cliRetries = new Map();
@@ -218,7 +224,7 @@ export function createAcpTransport({
     if (active.has(key)) throw new AgyCliError('Antigravity ACP already has an active turn for this session', 'INVALID_REQUEST');
     active.add(key);
     const epoch = generation;
-    let emitted = false, committed = false, shouldFallback = false, rec, broken, entry, activeBridge;
+    let emitted = false, committed = false, shouldFallback = false, rec, broken, entry;
     let stage = 'binding-store';
     try {
       for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -239,7 +245,6 @@ export function createAcpTransport({
           // The bridge header lives in the agy session: a different tag or catalog
           // means a different session. Reuse the persisted tag after a restart.
           const bridge = agyBridgeFor(options, {enabled: bridgeEnabledOf() !== false, tag: entry?.bridgeTag});
-          activeBridge = bridge;
           const bridgeKey = bridge === undefined ? null : digest([bridge.tag, bridge.header]);
           let incremental = !forceRebuild && matches(entry, options, workspaceDir, bridgeKey);
           rec = live.get(key);
@@ -256,7 +261,7 @@ export function createAcpTransport({
               await close(idle);
               assertCurrent();
             }
-            const client = clientFactory({...dirs,workspaceDir,startupTimeoutMs,turnTimeoutMs,denyNativeTools,onWarn:warn});
+            const client = clientFactory({...dirs,workspaceDir,startupTimeoutMs,turnTimeoutMs,denyNativeTools,onWarn:warn,limitBytes});
             rec = {client,...dirs,denyNativeTools};
             live.set(key,rec);
             stage = 'initialize';
@@ -278,7 +283,7 @@ export function createAcpTransport({
           // The archive pointer must name a reader this process allows: the DSH
           // read tool on a bridged route, the CLI's read_file only when native
           // tools are not denied. Cancellation stops before any archive write.
-          const payload = await deliverAcpContext(request,{contextDir:rec.contextDir,incremental,onWarn:warn,bridge,nativeRead:rec.denyNativeTools!==true,signal:options.signal});
+          const payload = await deliverAcpContext(request,{contextDir:rec.contextDir,incremental,onWarn:warn,bridge,nativeRead:rec.denyNativeTools!==true,signal:options.signal,limitBytes});
           assertCurrent();
           // Clear the durable checkpoint before the RPC: an interrupted provider
           // turn may have mutated upstream even if it never produced its answer.
@@ -286,13 +291,15 @@ export function createAcpTransport({
           assertCurrent();
           const text = [];
           let calls = '';
-          const promptAcp = (promptText) => rec.client.prompt({sessionId:rec.agySessionId,text:promptText,signal:options.signal});
+          const promptAcp = (promptText) => {
+            assertCurrent();
+            const budget = measureAgyText(promptText, 'acp', limitBytes);
+            if (!budget.fits) throw new AgyCliError(`Antigravity ACP prompt is ${budget.textBytes} UTF-8 bytes (limit ${budget.limitBytes}); nothing was sent.`, 'INVALID_REQUEST', { ...budget, reason: 'budget' });
+            return rec.client.prompt({sessionId:rec.agySessionId,text:promptText,signal:options.signal});
+          };
           stage = 'session/prompt';
           const source = promptAcp(payload.text);
-          for await (const chunk of bridge === undefined ? source : bridged(source, bridge, (feedback) => {
-            options.signal?.throwIfAborted();
-            return promptAcp(feedback);
-          })) {
+          for await (const chunk of bridge === undefined ? source : bridged(source, bridge, promptAcp, limitBytes)) {
             if (chunk.type === 'text-delta') text.push(chunk.text);
             if (chunk.type === 'block-end' && chunk.block?.type === 'tool-call') calls += canonicalAnswer([chunk.block]);
             if (chunk.type === 'finish' && chunk.reason.kind !== 'error' && chunk.reason.kind !== 'aborted' && text.join('') !== ACP_DENIED_ANSWER) {
@@ -314,10 +321,14 @@ export function createAcpTransport({
           if (options.signal?.aborted) throw new AgyCliError('Antigravity ACP request cancelled', 'ABORTED');
           if (emitted || !FALLBACK_CODES.has(error?.code)) throw error;
           await close(key);
-          const promptBytes = measureCliPromptBytes(options, activeBridge);
-          const wouldForceCompaction = promptBytes > MAX_AGY_PROMPT_BYTES;
+          const promptBytes = measureCliPromptBytes(options);
           const detail = broken.acpDiagnostic ?? (broken.code === 'TIMEOUT' ? 'ACP request timed out' : 'no safe detail available');
-          if (wouldForceCompaction) {
+          if (promptBytes === undefined) {
+            const message = `Antigravity ACP unavailable (${broken.code}, stage=${stage}, ${detail}, session=${key.slice(0,12)}); skipped stream-json fallback because its prompt could not be measured.`;
+            warn(message);
+            throw new AgyCliError(message, broken.code, { acpDiagnostic: detail, stage });
+          }
+          if (promptBytes > MAX_AGY_PROMPT_BYTES) {
             if (attempt === 0 && SESSION_RETRY_STAGES.has(stage) && !stopped && generation === epoch && modeOf() === 'acp') {
               warn(`Antigravity ACP failed on a long session (${broken.code}, stage=${stage}, ${detail}, session=${key.slice(0,12)}); retrying ACP on a fresh session instead of falling back to stream-json compaction`);
               await debugLog({transport:'acp',retryAcp:true,reason:broken.code,stage,detail,promptBytes,session:key.slice(0,12)});

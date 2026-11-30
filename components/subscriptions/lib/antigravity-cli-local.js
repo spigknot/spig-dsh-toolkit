@@ -19,6 +19,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { bridgeHeader, bridgeTag, serializeToolsCompact, shouldBridge } from './antigravity-tool-bridge.js';
 import { ANTIGRAVITY_TIMEOUTS, formatTimeoutDiagnostic } from './antigravity-timeouts.js';
+import { AGY_TEXT_LIMITS, measureAgyText, utf8Bytes } from './antigravity-budget.js';
 
 /**
  * Permission resources granted to the Antigravity engine: file reads and web
@@ -72,7 +73,7 @@ const ROUTE_NOTE = 'Route note: this Antigravity route cannot run shell commands
  * older topic. This is a conservative ceiling below the observed cut, not the
  * model's token window and not a documented limit: re-measure when agy changes.
  */
-export const MAX_AGY_PROMPT_BYTES = 180_000;
+export const MAX_AGY_PROMPT_BYTES = AGY_TEXT_LIMITS['stream-json'];
 
 /**
  * Failure code for "the history makes this prompt too large". Deliberately not
@@ -87,26 +88,28 @@ export const AGY_PROMPT_TOO_LARGE = 'ANTIGRAVITY_PROMPT_TOO_LARGE';
  * recovery requests reads it, so the turn ends with the real cause (a 429, an
  * oversized message) instead of a generic "must be compacted" refusal.
  */
-const recoveryFailures = new Map();
+const recoveryFailures = new WeakMap();
 const RECOVERY_NOTE_TTL_MS = 10 * 60_000;
 
-/** Record a failed history compaction for one session (called by the recovery). */
-export function noteRecoveryFailure(sessionId, error) {
-	if (sessionId === undefined || sessionId === null) return false;
-	recoveryFailures.set(String(sessionId), {
+/** One report attempt in the same session and DSH turn; no note survives the turn signal. */
+export function noteRecoveryFailure(sessionId, error, signal) {
+	if (sessionId == null || signal == null || signal.aborted) return false;
+	recoveryFailures.set(signal, {
+		sessionId: String(sessionId),
 		at: Date.now(),
 		code: typeof error?.code === 'string' ? error.code : undefined,
+		status: error?.status,
+		providerRetryAfterMs: error?.providerRetryAfterMs,
 		message: String(error?.message ?? error)
 	});
 	return true;
 }
 
-function takeRecoveryFailure(sessionId) {
-	if (sessionId === undefined || sessionId === null) return undefined;
-	const key = String(sessionId);
-	const note = recoveryFailures.get(key);
-	recoveryFailures.delete(key);
-	return note !== undefined && Date.now() - note.at < RECOVERY_NOTE_TTL_MS ? note : undefined;
+function takeRecoveryFailure(sessionId, signal) {
+	const note = recoveryFailures.get(signal);
+	if (note === undefined || note.sessionId !== String(sessionId)) return undefined;
+	recoveryFailures.delete(signal);
+	return Date.now() - note.at < RECOVERY_NOTE_TTL_MS ? note : undefined;
 }
 
 /** The pre-fix behaviour: every CLI tool granted, and no note in the prompt. */
@@ -359,6 +362,69 @@ function userKind(message) {
 	return CONTEXT_SOURCES.has(message?.source?.kind) ? 'context' : 'user';
 }
 
+export function isConclusiveAssistant(message) {
+	if (message?.role !== 'assistant') return false;
+	const { content } = message;
+	return typeof content === 'string' ? content.trim().length > 0
+		: Array.isArray(content) && !content.some((block) => block?.type === 'tool-call')
+			&& content.some((block) => block?.type === 'text' && block.text?.trim());
+}
+
+export function isExplicitUserRequest(message) {
+	return message?.role === 'user' && userKind(message) === 'user';
+}
+
+function isEmptyRetry(message) {
+	return message?.source?.kind === 'retry' && !messageText(message, { estimate: true }).trim();
+}
+
+/** A cut at index i is legal only if no tool-call/result interval crosses it. */
+export function safeToolCuts(messages) {
+	const spans = new Map();
+	let assistantIndex = 0;
+	const delta = Array(messages.length + 2).fill(0);
+	const cross = (start, end) => { delta[start + 1] += 1; delta[end + 1] -= 1; };
+	const observe = (id, index, field) => {
+		if (id === undefined || id === null || id === '') {
+			cross(field === 'call' ? index : assistantIndex, messages.length);
+			return;
+		}
+		let span = spans.get(id);
+		if (span === undefined) spans.set(id, span = { first: index, last: index });
+		span.last = index;
+		span[field] = true;
+	};
+	messages.forEach((message, index) => {
+		if (message?.role === 'assistant') assistantIndex = index;
+		if (message?.role === 'tool' && message.toolCallId !== undefined) observe(message.toolCallId, index, 'result');
+		if (!Array.isArray(message?.content)) return;
+		for (const block of message.content) {
+			if (message.role === 'assistant' && block?.type === 'tool-call') observe(block.id, index, 'call');
+			if (block?.type === 'tool-result') observe(block.toolCallId ?? message.toolCallId, index, 'result');
+		}
+	});
+	for (const { first, last, call, result } of spans.values()) {
+		if (call && result) cross(first, last);
+		else if (call) cross(first, messages.length);
+		else cross(0, last);
+	}
+	let open = 0;
+	return delta.slice(0, messages.length + 1).map((change) => (open += change) === 0);
+}
+
+/** Shared conservative anchor when the projected messages have no turn markers. */
+export function activeRequestStart(messages) {
+	const boundary = messages.findLastIndex(isConclusiveAssistant) + 1;
+	const firstRequest = messages.findIndex((message, index) => index >= boundary && isExplicitUserRequest(message));
+	if (firstRequest !== -1 && !isEmptyRetry(messages[firstRequest])) return boundary;
+	// An empty retry or tool continuation still depends on the initiating request,
+	// even if it sits behind a text-only assistant message.
+	for (let index = boundary - 1; index >= 0; index -= 1) {
+		if (isExplicitUserRequest(messages[index]) && !isEmptyRetry(messages[index])) return index;
+	}
+	return 0;
+}
+
 /**
  * Split a DSH request into the history and the active tail.
  *
@@ -396,14 +462,14 @@ export function splitPrompt({ messages, system }, options) {
 	list.forEach((message, index) => {
 		const role = message?.role;
 		const text = messageText(message, options);
-		const realUser = role === 'user' && userKind(message) === 'user';
+		const realUser = isExplicitUserRequest(message);
 		// Delivery metadata only: do not split a user/tool/assistant sequence at a
 		// tool-call assistant message or between unanswered requests.
 		if (realUser && turnAnswered) {
 			turn += 1;
 			turnAnswered = false;
 		}
-		if (role === 'assistant' && text.trim() && !(Array.isArray(message.content) && message.content.some((block) => block?.type === 'tool-call'))) {
+		if (isConclusiveAssistant(message)) {
 			turnAnswered = true;
 		}
 		// `role` and `sourceKind` are delivery metadata for the ACP budget planner
@@ -413,7 +479,7 @@ export function splitPrompt({ messages, system }, options) {
 			return;
 		}
 		if (index <= lastAnswer) {
-			if (text.trim().length > 0) history.push({ label: role === 'user' ? LABELS[userKind(message)] : LABELS[role] ?? LABELS.user, text, turn, sourceKind: message?.source?.kind, tool: role === 'tool', role });
+			if (text.trim().length > 0) history.push({ label: role === 'user' ? LABELS[userKind(message)] : LABELS[role] ?? LABELS.user, text, turn, messageIndex: index, sourceKind: message?.source?.kind, tool: role === 'tool', role });
 			return;
 		}
 		if (realUser || role === 'tool') activeTurn = Math.min(activeTurn, turn);
@@ -447,9 +513,21 @@ export function buildPrompt(request, bridge) {
 	return renderPrompt(splitPrompt(request, bridge === undefined ? undefined : { bridge }));
 }
 
-/** The prompt with its history removed: what remains however much DSH compacts. */
-function irreduciblePrompt(request, bridge) {
-	return renderPrompt({ ...splitPrompt(request, bridge === undefined ? undefined : { bridge }), history: [] });
+const isInstructionPart = (part) => part.role === 'system' || part.role === 'developer'
+	|| part.sourceKind === 'agent-instructions' || part.sourceKind === 'skill-invocation';
+
+function cliPromptFloors(parts, messages, fix, header) {
+	const cuts = safeToolCuts(messages);
+	let start = activeRequestStart(messages);
+	while (start > 0 && !cuts[start]) start -= 1;
+	const policy = { ...parts, history: parts.history.filter((part) => part.messageIndex >= start || isInstructionPart(part)) };
+	const essential = {
+		...policy,
+		history: policy.history.filter((part) => isInstructionPart(part) || isExplicitUserRequest(messages[part.messageIndex])),
+		context: parts.context.filter(isInstructionPart)
+	};
+	const size = (candidate) => utf8Bytes(finalPrompt(renderPrompt(candidate), fix, header));
+	return { minimumBytes: size(essential), policyBytes: size(policy), hasPrefix: policy.history.length < parts.history.length };
 }
 
 /**
@@ -666,35 +744,40 @@ export function createAgy({ spawn = nodeSpawn, bin = defaultBin(), timeoutMs = A
 		let tmp;
 		try {
 			signal?.throwIfAborted();
+			const failed = purpose !== 'compaction' && takeRecoveryFailure(sessionId, signal);
+			if (failed) {
+				const cause = `The conversation history could not be compacted to fit this route: ${failed.message}. Any summary already made was kept. Nothing was sent.`;
+				throw failed.code === 'RATE_LIMIT' || failed.status === 429
+					? new AgyCliError(cause, 'RATE_LIMIT', { status: failed.status ?? 429, providerRetryAfterMs: failed.providerRetryAfterMs })
+					: new AgyCliError(cause, 'INVALID_REQUEST');
+			}
 			// DSH tools go through the bridge: described in a header that replaces
 			// the read-only note, executed by DSH when the model asks for them.
 			const bridge = agyBridgeFor({ tools, purpose, sessionId }, { enabled: bridgeOf() !== false, catalogMaxBytes });
 			if (bridge !== undefined) journal.bridge = bridge.journal;
-			const prompt = finalPrompt(buildPrompt({ messages, system }, bridge), fix, bridge?.header);
-			journal.promptBytes = Buffer.byteLength(prompt, 'utf8');
+			const list = Array.from(messages ?? []);
+			const parts = splitPrompt({ messages: list, system }, bridge === undefined ? undefined : { bridge });
+			const prompt = finalPrompt(renderPrompt(parts), fix, bridge?.header);
+			const { textBytes, limitBytes, fits } = measureAgyText(prompt, 'stream-json');
+			journal.promptBytes = textBytes;
+			if (!guard && !fits) journal.budgetOutcome = 'bypass-configured';
 			if (purpose !== 'compaction' && sessionId !== undefined && sessionId !== null) {
 				const nonSurface = Math.max(0, journal.promptBytes - AGY_PROMPT_OVERHEAD_BYTES - estimateMessageBytes(messages));
 				promptReserves.set(String(sessionId), nonSurface);
 			}
 			// Measured on the exact text that would go to stdin, before anything
 			// starts: a prompt over the ceiling is never sent, never cut.
-			if (guard && journal.promptBytes > MAX_AGY_PROMPT_BYTES) {
-				const detail = `Antigravity CLI prompt is ${journal.promptBytes} UTF-8 bytes; this route sends at most ${MAX_AGY_PROMPT_BYTES} because agy silently drops the tail of a longer message. Nothing was sent.`;
+			if (guard && !fits) {
+				const detail = `Antigravity CLI prompt is ${textBytes} UTF-8 bytes; this route sends at most ${limitBytes} because agy silently drops the tail of a longer message. Nothing was sent.`;
 				if (purpose === 'compaction') {
 					throw new AgyCliError(`${detail} The history region chosen for summarization does not fit this route.`, 'INVALID_REQUEST');
 				}
-				const minimumBytes = Buffer.byteLength(finalPrompt(irreduciblePrompt({ messages, system }, bridge), fix, bridge?.header), 'utf8');
-				if (minimumBytes > MAX_AGY_PROMPT_BYTES) {
-					throw new AgyCliError(`${detail} The current request with its instructions alone is ${minimumBytes} bytes, so compacting the history cannot help: shorten the request or use another route.`, 'INVALID_REQUEST');
+				const { minimumBytes, policyBytes, hasPrefix } = cliPromptFloors(parts, list, fix, bridge?.header);
+				if (minimumBytes > limitBytes) {
+					throw new AgyCliError(`${detail} The current request with its instructions alone is ${minimumBytes} UTF-8 bytes, so compacting the history cannot help: shorten the request or use another route.`, 'INVALID_REQUEST');
 				}
-				const failed = takeRecoveryFailure(sessionId);
-				if (failed !== undefined) {
-					// The recovery already tried and failed: report why, with its code
-					// (a quota error stays a rate limit), and keep whatever it compacted.
-					const cause = `The conversation history could not be compacted to fit this route: ${failed.message}`;
-					throw failed.code === 'RATE_LIMIT'
-						? new AgyCliError(`${cause} Any summary already made was kept. ${detail}`, 'RATE_LIMIT', { status: 429 })
-						: new AgyCliError(`${cause} Any summary already made was kept. ${detail}`, 'INVALID_REQUEST');
+				if (policyBytes > limitBytes || !hasPrefix) {
+					throw new AgyCliError(`${detail} The active trajectory requires ${policyBytes} UTF-8 bytes under CLI policy (essential text: ${minimumBytes}); there is no recoverable history reduction. Use another route or start a smaller task.`, 'INVALID_REQUEST');
 				}
 				throw new AgyCliError(`${detail} The conversation history must be compacted first.`, AGY_PROMPT_TOO_LARGE, { promptBytes: journal.promptBytes, minimumBytes });
 			}

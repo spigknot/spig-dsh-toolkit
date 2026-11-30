@@ -45,6 +45,7 @@ const scenarios = [
 	['a long history is compacted through the CLI itself and the current request is answered', false],
 	['runtime context admitted after the request does not get the request compacted', true],
 	['a quota error while summarizing ends the turn with the real cause', false, 'quota'],
+	['an oversized active tool batch is refused without a summary or second CLI turn', true, 'tools'],
 	['a chosen compaction model summarizes the history instead of the CLI, in one round', true, 'routed']
 ];
 
@@ -80,6 +81,15 @@ if (needsElectron && process.env.DSH_NODE_EXECUTABLE) {
 			await mount('compaction-basic');
 
 			const model = 'gemini-4-hydrogen-low';
+			const toolResults = [];
+			if (mode === 'tools') {
+				const { defineTool } = dsh('tools');
+				for (const name of ['fixture_first', 'fixture_second']) ctx.tools.register(defineTool({
+					name, description: 'Return synthetic data.', parameters: {},
+					output: { schema: { type: 'string' }, render: (_args, text) => [{ type: 'text', text }] },
+					async execute() { toolResults.push(name); return name + '界'.repeat(32_000); }
+				}));
+			}
 			const sent = [];
 			const summaries = [];
 			const failures = [];
@@ -114,7 +124,10 @@ if (needsElectron && process.env.DSH_NODE_EXECUTABLE) {
 						summaries.push({ bytes: bytes.length, current: text.includes(current) });
 						response = `## Primary Request and Intent\n- ${factsIn(visible).join(' ') || '(none)'}`;
 					} else if (visible.includes(current)) {
-						response = `${factsIn(visible).join(' ')} ${current}`;
+						const tag = /<(dsh_tc_[0-9a-f]{12})>\{"name":"TOOL_NAME"/u.exec(text)?.[1];
+						response = mode === 'tools' && toolResults.length === 0
+							? ['fixture_first', 'fixture_second'].map((name) => `<${tag}>${JSON.stringify({ name, arguments: {} })}</${tag}>`).join('\n')
+							: `${factsIn(visible).join(' ')} ${current}`;
 					} else if (visible.includes('Remember')) {
 						response = 'Noted.';
 					} else {
@@ -154,7 +167,7 @@ if (needsElectron && process.env.DSH_NODE_EXECUTABLE) {
 					}
 					async *stream(options) {
 						const input = options.messages.flatMap((message) => (Array.isArray(message.content) ? message.content : [{ text: message.content }])).map((block) => block.text ?? '').join('\n');
-						routedSummaries.push({ bytes: Buffer.byteLength(input), purpose: options.purpose, maxTokens: options.maxTokens, current: input.includes(current) });
+						routedSummaries.push({ bytes: Buffer.byteLength(input), purpose: options.purpose, maxTokens: options.maxTokens, current: input.includes(current), tools: options.tools?.map((tool) => tool.name) });
 						const text = `## Primary Request and Intent\n- ${factsIn(input).join(' ') || '(none)'}`;
 						yield { type: 'block-start', index: 0, blockType: 'text' };
 						yield { type: 'text-delta', index: 0, text };
@@ -171,20 +184,27 @@ if (needsElectron && process.env.DSH_NODE_EXECUTABLE) {
 				chunkBudgetFor: (_agent, signal) => summaryChunkBudget({ store, llm: ctx.llm, signal })
 			});
 
+			if (mode === 'routed') {
+				const { defineTool } = dsh('tools');
+				ctx.tools.register(defineTool({ name: 'fixture_other', description: 'A synthetic tool.', parameters: {},
+					output: { schema: { type: 'string' }, render: (_args, text) => [{ type: 'text', text }] },
+					async execute() { return 'ok'; }
+				}));
+			}
 			let runtimeContext = '';
 			if (trailingContext) ctx.systemPrompt.context({ name: 'fixture-runtime-context', order: 1, text: () => runtimeContext });
 			const agent = await ctx.agentLoop.create('fixture-overflow', { provider: 'antigravity', model });
 			const lastTurnEnd = () => agent.session.snapshotEvents(0).findLast((event) => event.type === 'turn/end')?.data;
-			async function turn(text) {
+			async function turn(text, target = agent) {
 				let unlisten;
 				const ended = new Promise((resolve) => {
 					unlisten = ctx.on('agent/status', ({ agent: owner, status }) => {
-						if (owner === agent && status === 'idle') resolve();
+						if (owner === target && status === 'idle') resolve();
 					});
 				});
-				const timer = setTimeout(() => agent.cancel({ kind: 'disposed' }), 20_000);
+				const timer = setTimeout(() => target.cancel({ kind: 'disposed' }), 20_000);
 				try {
-					agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] }));
+					target.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] }));
 					await ended;
 				} finally {
 					clearTimeout(timer);
@@ -194,7 +214,7 @@ if (needsElectron && process.env.DSH_NODE_EXECUTABLE) {
 			// Two seed turns of ~83 kB each: the history alone still fits, so the
 			// overflow happens on the turn that carries the current request.
 			for (const fact of facts) {
-				await turn(`Remember ${fact}.\n${'registro detalhado de teste ó. '.repeat(2_600)}`);
+				await turn(`Remember ${fact}.\n${'registro detalhado de teste ó. '.repeat(mode === 'tools' ? 150 : 2_600)}`);
 				assert.equal(lastTurnEnd()?.reason?.kind, 'completed', JSON.stringify(lastTurnEnd()));
 			}
 			assert.equal(failures.length, 0, 'the seed history must fit before the current turn');
@@ -203,6 +223,17 @@ if (needsElectron && process.env.DSH_NODE_EXECUTABLE) {
 			await turn(request);
 
 			const reason = lastTurnEnd()?.reason;
+			if (mode === 'tools') {
+				assert.deepEqual([...toolResults].sort(), ['fixture_first', 'fixture_second']);
+				assert.equal(reason?.kind, 'error', JSON.stringify(reason));
+				assert.equal(reason.error.code, 'INVALID_REQUEST');
+				assert.match(reason.error.message, /active trajectory/u);
+				assert.deepEqual(failures, ['INVALID_REQUEST']);
+				assert.equal(summaries.length, 0);
+				assert.equal(sent.length, facts.length + 1, 'only the initial prompts reached the CLI');
+				assert.ok(agent.session.deriveMessages().some((message) => message.content[0]?.text === request));
+				return;
+			}
 			if (mode === 'quota') {
 				assert.equal(reason?.kind, 'error', JSON.stringify(reason));
 				assert.equal(reason.error.code, 'RATE_LIMIT', `the turn must end as a quota error: ${JSON.stringify(reason)}`);
@@ -222,6 +253,16 @@ if (needsElectron && process.env.DSH_NODE_EXECUTABLE) {
 				assert.equal(routedSummaries[0].purpose, 'compaction');
 				assert.equal(routedSummaries[0].maxTokens, 8192, 'output cap lowered to the chosen model');
 				assert.ok(!routedSummaries[0].current, 'the current request entered the summary');
+				const other = await ctx.agentLoop.create('fixture-other', { provider: 'fixture-deepseek', model: 'deepseek-v4.1-flash' });
+				const cliSends = sent.length;
+				await turn('界'.repeat(61_000), other);
+				const otherEnd = other.session.snapshotEvents(0).findLast((event) => event.type === 'turn/end')?.data;
+				assert.equal(otherEnd?.reason?.kind, 'completed', JSON.stringify(otherEnd));
+				assert.equal(sent.length, cliSends);
+				assert.equal(routedSummaries.length, 2);
+				assert.ok(routedSummaries[1].bytes > MAX_AGY_PROMPT_BYTES);
+				assert.equal(routedSummaries[1].purpose, undefined);
+				assert.ok(routedSummaries[1].tools?.includes('fixture_other'));
 			} else {
 				assert.ok(summaries.length >= 1, 'history was summarized');
 			}

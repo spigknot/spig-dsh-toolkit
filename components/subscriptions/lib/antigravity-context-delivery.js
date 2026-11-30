@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, realpath, writeFile as fsWriteFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { AGY_TEXT_LIMITS, measureAgyText, utf8Bytes as utf8 } from './antigravity-budget.js';
 import { AgyCliError, finalPrompt, renderPrompt, splitPrompt } from './antigravity-cli-local.js';
 
 const ARCHIVE_FILENAME = /^agy-(?:context|tool-results)-[a-f\d-]{36}\.md$/;
 const archiveQueues = new Map();
-const utf8 = (text) => Buffer.byteLength(text, 'utf8');
+
 
 // Serialize quota checks per canonical directory in this Host. Prior archives
 // are never evicted: another live session may still hold the absolute path.
@@ -529,7 +530,7 @@ async function pageCurrentTask({ prompt, turns, last, contextDir, limitBytes, ar
 }
 
 /** Deliver already-selected ACP messages; the caller owns incremental prefix selection. */
-export async function deliverAcpContext(request, { contextDir, incremental = false, onWarn, writeFile = fsWriteFile, limitBytes = 150_000, archiveLimitBytes = 2_000_000, maxArchiveFiles = 32, fix = false, bridge, nativeRead, signal } = {}) {
+export async function deliverAcpContext(request, { contextDir, incremental = false, onWarn, writeFile = fsWriteFile, limitBytes = AGY_TEXT_LIMITS.acp, archiveLimitBytes = 2_000_000, maxArchiveFiles = 32, fix = false, bridge, nativeRead, signal } = {}) {
 	signal?.throwIfAborted();
 	// With the DSH tool bridge, history shows calls and results in the bridge
 	// format; the header opens a new agy session only (an incremental turn
@@ -545,7 +546,7 @@ export async function deliverAcpContext(request, { contextDir, incremental = fal
 	let activeContext = prompt.context;
 	let render = renderFor(activeContext);
 	const text = render();
-	if (utf8(text) <= limitBytes) return { text };
+	if (measureAgyText(text, 'acp', limitBytes).fits) return { text };
 
 	const turns = incremental ? [0] : historyTurns(prompt.history, prompt.activeTurn);
 	const last = turns.length - 1;

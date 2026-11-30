@@ -199,6 +199,19 @@ test('a ~1 MB current task reaches session/prompt within the ACP budget with a p
   assert.match(await fs.readFile(archivePath,'utf8'),/FACT-TRANSPORT/u,'the archive was stored before the RPC');
 });
 
+test('an ACP setup failure does not fall back when the CLI representation is unsupported', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'spig-acp-unrepresentable-'));
+  const { createAcpTransport } = await import('../components/subscriptions/lib/antigravity-acp-transport.js');
+  let fallbacks = 0;
+  const transport = createAcpTransport({ root, modeOf: () => 'acp',
+    fallback: async function* () { fallbacks++; yield* emit('fallback'); },
+    clientFactory: () => ({ alive: true, async initialize() { throw failure('ACP_TRANSPORT'); }, dispose() {} }) });
+  t.after(async () => { await transport.disposeAll(); await fs.rm(root, { force: true, recursive: true }); });
+  const messages = [{ role: 'user', source: { kind: 'user' }, content: [{ type: 'image', data: 'fake' }] }];
+  await assert.rejects(collect(transport.stream({ sessionId: 'unsupported', model: 'gemini-4-hydrogen-low', messages })), { code: 'ACP_TRANSPORT' });
+  assert.equal(fallbacks, 0);
+});
+
 test('transport switch defaults to compaction and changes only on valid values',()=>{
   assert.equal(local.agyTransport?.(),'compaction');
   local.setAgyTransport('acp');assert.equal(local.agyTransport(),'acp');

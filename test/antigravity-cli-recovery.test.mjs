@@ -56,6 +56,14 @@ test('the active tail starts after the last assistant answer', () => {
 	assert.equal(activeTailStart(entries), 3);
 });
 
+test('the DSH turn boundary protects the initiating request even after a text-only step', () => {
+	const messages = [system('S')[1], user('prior request')[1], assistant('prior answer')[1],
+		user('CURRENT REQUEST')[1], assistant('a text-only step')[1], user('later request')[1]];
+	const entries = messages.map((message, index) => ({ seq: [0, 9, 10, 14, 17, 20][index], message }));
+	assert.equal(activeTailStart(entries, 11), 3);
+	assert.deepEqual(chooseCompactionRange(entries, MAX_AGY_PROMPT_BYTES, 11), { start: 9, end: 10 });
+});
+
 test('a 450 kB history is summarized oldest-first in spans that each fit the route, never touching the request', async () => {
 	const session = fakeSession([
 		system('Follow the rules.'),
@@ -132,7 +140,7 @@ test('a span never ends between a tool call and its result', () => {
 	const session = fakeSession([
 		user('q'),
 		['assistant/message', { role: 'assistant', content: [{ type: 'tool-call', id: 't', name: 'ls', arguments: '{}' }] }],
-		['tool/result', { role: 'tool', content: [{ type: 'tool-result', content: [{ type: 'text', text: 'a.txt' }] }] }],
+		['tool/result', { role: 'tool', content: [{ type: 'tool-result', toolCallId: 't', content: [{ type: 'text', text: 'a.txt' }] }] }],
 		assistant('done'),
 		user('NOW')
 	]);
@@ -142,6 +150,34 @@ test('a span never ends between a tool call and its result', () => {
 	// With room only for the call, no span may end there.
 	const tight = chooseCompactionRange(entries, estimateMessageBytes([entries[0].message]) + 8_000 + 200);
 	assert.notEqual(tight?.end, 1);
+});
+
+test('a non-adjacent result keeps a multi-call batch indivisible', () => {
+	const entries = [user('prior'), ['assistant/message', { role: 'assistant', content: [
+		{ type: 'tool-call', id: 'A', name: 'one', arguments: {} },
+		{ type: 'tool-call', id: 'B', name: 'two', arguments: {} }
+	] }], ['tool/result', { role: 'tool', toolCallId: 'A', content: 'first' }],
+	user('intervening context', 'runtime-context'), ['tool/result', { role: 'tool', toolCallId: 'B', content: 'B'.repeat(400) }],
+	assistant('done'), user('CURRENT')].map(([type, message], seq) => ({ seq, event: { type }, message }));
+	assert.deepEqual(chooseCompactionRange(entries, 8_400), { start: 0, end: 0 });
+	assert.deepEqual(chooseCompactionRange(entries), { start: 0, end: 5 });
+});
+
+test('an irreducible admitted turn fails before even the first summary attempt', async () => {
+	const session = fakeSession([system('S'), user('prior'), assistant('done'), user('seed'),
+		assistant('text from a step inside the same turn'), user('late ' + '界'.repeat(60_000))]);
+	session.snapshotEvents = () => [{ type: 'turn/start', seq: 2, data: { turn: 7 } }];
+	let calls = 0;
+	await assert.rejects(compactHistoryForAgy({ agent: { session }, turn: 7, compaction: {
+		async compactRegion() { calls += 1; throw new Error('no summary should be attempted'); }
+	} }), { code: 'INVALID_REQUEST', message: /protected.*UTF-8 bytes/u });
+	assert.equal(calls, 0);
+});
+
+test('a historical system message is not included in the summary range', () => {
+	const entries = [system('head'), user('first'), assistant('done'), system('reissued rules'),
+		user('second'), assistant('done'), user('CURRENT')].map(([type, message], seq) => ({ seq, event: { type }, message }));
+	assert.deepEqual(chooseCompactionRange(entries), { start: 1, end: 2 });
 });
 
 test('a single message too large to summarize fails instead of sending or cutting it', async () => {
@@ -164,6 +200,18 @@ test('the listener handles only this route and this code, once per step', async 
 	assert.equal(await fn({ agent, turn: 1, step: 1, provider: 'antigravity', failure: { code: AGY_PROMPT_TOO_LARGE } }, next), undefined);
 });
 
+test('recovery aborts if another replacement occurs during summarization', async () => {
+	const session = fakeSession([user(big('R1')), assistant(big('A1')), user(big('R2')), assistant('done'), user('NOW')]);
+	const owner = fakeCompaction(session);
+	const compaction = { async compactRegion(start, end) {
+		await owner.compactRegion(start, end);
+		const first = session.surface.nodes[0];
+		session.replace(first, first, user('foreign checkpoint', 'compact-checkpoint')[1]);
+	} };
+	await assert.rejects(compactHistoryForAgy({ agent: { session }, compaction }), { code: 'INVALID_REQUEST', message: /another replacement/u });
+	assert.equal(owner.spans.length, 1);
+});
+
 test('when compaction fails, the turn ends with the real cause instead of "must be compacted"', async () => {
 	const session = fakeSession([user(big('R1')), assistant(big('A1')), user(big('R2')), assistant('a'), user('NOW')]);
 	session.id = 'session-quota';
@@ -178,10 +226,33 @@ test('when compaction fails, the turn ends with the real cause instead of "must 
 	const { spawn, calls } = { calls: [], spawn: () => { throw new Error('must not start agy'); } };
 	const agy = createAgy({ spawn, bin: 'agy-under-test', fixOf: () => false });
 	const messages = session.surface.nodes.map((seq) => session.eventAt(seq).message);
-	await assert.rejects(agy.run({ model: 'test', sessionId: 'session-quota', messages }), (error) => error.code === 'RATE_LIMIT' && /could not be compacted/u.test(error.message) && /Resets in 107h16m44s/u.test(error.message));
+	await assert.rejects(agy.run({ model: 'test', sessionId: 'session-quota', signal: payload.signal, messages }), (error) => error.code === 'RATE_LIMIT' && /could not be compacted/u.test(error.message) && /Resets in 107h16m44s/u.test(error.message));
 	assert.equal(calls.length, 0);
 	// The note is consumed: a later turn gets the normal refusal again.
 	await assert.rejects(agy.run({ model: 'test', sessionId: 'session-quota', messages }), { code: AGY_PROMPT_TOO_LARGE });
+});
+
+test('quota after partial progress is reported without wire even if the new serialization fits', async () => {
+	const session = fakeSession([user('x'.repeat(100_000)), assistant('done'), user('y'.repeat(76_500)), assistant('previous answer'), user('NOW')]);
+	session.id = 'partial-quota';
+	const signal = new AbortController().signal;
+	const quota = Object.assign(new Error('Resets in 2 hours'), { code: 'RATE_LIMIT', status: 429, providerRetryAfterMs: 7_200_000 });
+	let rounds = 0;
+	const compaction = { async compactRegion(start, end) {
+		if (++rounds > 1) throw quota;
+		session.replace(start, end, user('retained checkpoint', 'compact-checkpoint')[1]);
+	} };
+	let handler;
+	installAgyOverflowRecovery({ on: (_name, fn) => { handler = fn; }, get: () => compaction }, { reserveFor: () => 101_000 });
+	assert.deepEqual(await handler({ agent: { session }, turn: 1, step: 1, provider: 'antigravity', failure: { code: AGY_PROMPT_TOO_LARGE }, signal }, async () => undefined), { kind: 'retry' });
+	assert.equal(rounds, 2);
+	assert.equal(session.surface.replaceGeneration, 1);
+	let spawns = 0;
+	const agy = createAgy({ spawn: () => { spawns += 1; throw new Error('must not start agy'); }, fixOf: () => false });
+	await assert.rejects(agy.run({ model: 'test', sessionId: session.id, signal, messages: session.surface.nodes.map((seq) => session.eventAt(seq).message) }), {
+		code: 'RATE_LIMIT', status: 429, providerRetryAfterMs: 7_200_000, message: /Resets in 2 hours/u
+	});
+	assert.equal(spawns, 0);
 });
 
 test('the listener compacts with the agent\'s own compaction service and retries', async () => {

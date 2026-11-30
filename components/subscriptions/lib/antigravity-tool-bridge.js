@@ -322,11 +322,14 @@ export function canonicalAnswer(content) {
 }
 
 /** Feedback for a reply whose every bridge block was invalid (one corrective retry). */
-export function invalidCallFeedback(tag, invalid) {
-	const reasons = invalid
-		.map((entry) => (entry.snippet ? `- ${entry.reason} (near: ${entry.snippet})` : `- ${entry.reason}`))
-		.join('\n');
-	return `Your previous reply tried to call a tool, but no block was valid:\n${reasons}\nWrite the call again exactly as <${tag}>{"name":"TOOL_NAME","arguments":{...}}</${tag}> with a tool from the list and strict JSON, or answer without a tool.`;
+export function invalidCallFeedback(tag, invalid, limitBytes = 2048) {
+	const protocol = `Use strict JSON and a listed tool: <${tag}>{"name":"TOOL_NAME","arguments":{}}</${tag}>. Or answer without a tool.`;
+	const minimal = `No block was valid. ${protocol}`;
+	if (Buffer.byteLength(minimal, 'utf8') > limitBytes) return undefined;
+	// Reasons can contain model-supplied tool names or excerpts from JSON.parse.
+	// Do not quote that data back to the model in a new user message.
+	const detailed = `Your previous reply tried to call a tool, but no block was valid (${invalid.length} rejected). Check the tool name and supply arguments as a JSON object. ${protocol}`;
+	return Buffer.byteLength(detailed, 'utf8') <= Math.min(2048, limitBytes) ? detailed : minimal;
 }
 
 /** Feedback for a bridged ACP turn where the model called a built-in CLI tool instead of a bridge block. */
