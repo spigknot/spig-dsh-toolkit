@@ -172,21 +172,21 @@ const TOOL_ARCHIVE_HEADER = ['# Antigravity tool results archive', '', 'Tool out
 const MIN_ARCHIVED_BODY_BYTES = 256;
 
 /**
- * Archive the selected tool results, in message order, within
+ * Append tool results in priority order, without relocating earlier sections, within
  * `archiveLimitBytes` counted on the final file: header, headings, bodies,
  * truncation markers and newlines. A result that does not fit even truncated
  * stays inline, so every stub names lines that exist.
  */
-function buildToolResultsArchive(context, selectedIndices, archivePath, { archiveLimitBytes, limitBytes, reader, bodies }) {
-	const ordered = [...selectedIndices].sort((a, b) => a - b);
+function planToolResultsArchive(context, renderContext, archivePath, { archiveLimitBytes, limitBytes, reader, reserveForPointer, candidates }) {
+	let promptBytes = utf8(renderContext(context));
+	const targetBytes = Math.max(0, limitBytes - reserveForPointer);
 	const sections = [];
 	const stubs = new Map();
 	// markdown = header + Σ('\n' + section) + '\n'; the header holds lines 1-4.
 	let total = utf8(TOOL_ARCHIVE_HEADER) + 1;
 	let line = 5;
 	let totalTruncated = 0;
-	for (const idx of ordered) {
-		const { header, body, normalized, normalizedBytes } = bodies.get(idx);
+	for (const { idx, inlineBytes, header, body, normalized, normalizedBytes } of candidates) {
 		const heading = `## Tool result ${sections.length + 1}${header ? ` ${header}` : ''}`;
 		const framing = 1 + utf8(`${heading}\n\n`) + 1;
 		let sectionBody = normalized;
@@ -202,74 +202,46 @@ function buildToolResultsArchive(context, selectedIndices, archivePath, { archiv
 		const startLine = line + 2;
 		const endLine = startLine + bodyLines.length - 1;
 		const sectionText = `${heading}\n\n${sectionBody}\n`;
+		const originalLines = normalized.length === 0 ? 0 : normalized.split('\n').length;
+		const stub = toolResultReference({
+			header, originalBytes: utf8(body), originalLines, archivePath, startLine, endLine, truncatedBytes, limitBytes, reader,
+		});
+		const savings = inlineBytes - utf8(stub);
+		if (savings <= 0) continue;
 		sections.push(sectionText);
+		stubs.set(idx, stub);
 		total += 1 + utf8(sectionText);
 		line = endLine + 2;
 		totalTruncated += truncatedBytes;
-		const originalLines = normalized.length === 0 ? 0 : normalized.split('\n').length;
-		stubs.set(idx, toolResultReference({
-			header, originalBytes: utf8(body), originalLines, archivePath, startLine, endLine, truncatedBytes, limitBytes, reader,
-		}));
+		promptBytes -= savings;
+		if (promptBytes <= targetBytes) break;
 	}
-	if (sections.length === 0) return undefined;
+	if (sections.length === 0 || promptBytes > limitBytes) return undefined;
 	const nextContext = context.map((part, idx) => (stubs.has(idx) ? { ...part, text: stubs.get(idx) } : part));
 	return { stubs, nextContext, totalTruncated, markdown: () => `${[TOOL_ARCHIVE_HEADER, ...sections].join('\n')}\n` };
 }
 
 async function offloadToolResults({ context, renderContext, contextDir, limitBytes, archiveLimitBytes, maxArchiveFiles, writeFile, reader, onWarn, signal, reserveForPointer = 0 }) {
 	if (!contextDir || !reader) return undefined;
-	const toolIndices = [];
+	const candidates = [];
 	for (const [idx, part] of context.entries()) {
-		if (part.tool) toolIndices.push(idx);
+		if (!part.tool) continue;
+		const { header, body } = splitToolResultHeader(part.text);
+		const normalized = body.replace(/\r\n/gu, '\n');
+		candidates.push({ idx, inlineBytes: utf8(part.text), header, body, normalized, normalizedBytes: utf8(normalized) });
 	}
-	if (toolIndices.length === 0) return undefined;
-	toolIndices.sort((a, b) => utf8(context[b].text) - utf8(context[a].text));
+	if (candidates.length === 0) return undefined;
+	candidates.sort((a, b) => b.inlineBytes - a.inlineBytes || a.idx - b.idx);
 
 	const directory = resolve(contextDir);
 	const archivePath = join(directory, `agy-tool-results-${randomUUID()}.md`);
-	const bodies = new Map(toolIndices.map((idx) => {
-		const { header, body } = splitToolResultHeader(context[idx].text);
-		const normalized = body.replace(/\r\n/gu, '\n');
-		return [idx, { header, body, normalized, normalizedBytes: utf8(normalized) }];
-	}));
-	// Lower bound over every candidate: each result at the shorter of its text
-	// and its shortest possible stub. When even that is over the limit, no
-	// selection of results can fit, so skip the quadratic search.
-	const shortest = context.map((part, idx) => {
-		if (!part.tool) return part;
-		const { header, body } = bodies.get(idx);
-		const stub = toolResultReference({ header, originalBytes: utf8(body), originalLines: 1, archivePath, startLine: 1, endLine: 1, truncatedBytes: 0, limitBytes, reader });
-		return utf8(stub) < utf8(part.text) ? { ...part, text: stub } : part;
-	});
-	if (utf8(renderContext(shortest)) > limitBytes) return undefined;
-
-	// Replacing a part's text changes the rendered prompt by exactly the
-	// difference in UTF-8 bytes, so candidates are measured arithmetically and
-	// only the chosen one is rendered.
-	const fullBytes = utf8(renderContext(context));
-	const targetBytes = Math.max(0, limitBytes - reserveForPointer);
-	// Bounded probes: archive saturation and line-number widths can make the
-	// measured cost non-monotonic. Keep only a measured fit; the caller can
-	// still page the active task if this search finds none.
-	let chosen;
-	let low = 1;
-	let high = toolIndices.length;
-	// Probe the largest result alone first: adding earlier results can crowd
-	// it out of the archive entirely, even when this first prefix fits.
-	let count = 1;
-	while (low <= high) {
-		const candidate = buildToolResultsArchive(context, toolIndices.slice(0, count), archivePath, { archiveLimitBytes, limitBytes, reader, bodies });
-		let candidateBytes = candidate ? fullBytes : Infinity;
-		for (const [idx, stub] of candidate?.stubs ?? []) candidateBytes += utf8(stub) - utf8(context[idx].text);
-		if (candidateBytes <= limitBytes && (!chosen || candidateBytes <= targetBytes)) chosen = candidate;
-		if (candidateBytes <= targetBytes) high = count - 1;
-		else low = count + 1;
-		count = low + Math.floor((high - low) / 2);
-	}
+	const chosen = planToolResultsArchive(context, renderContext, archivePath, { archiveLimitBytes, limitBytes, reader, reserveForPointer, candidates });
 	if (!chosen || utf8(renderContext(chosen.nextContext)) > limitBytes) return undefined;
 
 	signal?.throwIfAborted();
 	const markdown = chosen.markdown();
+	const archiveBytes = utf8(markdown);
+	if (archiveBytes > archiveLimitBytes) return undefined;
 	try {
 		const stored = await storeArchive(archivePath, markdown, directory, maxArchiveFiles, writeFile);
 		if (!stored) {
@@ -283,7 +255,7 @@ async function offloadToolResults({ context, renderContext, contextDir, limitByt
 	if (chosen.totalTruncated > 0) {
 		warn(onWarn, `Antigravity tool results archive byte limit omitted ${chosen.totalTruncated} trailing byte(s).`);
 	}
-	return { context: chosen.nextContext, archivePath, archiveBytes: utf8(markdown), toolResults: chosen.stubs.size, truncated: chosen.totalTruncated > 0 };
+	return { context: chosen.nextContext, archivePath, archiveBytes, toolResults: chosen.stubs.size, truncated: chosen.totalTruncated > 0 };
 }
 
 // ---------------------------------------------------------------------------
@@ -445,7 +417,8 @@ function planTaskArchive(sections, limitBytes) {
 		markdown = renderTaskArchive(selected, rendered.length - selected.length);
 	}
 	if (selected.length === 0) return undefined;
-	return { markdown, stored: new Set(selected.map((section) => section.title)), omitted: rendered.length - selected.length };
+	return { markdown, stored: new Set(selected.map((section) => section.title)), omitted: rendered.length - selected.length,
+		truncated: selected.filter((section) => section.truncated).length };
 }
 
 function budgetError(reason, { floor, limitBytes, detail }) {
@@ -539,7 +512,7 @@ async function pageCurrentTask({ prompt, turns, last, contextDir, limitBytes, ar
 			metrics.archiveBytes += utf8(archive.markdown);
 			metrics.archivesCreated += 1;
 			metrics.essentialBytes = floor;
-			metrics.reasonCode = archive.omitted ? 'archive-byte-limit' : 'archive-created';
+			metrics.reasonCode = archive.omitted || archive.truncated ? 'archive-byte-limit' : 'archive-created';
 			const modes = [...decisions.values()];
 			const inline = modes.filter((mode) => mode === 'inline').length;
 			const stubbed = modes.filter((mode) => mode === 'stub').length;

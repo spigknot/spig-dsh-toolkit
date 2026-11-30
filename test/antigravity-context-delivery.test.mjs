@@ -677,6 +677,38 @@ test('keeps a fitting largest-only offload when earlier results crowd it out', a
 	assert.doesNotMatch(archive, /a{1000}/u);
 });
 
+test('a priority result remains readable when only the second legacy prefix fits', async (t) => {
+	const { deliverAcpContext } = await import('../components/subscriptions/lib/antigravity-context-delivery.js');
+	const contextDir = await tempContext(t);
+	const tool = (id, n) => toolResult(id, id.repeat(n));
+	const bridge = { tag: 'dsh_tc_0123456789ab', names: ['read'], header: 'Bridge' };
+	const request = { messages: [tool('c', 6000), tool('b', 7000), tool('a', 8000), tool('d', 1000)] };
+	const limits = { limitBytes: 9000, archiveLimitBytes: 13100 };
+	for (const current of [undefined, '  CURRENT é 😀\r\ncontinue  ']) {
+		const { text, archivePath } = await deliverAcpContext({ messages: current === undefined ? request.messages : [...request.messages, user(current)] }, {
+			...limits, contextDir, bridge, incremental: true, nativeRead: false,
+		});
+		assert.ok(utf8(text) <= limits.limitBytes);
+		if (current !== undefined) assert.deepEqual(Buffer.from(text.slice(-current.length)), Buffer.from(current));
+		// Follow only the path and range advertised for this result to the bridge reader.
+		const stub = text.split('\n\n').find((part) => part.startsWith('Tool result: [id=a]'));
+		const ref = stub?.match(/saved to: (.+) \(lines (\d+)-(\d+)\)/u);
+		assert.ok(ref, 'the priority result has no readable reference');
+		const [, filePath, from, to] = ref;
+		assert.equal(filePath, archivePath);
+		assert.equal(dirname(filePath), contextDir);
+		assert.match(stub, new RegExp(`offset=${from}, limit=\\d+\\)`));
+		const archive = await readFile(filePath, 'utf8');
+		assert.ok(utf8(archive) <= limits.archiveLimitBytes);
+		const lines = archive.split('\n');
+		assert.ok(+from >= 1 && +to >= +from && +to <= lines.length);
+		const page = lines.slice(+from - 1, +to).join('\n');
+		const recoveredBytes = /a{5000,}/u.exec(page)?.[0].length ?? 0;
+		assert.ok(recoveredBytes >= 5000, 'the advertised range must return the priority data');
+		t.diagnostic(`prompt=${utf8(text)}/${limits.limitBytes}; arquivo=${utf8(archive)}/${limits.archiveLimitBytes}; recuperados=${recoveredBytes}; pedido humano=${current !== undefined}`);
+	}
+});
+
 test('the tool-results archive respects its byte limit with multibyte output and truncation markers', async (t) => {
 	const { deliverAcpContext } = await import('../components/subscriptions/lib/antigravity-context-delivery.js');
 	const bridge = { tag: 'dsh_tc_0123456789ab', header: 'Tool protocol', names: ['read'] };
