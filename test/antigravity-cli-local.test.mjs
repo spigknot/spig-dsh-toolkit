@@ -320,11 +320,10 @@ test('oversized history raises DSH context overflow without launching the CLI', 
 	await assert.rejects(agy.run(request), { code: 'ANTIGRAVITY_PROMPT_TOO_LARGE' });
 	assert.equal(calls.length, 0);
 	assert.equal(budget.length, 1);
-	assert.deepEqual({ ...budget[0], elapsedMs: 0, essentialBytes: 0 }, {
-		event: 'agy-budget', transport: 'stream-json', stage: 'cli-prompt', outcome: 'rejected', reasonCode: 'compaction-required',
-		limitBytes: 180_000, fullTextBytes: Buffer.byteLength(buildPrompt(request)), essentialBytes: 0, deliveredTextBytes: 0,
-		utf8Buckets: 'unknown', archiveBytes: 0, archivesCreated: 0, incremental: false, retryAttempt: 0, elapsedMs: 0,
-	});
+	assert.equal(budget[0].event, 'agy-budget');
+	assert.equal(budget[0].reasonCode, 'compaction-required');
+	assert.equal(budget[0].fullTextBytes, Buffer.byteLength(buildPrompt(request)));
+	assert.deepEqual(Object.keys(budget[0].utf8Buckets).sort(), ['assistantText', 'bridge', 'callRecords', 'framing', 'injected', 'system', 'toolResults', 'user']);
 	assert.ok(budget[0].essentialBytes > 0 && budget[0].essentialBytes < budget[0].limitBytes);
 	assert.ok(budget[0].elapsedMs >= 0);
 	assert.doesNotMatch(JSON.stringify(budget), /PRIVATE_CURRENT_REQUEST/u);

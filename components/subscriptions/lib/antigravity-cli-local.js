@@ -20,7 +20,7 @@ import { join } from 'node:path';
 import { bridgeHeader, bridgeTag, serializeToolsCompact, shouldBridge } from './antigravity-tool-bridge.js';
 import { ANTIGRAVITY_TIMEOUTS, formatTimeoutDiagnostic } from './antigravity-timeouts.js';
 import { AGY_TEXT_LIMITS, measureAgyText, utf8Bytes } from './antigravity-budget.js';
-import { emitAgyBudget, noopBudget } from './antigravity-budget-metrics.js';
+import { createRequestCorrelation, emitAgyBudget, noopBudget } from './antigravity-budget-metrics.js';
 
 /**
  * Permission resources granted to the Antigravity engine: file reads and web
@@ -570,6 +570,93 @@ export function estimateMessageBytes(messages) {
 /** Bytes of the route note and framing every CLI prompt carries. */
 export const AGY_PROMPT_OVERHEAD_BYTES = Buffer.byteLength(`${ROUTE_NOTE}\n\nSystem instructions:\n\n\n`, 'utf8');
 
+/**
+ * Partition a prompt into UTF-8 buckets without double-counting.
+ * `totalBytes` is the exact rendered prompt size; `framing` is the remainder
+ * (labels, separators, route note), clamped to zero. Categories measure the
+ * same serialization the route sends (bridge format when `bridge` is given).
+ */
+export function measurePromptBuckets(messages, { system = '', bridge, bridgeHeader = '', totalBytes } = {}) {
+	const buckets = { system: 0, bridge: 0, user: 0, assistantText: 0, callRecords: 0, toolResults: 0, injected: 0, framing: 0 };
+	if (typeof system === 'string' && system.trim().length > 0) buckets.system += Buffer.byteLength(system, 'utf8');
+	if (typeof bridgeHeader === 'string' && bridgeHeader.length > 0) buckets.bridge += Buffer.byteLength(bridgeHeader, 'utf8');
+	const bridgeForMeasure = bridge === undefined ? undefined : (bridge?.tag !== undefined ? bridge : ESTIMATE_BRIDGE);
+	for (const message of messages ?? []) {
+		if (message === null || message === undefined) continue;
+		const role = message?.role;
+		if (role === 'system' || role === 'developer') {
+			try {
+				const text = messageText(message, { estimate: true });
+				if (text.trim().length > 0) buckets.system += Buffer.byteLength(text, 'utf8');
+			} catch {}
+			continue;
+		}
+		if (role === 'assistant') {
+			const content = message?.content;
+			if (typeof content === 'string') {
+				if (content.trim().length > 0) buckets.assistantText += Buffer.byteLength(content, 'utf8');
+				continue;
+			}
+			if (Array.isArray(content)) {
+				for (const block of content) {
+					if (block?.type === 'text' && typeof block.text === 'string' && block.text.trim().length > 0) {
+						buckets.assistantText += Buffer.byteLength(block.text, 'utf8');
+					} else if (block?.type === 'tool-call') {
+						try {
+							const text = bridgeForMeasure !== undefined && message?.role === 'assistant'
+								? bridgeCallText(block, bridgeForMeasure.tag)
+								: JSON.stringify({ id: String(block.id ?? ''), name: block.name, arguments: block.arguments ?? {} });
+							buckets.callRecords += Buffer.byteLength(text, 'utf8');
+						} catch {}
+					}
+				}
+				continue;
+			}
+			continue;
+		}
+		if (role === 'tool') {
+			try {
+				const text = messageText(message, { estimate: true, bridge: bridgeForMeasure, names: bridge?.names });
+				if (text.length > 0) buckets.toolResults += Buffer.byteLength(text, 'utf8');
+			} catch {}
+			continue;
+		}
+		if (role === 'user') {
+			const contextual = CONTEXT_SOURCES.has(message?.source?.kind);
+			const content = message?.content;
+			if (typeof content === 'string') {
+				if (content.trim().length > 0) buckets[contextual ? 'injected' : 'user'] += Buffer.byteLength(content, 'utf8');
+				continue;
+			}
+			if (Array.isArray(content)) {
+				for (const block of content) {
+					if (block?.type === 'text' && typeof block.text === 'string' && block.text.trim().length > 0) {
+						buckets[contextual ? 'injected' : 'user'] += Buffer.byteLength(block.text, 'utf8');
+					} else if (block?.type === 'tool-result') {
+						try {
+							const text = toolResultText(block);
+							if (text.length > 0) buckets.toolResults += Buffer.byteLength(text, 'utf8');
+						} catch {}
+					} else if (block?.type === 'file' || block?.type === 'image') {
+						buckets.injected += Buffer.byteLength(ATTACHMENT_ESTIMATE, 'utf8');
+					}
+				}
+				continue;
+			}
+			try {
+				const text = messageText(message, { estimate: true });
+				if (text.trim().length > 0) buckets[contextual ? 'injected' : 'user'] += Buffer.byteLength(text, 'utf8');
+			} catch {}
+			continue;
+		}
+	}
+	if (Number.isSafeInteger(totalBytes) && totalBytes >= 0) {
+		const known = buckets.system + buckets.bridge + buckets.user + buckets.assistantText + buckets.callRecords + buckets.toolResults + buckets.injected;
+		buckets.framing = Math.max(0, totalBytes - known);
+	}
+	return buckets;
+}
+
 /** Map the CLI's own diagnostic onto the codes DSH already understands. */
 export function classifyFailure(output) {
 	const detail = String(output ?? '');
@@ -752,9 +839,10 @@ export function createAgy({ spawn = nodeSpawn, bin = defaultBin(), timeoutMs = A
 		const fix = fixOf() !== false;
 		const guard = guardOf() !== false;
 		const journal = { model, fix, guard, purpose, workspaceDir };
-		const budgetEvent = (outcome, reasonCode, { fullTextBytes, essentialBytes, deliveredTextBytes = 0, retryAttempt } = {}) =>
+		const requestCorrelation = sessionId === undefined || sessionId === null ? undefined : createRequestCorrelation(String(sessionId));
+		const budgetEvent = (outcome, reasonCode, { fullTextBytes, essentialBytes, deliveredTextBytes = 0, retryAttempt, utf8Buckets = 'unknown' } = {}) =>
 			emitAgyBudget(onBudget, { transport: 'stream-json', stage: 'cli-prompt', outcome, reasonCode, limitBytes: MAX_AGY_PROMPT_BYTES,
-				fullTextBytes, essentialBytes, deliveredTextBytes, retryAttempt, startedAt });
+				fullTextBytes, essentialBytes, deliveredTextBytes, retryAttempt, startedAt, utf8Buckets, requestCorrelation });
 		let tmp, sentBytes;
 		try {
 			signal?.throwIfAborted();
@@ -775,6 +863,7 @@ export function createAgy({ spawn = nodeSpawn, bin = defaultBin(), timeoutMs = A
 			const parts = splitPrompt({ messages: list, system }, bridge === undefined ? undefined : { bridge });
 			const prompt = finalPrompt(renderPrompt(parts), fix, bridge?.header);
 			const { textBytes, limitBytes, fits } = measureAgyText(prompt, 'stream-json');
+			const utf8Buckets = measurePromptBuckets(list, { system, bridge, bridgeHeader: bridge?.header ?? '', totalBytes: textBytes });
 			journal.promptBytes = textBytes;
 			if (!guard && !fits) journal.budgetOutcome = 'bypass-configured';
 			if (purpose !== 'compaction' && sessionId !== undefined && sessionId !== null) {
@@ -786,19 +875,19 @@ export function createAgy({ spawn = nodeSpawn, bin = defaultBin(), timeoutMs = A
 			if (guard && !fits) {
 				const detail = `Antigravity CLI prompt is ${textBytes} UTF-8 bytes; this route sends at most ${limitBytes} because agy silently drops the tail of a longer message. Nothing was sent.`;
 				if (purpose === 'compaction') {
-					budgetEvent('rejected', 'compaction-input-over-limit', { fullTextBytes: textBytes });
+					budgetEvent('rejected', 'compaction-input-over-limit', { fullTextBytes: textBytes, utf8Buckets });
 					throw new AgyCliError(`${detail} The history region chosen for summarization does not fit this route.`, 'INVALID_REQUEST');
 				}
 				const { minimumBytes, policyBytes, hasPrefix } = cliPromptFloors(parts, list, fix, bridge?.header);
 				if (minimumBytes > limitBytes) {
-					budgetEvent('rejected', 'essential-over-limit', { fullTextBytes: textBytes, essentialBytes: minimumBytes });
+					budgetEvent('rejected', 'essential-over-limit', { fullTextBytes: textBytes, essentialBytes: minimumBytes, utf8Buckets });
 					throw new AgyCliError(`${detail} The current request with its instructions alone is ${minimumBytes} UTF-8 bytes, so compacting the history cannot help: shorten the request or use another route.`, 'INVALID_REQUEST');
 				}
 				if (policyBytes > limitBytes || !hasPrefix) {
-					budgetEvent('rejected', 'active-trajectory-over-limit', { fullTextBytes: textBytes, essentialBytes: minimumBytes });
+					budgetEvent('rejected', 'active-trajectory-over-limit', { fullTextBytes: textBytes, essentialBytes: minimumBytes, utf8Buckets });
 					throw new AgyCliError(`${detail} The active trajectory requires ${policyBytes} UTF-8 bytes under CLI policy (essential text: ${minimumBytes}); there is no recoverable history reduction. Use another route or start a smaller task.`, 'INVALID_REQUEST');
 				}
-				budgetEvent('rejected', 'compaction-required', { fullTextBytes: textBytes, essentialBytes: minimumBytes });
+				budgetEvent('rejected', 'compaction-required', { fullTextBytes: textBytes, essentialBytes: minimumBytes, utf8Buckets });
 				throw new AgyCliError(`${detail} The conversation history must be compacted first.`, AGY_PROMPT_TOO_LARGE, { promptBytes: journal.promptBytes, minimumBytes });
 			}
 			tmp = await mkdtemp(join(tmpdir(), 'dsh-agy-'));
@@ -818,7 +907,7 @@ export function createAgy({ spawn = nodeSpawn, bin = defaultBin(), timeoutMs = A
 				cwd = workspaceDir;
 			}
 			sentBytes = textBytes;
-			budgetEvent(fits ? 'normal' : 'bypass', fits ? 'fits' : 'guard-disabled', { fullTextBytes: textBytes, deliveredTextBytes: textBytes });
+			budgetEvent(fits ? 'normal' : 'bypass', fits ? 'fits' : 'guard-disabled', { fullTextBytes: textBytes, deliveredTextBytes: textBytes, utf8Buckets, essentialBytes: textBytes });
 			const { stdout, stderr } = await runProcess(spawn, args, { signal, cwd, timeoutMs, stdin: `${streamTurn(prompt)}\n`, doneWhen: hasResultLine });
 			const payload = parseStreamResult(stdout);
 			if (payload.status !== undefined && payload.status !== 'SUCCESS') {

@@ -34,6 +34,97 @@ test('diagnostic reads rotation in order and reports budget outcomes without pri
 	assert.match(child.stdout, /compaction-quota/u);
 });
 
+test('budget events carry numeric buckets and a 12-hex correlation without raw session ids', async () => {
+	const { emitAgyBudget, createRequestCorrelation } = await import('../components/subscriptions/lib/antigravity-budget-metrics.js');
+	const { safeBudgetEvent } = await import('../components/subscriptions/lib/antigravity-budget-event.js');
+	const correlation = createRequestCorrelation('session-PRIVATE-ID');
+	assert.match(correlation, /^[a-f\d]{12}$/u);
+	assert.notEqual(correlation, createRequestCorrelation('session-OTHER-ID'));
+	const seen = [];
+	await emitAgyBudget((event) => { seen.push(event); }, { transport: 'acp', stage: 'context-delivery', outcome: 'adapted',
+		reasonCode: 'archive-created', limitBytes: 150000, fullTextBytes: 990972, deliveredTextBytes: 145021, essentialBytes: 12000,
+		utf8Buckets: { system: 6390, bridge: 28747, user: 204, assistantText: 111605, callRecords: 111011, toolResults: 801056, injected: 36746, framing: 5952 },
+		requestCorrelation: correlation, startedAt: Date.now() });
+	assert.equal(seen.length, 1);
+	const safe = safeBudgetEvent({ ...seen[0], prompt: 'PRIVATE_PROMPT', sessionId: 'session-PRIVATE-ID' });
+	assert.ok(safe);
+	assert.deepEqual(Object.keys(safe.utf8Buckets).sort(), ['assistantText', 'bridge', 'callRecords', 'framing', 'injected', 'system', 'toolResults', 'user']);
+	assert.equal(safe.requestCorrelation, correlation);
+	assert.doesNotMatch(JSON.stringify(safe), /PRIVATE/u);
+});
+
+test('acp delivery reports numeric buckets and essential bytes without prompts', async (t) => {
+	const { deliverAcpContext } = await import('../components/subscriptions/lib/antigravity-context-delivery.js');
+	const user = (content, kind = 'user') => ({ role: 'user', source: { kind }, content });
+	const events = [];
+	const request = { system: 'Follow the rules.', messages: [user('old question'), user('CURRENT REQUEST'), user('clock', 'time-context')] };
+	const { text } = await deliverAcpContext(request, { limitBytes: 150_000, sessionId: 'session-PRIVATE-ID', onBudget: (event) => events.push(event) });
+	assert.ok(text.includes('CURRENT REQUEST'));
+	assert.equal(events.length, 1);
+	assert.deepEqual(Object.keys(events[0].utf8Buckets).sort(), ['assistantText', 'bridge', 'callRecords', 'framing', 'injected', 'system', 'toolResults', 'user']);
+	assert.ok(Number.isSafeInteger(events[0].essentialBytes));
+	assert.match(events[0].requestCorrelation, /^[a-f\d]{12}$/u);
+	assert.doesNotMatch(JSON.stringify(events[0]), /PRIVATE-ID/u);
+	const total = events[0].utf8Buckets.system + events[0].utf8Buckets.bridge + events[0].utf8Buckets.user + events[0].utf8Buckets.assistantText + events[0].utf8Buckets.callRecords + events[0].utf8Buckets.toolResults + events[0].utf8Buckets.injected + events[0].utf8Buckets.framing;
+	assert.ok(total <= events[0].fullTextBytes, `${total} > ${events[0].fullTextBytes}`);
+});
+
+test('cli rejects an oversized request with numeric buckets and correlation', async () => {
+	const { createAgy } = await import('../components/subscriptions/lib/antigravity-cli-local.js');
+	const events = [];
+	const agy = createAgy({ spawn: () => { throw new Error('must not spawn'); }, bin: 'agy-under-test', fixOf: () => false, onBudget: (event) => events.push(event) });
+	await agy.run({ model: 'test', sessionId: 'session-PRIVATE-CLI', messages: [
+		{ role: 'user', content: 'q' }, { role: 'assistant', content: 'a' }, { role: 'user', source: { kind: 'user' }, content: 'é'.repeat(90_001) },
+	] }).catch((error) => assert.equal(error.code, 'INVALID_REQUEST'));
+	assert.equal(events.length, 1);
+	assert.equal(events[0].reasonCode, 'essential-over-limit');
+	assert.ok(Number.isSafeInteger(events[0].utf8Buckets.user));
+	assert.match(events[0].requestCorrelation, /^[a-f\d]{12}$/u);
+	assert.doesNotMatch(JSON.stringify(events[0]), /PRIVATE-CLI/u);
+});
+
+test('acp corrective retry that cannot fit emits budget-over-limit with correlation', async (t) => {
+	const { mkdtemp, rm } = await import('node:fs/promises');
+	const { tmpdir } = await import('node:os');
+	const { join } = await import('node:path');
+	const { createAcpTransport } = await import('../components/subscriptions/lib/antigravity-acp-transport.js');
+	const { ACP_DENIED_ANSWER } = await import('../components/subscriptions/lib/antigravity-acp-client.js');
+	const root = await mkdtemp(join(tmpdir(), 'spig-acp-budget-'));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const prompts = [];
+	const events = [];
+	const mk = (limitBytes, reply) => createAcpTransport({ root, limitBytes, modeOf: () => 'acp',
+		onBudget: (event) => events.push(event),
+		fallback: async function* () { throw new Error('fallback must not run'); },
+		clientFactory: () => ({ alive: true, async initialize() {}, async newSession() { return 'agy-seeded'; },
+			async loadSession() { return true; }, async *prompt({ text }) { prompts.push(text); yield { type: 'text-delta', text: reply }; yield { type: 'finish', reason: { kind: 'stop' } }; }, dispose() {} }) });
+	const seed = mk(150_000, 'seeded');
+	const resumed = mk(200, ACP_DENIED_ANSWER);
+	t.after(async () => { await seed.disposeAll(); await resumed.disposeAll(); });
+	const ask = (text) => ({ role: 'user', content: text });
+	const options = { sessionId: 'session-PRIVATE-CORR', model: 'm', tools: [{ name: 'read', description: 'Read', parameters: { type: 'object' } }] };
+	const collect = async (iter) => { const out = []; for await (const chunk of iter) out.push(chunk); return out; };
+	await collect(seed.stream({ ...options, messages: [ask('first')] }));
+	await seed.disposeAll();
+	await assert.rejects(collect(resumed.stream({ ...options, messages: [ask('first'), { role: 'assistant', content: 'seeded' }, ask('continue')] })), { code: 'INVALID_REQUEST' });
+	const blocked = events.find((event) => event.stage === 'session/prompt' && event.reasonCode === 'budget-over-limit');
+	assert.ok(blocked, `no budget-over-limit in ${JSON.stringify(events.map((event) => event.reasonCode))}`);
+	assert.match(blocked.requestCorrelation, /^[a-f\d]{12}$/u);
+	assert.doesNotMatch(JSON.stringify(blocked), /PRIVATE-CORR/u);
+});
+
+test('diagnostic shows the 12-hex correlation without raw session ids', async (t) => {
+	const home = await mkdtemp(join(tmpdir(), 'spig-diag-corr-'));
+	t.after(() => rm(home, { recursive: true, force: true }));
+	await mkdir(join(home, 'plugins', 'subscriptions'), { recursive: true });
+	const path = join(home, 'plugins', 'subscriptions', 'subscriptions-lifecycle.log');
+	await writeFile(path, `${JSON.stringify({ event: 'agy-budget', transport: 'acp', stage: 'session/prompt', outcome: 'rejected', reasonCode: 'budget-over-limit', limitBytes: 150000, fullTextBytes: 160000, requestCorrelation: 'abcdef123456' })}\n`);
+	const child = spawnSync(process.execPath, [diagnostic], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' });
+	assert.equal(child.status, 0, child.stderr);
+	assert.match(child.stdout, /correlation=abcdef123456/u);
+	assert.doesNotMatch(child.stdout, /PRIVATE/u);
+});
+
 test('session diagnostics count terminal errors in later Zstandard frames without echoing the session ID', async (t) => {
 	const home = await mkdtemp(join(tmpdir(), 'spig-diag-session-'));
 	t.after(() => rm(home, { recursive: true, force: true }));

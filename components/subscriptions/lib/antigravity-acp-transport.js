@@ -4,7 +4,7 @@ import path from 'node:path';
 import { ACP_DENIED_ANSWER, createAcpClient } from './antigravity-acp-client.js';
 import { deliverAcpContext } from './antigravity-context-delivery.js';
 import { AGY_TEXT_LIMITS, measureAgyText } from './antigravity-budget.js';
-import { emitAgyBudget, noopBudget } from './antigravity-budget-metrics.js';
+import { createRequestCorrelation, emitAgyBudget, noopBudget } from './antigravity-budget-metrics.js';
 import { agyBridgeFor, agyRouteFix, agyToolBridge, agyTransport, AGY_PROMPT_TOO_LARGE, AgyCliError, buildPrompt, createAgy, finalPrompt, MAX_AGY_PROMPT_BYTES, runAgy, splitPrompt } from './antigravity-cli-local.js';
 import { answerChunks, canonicalAnswer, deniedNativeToolFeedback, invalidCallFeedback, noteInvalidCalls, parseToolBridgeOutput } from './antigravity-tool-bridge.js';
 import { streamCliResult } from './antigravity-cli-adapter.js';
@@ -49,7 +49,7 @@ function assistantText(message) {
  * raw tagged blocks never reach the person and a pre-answer failure can still
  * fall back. Errors and cancellations pass through unchanged.
  */
-async function* bridged(source, bridge, retry, limitBytes) {
+async function* bridged(source, bridge, retry, limitBytes, budget) {
   const collectOne = async (stream) => {
     const buffered = [];
     let text = '', reasoning = '';
@@ -72,6 +72,13 @@ async function* bridged(source, bridge, retry, limitBytes) {
       ? deniedNativeToolFeedback(bridge.tag)
       : invalidCallFeedback(bridge.tag, parsed.invalid, limitBytes);
     if (feedback === undefined) {
+      try {
+        if (budget?.onBudget) {
+          const { onBudget, requestCorrelation, retryAttempt = 0, startedAt = Date.now(), limitBytes: acpLimit = limitBytes } = budget;
+          emitAgyBudget(onBudget, { transport: 'acp', stage: 'session/prompt', outcome: 'rejected', reasonCode: 'budget-over-limit',
+            limitBytes: acpLimit, retryAttempt, startedAt, requestCorrelation });
+        }
+      } catch {}
       throw new AgyCliError('Antigravity ACP corrective prompt cannot fit; no retry was sent.', 'INVALID_REQUEST', { reason: 'budget' });
     }
     const second = await collectOne(retry(feedback));
@@ -302,7 +309,8 @@ export function createAcpTransport({
           // The archive pointer must name a reader this process allows: the DSH
           // read tool on a bridged route, the CLI's read_file only when native
           // tools are not denied. Cancellation stops before any archive write.
-          const payload = await deliverAcpContext(request,{contextDir:rec.contextDir,incremental,onWarn:warn,bridge,nativeRead:rec.denyNativeTools!==true,signal:options.signal,limitBytes,onBudget,retryAttempt});
+          const requestCorrelation = createRequestCorrelation(String(options.sessionId ?? key));
+          const payload = await deliverAcpContext(request,{contextDir:rec.contextDir,incremental,onWarn:warn,bridge,nativeRead:rec.denyNativeTools!==true,signal:options.signal,limitBytes,onBudget,retryAttempt,requestCorrelation});
           assertCurrent();
           // Clear the durable checkpoint before the RPC: an interrupted provider
           // turn may have mutated upstream even if it never produced its answer.
@@ -313,12 +321,18 @@ export function createAcpTransport({
           const promptAcp = (promptText) => {
             assertCurrent();
             const budget = measureAgyText(promptText, 'acp', limitBytes);
-            if (!budget.fits) throw new AgyCliError(`Antigravity ACP prompt is ${budget.textBytes} UTF-8 bytes (limit ${budget.limitBytes}); nothing was sent.`, 'INVALID_REQUEST', { ...budget, reason: 'budget' });
+            if (!budget.fits) {
+              try {
+                emitAgyBudget(onBudget, { transport: 'acp', stage: 'session/prompt', outcome: 'rejected', reasonCode: 'budget-over-limit',
+                  limitBytes, fullTextBytes: budget.textBytes, deliveredTextBytes: 0, retryAttempt, startedAt, requestCorrelation });
+              } catch {}
+              throw new AgyCliError(`Antigravity ACP prompt is ${budget.textBytes} UTF-8 bytes (limit ${budget.limitBytes}); nothing was sent.`, 'INVALID_REQUEST', { ...budget, reason: 'budget' });
+            }
             return rec.client.prompt({sessionId:rec.agySessionId,text:promptText,signal:options.signal});
           };
           stage = 'session/prompt';
           const source = promptAcp(payload.text);
-          for await (const chunk of bridge === undefined ? source : bridged(source, bridge, promptAcp, limitBytes)) {
+          for await (const chunk of bridge === undefined ? source : bridged(source, bridge, promptAcp, limitBytes, { onBudget, requestCorrelation, retryAttempt, startedAt, limitBytes })) {
             if (chunk.type === 'text-delta') text.push(chunk.text);
             if (chunk.type === 'block-end' && chunk.block?.type === 'tool-call') calls += canonicalAnswer([chunk.block]);
             if (chunk.type === 'finish' && chunk.reason.kind !== 'error' && chunk.reason.kind !== 'aborted' && text.join('') !== ACP_DENIED_ANSWER) {

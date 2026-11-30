@@ -91,9 +91,10 @@ for (const event of budget) {
 if (!totals.size) console.log('  (no structured budget events recorded)');
 for (const [key, count] of totals) console.log(`  ${key}: ${count}`);
 for (const event of budget.filter((e) => e.outcome !== 'normal').slice(-8)) {
-	const { at, transport, stage, outcome, reasonCode, fullTextBytes, essentialBytes, deliveredTextBytes, limitBytes, archiveBytes, elapsedMs, retryAttempt, utf8Buckets } = event;
+	const { at, transport, stage, outcome, reasonCode, fullTextBytes, essentialBytes, deliveredTextBytes, limitBytes, archiveBytes, elapsedMs, retryAttempt, utf8Buckets, requestCorrelation } = event;
 	const disposition = outcome === 'retry' && transport === 'acp' ? ' retryAcp=true' : outcome === 'fallback' ? ' fallback=true' : reasonCode.startsWith('fallback-') ? ' fallback=false' : '';
-	console.log(`  ${at} ${transport} ${stage} ${outcome} ${reasonCode}${disposition} full=${fullTextBytes ?? '?'} essential=${essentialBytes ?? '?'} delivered=${deliveredTextBytes ?? '?'} limit=${limitBytes ?? '?'} archive=${archiveBytes ?? '?'} retry=${retryAttempt ?? '?'} elapsedMs=${elapsedMs ?? '?'} buckets=${JSON.stringify(utf8Buckets)}`);
+	const correlation = typeof requestCorrelation === 'string' && /^[a-f\d]{12}$/u.test(requestCorrelation) ? ` correlation=${requestCorrelation}` : '';
+	console.log(`  ${at} ${transport} ${stage} ${outcome} ${reasonCode}${disposition} full=${fullTextBytes ?? '?'} essential=${essentialBytes ?? '?'} delivered=${deliveredTextBytes ?? '?'} limit=${limitBytes ?? '?'} archive=${archiveBytes ?? '?'} retry=${retryAttempt ?? '?'} elapsedMs=${elapsedMs ?? '?'} buckets=${JSON.stringify(utf8Buckets)}${correlation}`);
 }
 
 // 3. Resolve session (optional query)
@@ -133,9 +134,30 @@ if (existsSync(bindingsPath)) {
 // 5. Latest ACP server log & archive count
 let acpDir = matchedKey && existsSync(join(acpRoot, matchedKey)) ? join(acpRoot, matchedKey) : null;
 if (!acpDir && existsSync(acpRoot)) {
+	const dirActivity = (dir) => {
+		let mtime = 0;
+		try { mtime = statSync(dir).mtimeMs; } catch { return 0; }
+		try {
+			const ctxDir = join(dir, 'context');
+			if (existsSync(ctxDir)) {
+				for (const name of readdirSync(ctxDir)) {
+					try { mtime = Math.max(mtime, statSync(join(ctxDir, name)).mtimeMs); } catch {}
+				}
+			}
+		} catch {}
+		try {
+			const logDir = join(dir, 'gemini', 'antigravity-cli', 'spig-acp', 'log');
+			if (existsSync(logDir)) {
+				for (const name of readdirSync(logDir)) {
+					try { mtime = Math.max(mtime, statSync(join(logDir, name)).mtimeMs); } catch {}
+				}
+			}
+		} catch {}
+		return mtime;
+	};
 	const dirs = readdirSync(acpRoot, { withFileTypes: true })
 		.filter((d) => d.isDirectory() && /^[a-f0-9]{64}$/u.test(d.name))
-		.map((d) => ({ path: join(acpRoot, d.name), mtime: statSync(join(acpRoot, d.name)).mtimeMs }))
+		.map((d) => ({ path: join(acpRoot, d.name), mtime: dirActivity(join(acpRoot, d.name)) }))
 		.sort((a, b) => b.mtime - a.mtime);
 	acpDir = dirs[0]?.path ?? null;
 }

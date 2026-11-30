@@ -24,6 +24,7 @@
  * other failure, and every other provider, goes to `next()` untouched.
  */
 import { AGY_PROMPT_OVERHEAD_BYTES, AGY_PROMPT_TOO_LARGE, AgyCliError, activeRequestStart, agyBridgeReserveBytes, isExplicitUserRequest, MAX_AGY_PROMPT_BYTES, estimateMessageBytes, noteRecoveryFailure, safeToolCuts } from './antigravity-cli-local.js';
+import { createRequestCorrelation, emitAgyBudget } from './antigravity-budget-metrics.js';
 
 /** DSH's compaction instruction (~2.6 kB) plus labels and checkpoint framing. */
 const SUMMARY_RESERVE_BYTES = 8_000;
@@ -166,11 +167,10 @@ export function installAgyOverflowRecovery(ctx, { provider = 'antigravity', budg
 		if (tried.get(agent) === attempt) return undefined;
 		tried.set(agent, attempt);
 		const started = Date.now();
+		const requestCorrelation = agent?.session?.id === undefined ? undefined : createRequestCorrelation(String(agent.session.id));
 		const report = (outcome, reasonCode) => {
-			try {
-				void Promise.resolve(onBudget?.({ event: 'agy-budget', transport: 'stream-json', stage: 'cli-recovery', outcome, reasonCode,
-					limitBytes: budget, elapsedMs: Date.now() - started })).catch(() => {});
-			} catch { /* Observability must not affect recovery. */ }
+			emitAgyBudget(onBudget, { transport: 'stream-json', stage: 'cli-recovery', outcome, reasonCode,
+				limitBytes: budget, startedAt: started, requestCorrelation });
 		};
 		// A failure is reported through one more attempt: the adapter finds the
 		// note and ends the turn with the real cause (e.g. a 429 with its reset

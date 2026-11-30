@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, realpath, writeFile as fsWriteFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { AGY_TEXT_LIMITS, measureAgyText, utf8Bytes as utf8 } from './antigravity-budget.js';
-import { emitAgyBudget, noopBudget } from './antigravity-budget-metrics.js';
-import { AgyCliError, finalPrompt, renderPrompt, splitPrompt } from './antigravity-cli-local.js';
+import { createRequestCorrelation, emitAgyBudget, noopBudget } from './antigravity-budget-metrics.js';
+import { AgyCliError, finalPrompt, measurePromptBuckets, renderPrompt, splitPrompt } from './antigravity-cli-local.js';
 
 const ARCHIVE_FILENAME = /^agy-(?:context|tool-results)-[a-f\d-]{36}\.md$/;
 const archiveQueues = new Map();
@@ -556,13 +556,15 @@ async function pageCurrentTask({ prompt, turns, last, contextDir, limitBytes, ar
 }
 
 /** Deliver already-selected ACP messages; the caller owns incremental prefix selection. */
-export async function deliverAcpContext(request, { onBudget = noopBudget, incremental = false, limitBytes = AGY_TEXT_LIMITS.acp, retryAttempt = 0, ...delivery } = {}) {
+export async function deliverAcpContext(request, { onBudget = noopBudget, incremental = false, limitBytes = AGY_TEXT_LIMITS.acp, retryAttempt = 0, sessionId, requestCorrelation, ...delivery } = {}) {
 	const startedAt = Date.now();
-	const metrics = { archiveBytes: 0, archivesCreated: 0 };
+	const correlation = requestCorrelation ?? (sessionId !== undefined ? createRequestCorrelation(String(sessionId)) : undefined);
+	const metrics = { archiveBytes: 0, archivesCreated: 0, ...(correlation !== undefined ? { requestCorrelation: correlation } : {}) };
 	const report = (outcome, reasonCode, deliveredTextBytes, essentialBytes) => emitAgyBudget(onBudget, {
 		transport: 'acp', stage: 'context-delivery', outcome, reasonCode, limitBytes, incremental, retryAttempt, startedAt,
 		fullTextBytes: metrics.fullTextBytes, deliveredTextBytes, essentialBytes, trimmedCounts: metrics.trimmedCounts,
 		archiveBytes: metrics.archiveBytes, archivesCreated: metrics.archivesCreated,
+		utf8Buckets: metrics.utf8Buckets, requestCorrelation: metrics.requestCorrelation,
 	});
 	try {
 		const result = await planAcpDelivery(request, { ...delivery, incremental, limitBytes }, metrics);
@@ -596,6 +598,10 @@ async function planAcpDelivery(request, { contextDir, incremental, onWarn, write
 	const text = render();
 	const { textBytes, fits } = measureAgyText(text, 'acp', limitBytes);
 	metrics.fullTextBytes = textBytes;
+	metrics.utf8Buckets = measurePromptBuckets(request.messages ?? [], { system: request.system ?? split.instructions ?? '', bridge, bridgeHeader: header ?? '', totalBytes: textBytes });
+	// Essential core: instructions, head, current context and the request, without older history.
+	// Documented fallback when the adaptation does not compute a tighter floor.
+	metrics.essentialBytes = utf8(finalPrompt(renderPrompt({ instructions: split.instructions, head: split.head, history: [], context: split.context, requests: split.requests }), fix, header));
 	if (fits) return { text };
 
 	const turns = incremental ? [0] : historyTurns(prompt.history, prompt.activeTurn);

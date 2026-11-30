@@ -19,7 +19,7 @@ export function safeBudgetEvent(record) {
 	if (record?.event !== 'agy-budget' || !['acp', 'stream-json'].includes(record.transport)
 		|| !AGY_BUDGET_STAGES.includes(record.stage) || !AGY_BUDGET_OUTCOMES.includes(record.outcome)
 		|| !AGY_BUDGET_REASON_CODES.includes(record.reasonCode)) return undefined;
-	return {
+	const safe = {
 		event: 'agy-budget', transport: record.transport, stage: record.stage, outcome: record.outcome, reasonCode: record.reasonCode,
 		...pickNumbers(record, numberFields, true),
 		utf8Buckets: record.utf8Buckets && typeof record.utf8Buckets === 'object'
@@ -27,4 +27,8 @@ export function safeBudgetEvent(record) {
 		...(record.trimmedCounts && typeof record.trimmedCounts === 'object' ? { trimmedCounts: pickNumbers(record.trimmedCounts, countFields) } : {}),
 		...(typeof record.incremental === 'boolean' ? { incremental: record.incremental } : {}),
 	};
+	if (typeof record.requestCorrelation === 'string' && /^[a-f\d]{12}$/u.test(record.requestCorrelation)) {
+		safe.requestCorrelation = record.requestCorrelation;
+	}
+	return safe;
 }

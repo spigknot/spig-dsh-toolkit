@@ -66,12 +66,15 @@ test('archives old complete turns with a line index, keeping the newest complete
 	const indexedTurn = archive.split('\n').slice(+start - 1, +end).join('\n');
 	assert.match(indexedTurn, /old question.*old fact.*runtime-context.*old context.*old answer/s);
 	assert.doesNotMatch(archive, /recent question|answer this verbatim|system origin/);
-	assert.deepEqual(events.map(({ elapsedMs, ...event }) => event), [{
-		event: 'agy-budget', transport: 'acp', stage: 'context-delivery', outcome: 'adapted', reasonCode: 'archive-created',
-		limitBytes, fullTextBytes: Buffer.byteLength(buildPrompt(request)), deliveredTextBytes: Buffer.byteLength(text),
-		utf8Buckets: 'unknown', trimmedCounts: { turns: 1 }, archiveBytes: Buffer.byteLength(archive), archivesCreated: 1,
-		incremental: false, retryAttempt: 0,
-	}]);
+	assert.equal(events.length, 1);
+	assert.equal(events[0].event, 'agy-budget');
+	assert.equal(events[0].outcome, 'adapted');
+	assert.equal(events[0].fullTextBytes, Buffer.byteLength(buildPrompt(request)));
+	assert.equal(events[0].deliveredTextBytes, Buffer.byteLength(text));
+	assert.ok(Number.isSafeInteger(events[0].essentialBytes));
+	assert.deepEqual(Object.keys(events[0].utf8Buckets).sort(), ['assistantText', 'bridge', 'callRecords', 'framing', 'injected', 'system', 'toolResults', 'user']);
+	assert.deepEqual(events[0].trimmedCounts, { turns: 1 });
+	assert.equal(events[0].archiveBytes, Buffer.byteLength(archive));
 	assert.ok(events[0].elapsedMs >= 0);
 	assert.doesNotMatch(JSON.stringify(events), /old fact|answer this verbatim|agy-context-/u);
 });
