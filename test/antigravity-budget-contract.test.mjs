@@ -15,6 +15,22 @@ test('a paging reference exceeding ACP budget is not an essential overflow', asy
 	assert.equal(event.deliveredTextBytes, 0);
 });
 
+test('a one-byte ACP request is not to blame for protected runtime context', async () => {
+	let event;
+	const messages = [{ role: 'user', content: 'q' }, { role: 'user', source: { kind: 'runtime-context' }, content: 'x'.repeat(10000) }];
+	await assert.rejects(deliverAcpContext({ messages }, { limitBytes: 9000, onBudget: value => { event = value; } }), error => {
+		assert.equal(error.code, 'INVALID_REQUEST');
+		assert.doesNotMatch(error.message, /shorten the request/iu);
+		assert.match(error.message, /protected context/iu);
+		return true;
+	});
+	assert.equal(event.reasonCode, 'active-trajectory-over-limit');
+	assert.equal(event.essentialBytes, 1);
+	assert.equal(event.policyBytes, 10018);
+	assert.ok(event.pagedCandidateBytes >= event.policyBytes);
+	assert.equal(event.deliveredTextBytes, 0);
+});
+
 test('a fitting ACP prompt does not report an unmeasured core', async () => {
 	let event;
 	await deliverAcpContext({ messages: [{ role: 'user', content: 'hello' }] }, { onBudget: (value) => { event = value; } });

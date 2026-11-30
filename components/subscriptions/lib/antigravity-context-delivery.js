@@ -432,6 +432,9 @@ function budgetError(reason, { floor, limitBytes, detail }) {
 	if (reason === 'essential') {
 		return new AgyCliError(`Antigravity needs ${floor} UTF-8 bytes for the active request and its instructions (limit ${limitBytes}); shorten the request or use another route.`, 'INVALID_REQUEST', { reason, essentialBytes: floor, limitBytes });
 	}
+	if (reason === 'protected-context') {
+		return new AgyCliError(`Antigravity must keep the current runtime context inline. With this protected context the prompt needs ${floor} UTF-8 bytes (limit ${limitBytes}); nothing was sent. Reduce the runtime context or use another route.`, 'INVALID_REQUEST', { reason, policyBytes: floor, limitBytes });
+	}
 	if (reason === 'paging-reference') {
 		return new AgyCliError(`Antigravity's paged prompt with its archive reference takes ${floor} UTF-8 bytes (limit ${limitBytes}); nothing was sent. Use another route.`, 'INVALID_REQUEST', { reason, limitBytes });
 	}
@@ -465,11 +468,17 @@ async function pageCurrentTask({ prompt, turns, last, contextDir, limitBytes, ar
 		standing = [];
 		floor = measure(new Map(), standing);
 	}
-	const essentialBytes = utf8(render(units.filter((unit) => unit.fixed).flatMap((unit) => unit.parts)));
+	const fixed = units.filter((unit) => unit.fixed).flatMap((unit) => unit.parts);
+	const policyBytes = utf8(render(fixed));
+	// Runtime context stays inline for delivery, but is not part of the request or its instructions.
+	const core = fixed.filter((part) => part.sourceKind !== 'runtime-context' || part.role !== 'user');
+	const essentialBytes = core.length === fixed.length ? policyBytes : utf8(render(core));
+	if (core.length !== fixed.length) metrics.policyBytes = policyBytes;
 	metrics.essentialBytes = essentialBytes;
 	metrics.pagedCandidateBytes = floor;
 	if (floor > limitBytes) {
 		if (essentialBytes > limitBytes) throw budgetError('essential', { floor: essentialBytes, limitBytes });
+		if (policyBytes > limitBytes) throw budgetError('protected-context', { floor: policyBytes, limitBytes });
 		throw budgetError('paging-reference', { floor, limitBytes });
 	}
 	if (!directory) throw budgetError('archive-unavailable', { floor, limitBytes, detail: 'no context directory' });
@@ -549,7 +558,7 @@ export async function deliverAcpContext(request, { onBudget = noopBudget, increm
 	const metrics = { archiveBytes: 0, archivesCreated: 0, requestCorrelation };
 	const report = (outcome, reasonCode, deliveredTextBytes) => emitAgyBudget(onBudget, {
 		transport: 'acp', stage: 'context-delivery', outcome, reasonCode, limitBytes, incremental, retryAttempt, startedAt,
-		fullTextBytes: metrics.fullTextBytes, deliveredTextBytes, essentialBytes: metrics.essentialBytes, pagedCandidateBytes: metrics.pagedCandidateBytes, trimmedCounts: metrics.trimmedCounts,
+		fullTextBytes: metrics.fullTextBytes, deliveredTextBytes, essentialBytes: metrics.essentialBytes, policyBytes: metrics.policyBytes, pagedCandidateBytes: metrics.pagedCandidateBytes, trimmedCounts: metrics.trimmedCounts,
 		archiveBytes: metrics.archiveBytes, archivesCreated: metrics.archivesCreated,
 		utf8Buckets: metrics.utf8Buckets, requestCorrelation: metrics.requestCorrelation,
 	});
@@ -560,6 +569,7 @@ export async function deliverAcpContext(request, { onBudget = noopBudget, increm
 	} catch (error) {
 		if (error?.code === 'INVALID_REQUEST' && metrics.fullTextBytes > limitBytes) {
 			const reasonCode = error.reason === 'essential' ? 'essential-over-limit'
+				: error.reason === 'protected-context' ? 'active-trajectory-over-limit'
 				: error.reason === 'paging-reference' ? 'paging-reference-over-limit'
 				: error.reason === 'archive-unavailable' ? metrics.reasonCode ?? 'archive-unavailable' : 'budget-over-limit';
 			report('rejected', reasonCode, 0);
