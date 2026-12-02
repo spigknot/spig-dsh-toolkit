@@ -45,6 +45,12 @@ const CLIENT_COMPONENTS = [
     kind: "bundle",
   },
   {
+    id: "native-model-picker",
+    path: join(root, "src", "client", "native-model-picker.js"),
+    kind: "inline-factory",
+    factoryFn: "createNativeModelPicker",
+  },
+  {
     id: "subagent-selection",
     path: join(root, "src", "client", "subagent-selection-client.js"),
     kind: "inline-factory",

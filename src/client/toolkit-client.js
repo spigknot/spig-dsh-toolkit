@@ -416,21 +416,28 @@ function createToolkitClient(require, componentFactories) {
 
     ctx.effect(() => () => controller.disposeAll(), "spig-dsh-toolkit: client component forks");
 
-    // Settings → Spig Toolkit is independent of the optional chat override.
-    // Instantiate the Thinking Provider factory once; the two surfaces use
-    // the same Slider function, but only the composer may select the chat model.
+    // Only the Thinking client fork is optional. Settings owns its own picker
+    // state and never hands either renderer the composer's selection callback.
     let SubagentSection;
     const subagentFactory = componentFactories["subagent-selection"];
     if (typeof subagentFactory === "function") {
       try {
-        const thinking = controller.loadComponent("thinking-provider");
-        if (typeof thinking?.Slider === "function") {
-          const { Section, mountLocales } = subagentFactory(require, thinking.Slider);
-          const translate = thinking.mountSelectorLocale(ctx);
-          controller.useSharedThinkingLocale();
-          mountLocales(ctx);
-          SubagentSection = ({ useSessions }) => h(Section, { ctx, connection, useSessions, translate });
+        const nativePicker = controller.loadComponent("native-model-picker");
+        let thinking;
+        let translate;
+        try {
+          thinking = controller.loadComponent("thinking-provider");
+          translate = thinking?.mountSelectorLocale?.(ctx);
+          if (translate) controller.useSharedThinkingLocale();
+        } catch (error) {
+          thinking = undefined;
+          console.warn("[spig-dsh-toolkit] could not load the optional Thinking picker", error);
         }
+        const { Section, mountLocales } = subagentFactory(require, thinking?.Slider, nativePicker.ModelSelect, nativePicker);
+        mountLocales(ctx);
+        const useThinkingPicker = () => React.useSyncExternalStore(controller.subscribe, () =>
+          controller.getComponents().some(comp => comp.id === "thinking-provider" && comp.enabled === true && comp.active === true && !comp.conflict));
+        SubagentSection = ({ useSessions }) => h(Section, { ctx, connection, useSessions, translate, useThinkingPicker });
       } catch (error) {
         console.warn("[spig-dsh-toolkit] could not mount subagent selection", error);
       }

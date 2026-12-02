@@ -9,6 +9,14 @@ function client() {
   return factory(() => { throw new Error("store tests must not load React"); });
 }
 
+test('native picker saves through the subagent preference and only confirms committed choices', async () => {
+  const { nativePickerSelection } = client();
+  const calls = [];
+  assert.deepEqual(await nativePickerSelection({ set: async selection => { calls.push(selection); return true; } }, { provider: 'p', model: 'm', reasoningEffort: 'low' }), { ok: true });
+  assert.deepEqual(calls, [{ provider: 'p', model: 'm', reasoningEffort: 'low' }]);
+  assert.equal(await nativePickerSelection({ set: async () => false }, calls[0]), undefined);
+});
+
 const mainRoute = { provider: "deepseek-account", model: "deepseek-v4-pro" };
 const childRoute = { provider: "codex", model: "account:a/gpt-5", reasoningEffort: "xhigh" };
 const groups = [{ id: "codex", name: "ChatGPT (Codex)", models: [{
