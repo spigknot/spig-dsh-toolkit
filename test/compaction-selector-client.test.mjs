@@ -258,10 +258,10 @@ test("chat line renders the primary case citing the real model", () => {
   const { ChatNoticeLine } = factory(requireFor(stubReact()));
   const t = enT();
   const node = ChatNoticeLine({
-    notices: [{ at: "2026-12-02T00:00:00.000Z", outcome: "primary", reasonCode: "ok", model: { provider: "deepseek", model: "deepseek-v4" } }],
+    notices: [{ at: "2026-12-02T00:00:00.000Z", outcome: "primary", reasonCode: "ok", model: { provider: "deepseek", model: "deepseek-v4", effort: "low" } }],
     t,
   });
-  assert.equal(textOf(node), "Last compaction outcome: Summarized by deepseek/deepseek-v4 (primary)");
+  assert.equal(textOf(node), "Last compaction outcome: Compacted by deepseek/deepseek-v4 (low)");
 });
 
 test("chat line renders the fallback case naming the reserve model", () => {
@@ -269,20 +269,24 @@ test("chat line renders the fallback case naming the reserve model", () => {
   const { ChatNoticeLine } = factory(requireFor(stubReact()));
   const t = enT();
   const node = ChatNoticeLine({
-    notices: [{ at: "2026-12-02T00:00:01.000Z", outcome: "fallback", reasonCode: "primary-failed", model: { provider: "codex", model: "gpt-5" } }],
+    notices: [{ at: "2026-12-02T00:00:01.000Z", outcome: "fallback", reasonCode: "primary-failed", model: { provider: "codex", model: "gpt-5", effort: "high" }, failedAttempts: 1 }],
     t,
   });
-  assert.equal(textOf(node), "Last compaction outcome: Summarized by codex/gpt-5 (fallback — primary failed)");
+  assert.equal(textOf(node), "Last compaction outcome: Compacted by codex/gpt-5 (high)(->fallback)");
 });
 
 test("chat line renders the session case naming the model that ran", () => {
   const factory = new Function(`${readFileSync(selectorSource, "utf8")}\nreturn createCompactionSelectorClient;`)();
   const { ChatNoticeLine, chatLineForSession } = factory(requireFor(stubReact()));
-  // outcome 'session' names the model that ran, even with a stored choice present.
-  const notices = [{ at: "2026-12-02T00:00:02.000Z", outcome: "session", reasonCode: "ok", model: { provider: "dsh-opencode-go", model: "muse-spark-1.3-contributor" } }];
-  assert.equal(chatLineForSession(notices, enT()), "Summarized with dsh-opencode-go/muse-spark-1.3-contributor (session model)");
-  assert.equal(chatLineForSession(notices, ptT()), "Compactado com dsh-opencode-go/muse-spark-1.3-contributor (modelo da sessão)");
-  assert.equal(textOf(ChatNoticeLine({ notices, t: ptT() })), "Último resultado de compactação: Compactado com dsh-opencode-go/muse-spark-1.3-contributor (modelo da sessão)");
+  // Two failed candidates before the session: model, effort and two markers, no session tag.
+  const notices = [{ at: "2026-12-02T00:00:02.000Z", outcome: "session", reasonCode: "fallback-failed", model: { provider: "dsh-opencode-go", model: "muse-spark-1.3-contributor", effort: "low" }, failedAttempts: 2 }];
+  assert.equal(chatLineForSession(notices, enT()), "Compacted by dsh-opencode-go/muse-spark-1.3-contributor (low)(->fallback->fallback)");
+  assert.equal(chatLineForSession(notices, ptT()), "Compactação feita pelo dsh-opencode-go/muse-spark-1.3-contributor (low)(->fallback->fallback)");
+  assert.equal(textOf(ChatNoticeLine({ notices, t: ptT() })), "Último resultado de compactação: Compactação feita pelo dsh-opencode-go/muse-spark-1.3-contributor (low)(->fallback->fallback)");
+  // Session with no prior failure keeps the session tag with the model.
+  const skipped = [{ at: "2026-12-02T00:00:02.000Z", outcome: "session", reasonCode: "no-route", model: { provider: "p", model: "m" } }];
+  assert.equal(chatLineForSession(skipped, enT()), "Compacted by p/m (default) (session model)");
+  assert.equal(chatLineForSession(skipped, ptT()), "Compactação feita pelo p/m (default) (modelo da sessão)");
   // Missing model falls back to the fixed session text.
   const anonymous = [{ at: "2026-12-02T00:00:02.000Z", outcome: "session", reasonCode: "ok" }];
   assert.equal(chatLineForSession(anonymous, enT()), "Summarized with the session model");
@@ -303,7 +307,7 @@ test("chat line renders nothing without notices and filters unknown entries", ()
       "junk",
       { at: "2", outcome: "primary", reasonCode: "ok", model: "p/m" },
     ], t),
-    "Summarized by p/m (primary)",
+    "Compacted by p/m (default)",
   );
   // Unknown-only stream renders nothing.
   assert.equal(chatLineForSession([{ at: "1", outcome: "weird" }], t), null);
@@ -524,7 +528,7 @@ test("stale board retries only until the new outcome lands", async () => {
   const t = enT();
   assert.equal(
     chatLineForSession(source.getSnapshot().notices, t),
-    "Summarized by p/new (fallback — primary failed)",
+    "Compacted by p/new (default)",
   );
   source.stop();
 });
@@ -559,14 +563,14 @@ test("session switch never flashes the previous session line", () => {
   const { ChatNoticeLine, CompactionDockNotice, chatLineForSession } = factory(requireFor(stubReact()));
   const t = enT();
   const noticesA = [{ at: "1", outcome: "primary", reasonCode: "ok", model: "p/a" }];
-  assert.equal(chatLineForSession(noticesA, t), "Summarized by p/a (primary)");
+  assert.equal(chatLineForSession(noticesA, t), "Compacted by p/a (default)");
   // Session B mounts fresh: empty snapshot renders nothing.
   const connection = { rpc: { async call() { return { ok: true, value: { notices: [] } }; } } };
   const sessionsOf = () => undefined;
   const nodeB = CompactionDockNotice({ connection, sessionId: "B", sessionsOf, t });
   assert.equal(textOf(nodeB), "");
   const nodeA = ChatNoticeLine({ notices: noticesA, t });
-  assert.equal(textOf(nodeA), "Last compaction outcome: Summarized by p/a (primary)");
+  assert.equal(textOf(nodeA), "Last compaction outcome: Compacted by p/a (default)");
 });
 
 test("reset plus config change plus new compaction renders the new line", async () => {
@@ -584,7 +588,7 @@ test("reset plus config change plus new compaction renders the new line", async 
   const source = createNoticeSource(connection, "s", sessionsOf, [0]);
   source.start();
   await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.equal(chatLineForSession(source.getSnapshot().notices, t), "Summarized by deepseek/v4 (primary)");
+  assert.equal(chatLineForSession(source.getSnapshot().notices, t), "Compacted by deepseek/v4 (default)");
   // Configs change underneath; the line still cites the model that really ran.
   const second = { at: "2026-12-02T01:00:00.000Z", outcome: "fallback", reasonCode: "primary-failed", model: "codex/gpt-5" };
   board.push(second);
@@ -592,7 +596,7 @@ test("reset plus config change plus new compaction renders the new line", async 
   await new Promise((resolve) => setTimeout(resolve, 40));
   assert.equal(
     chatLineForSession(source.getSnapshot().notices, t),
-    "Summarized by codex/gpt-5 (fallback — primary failed)",
+    "Compacted by codex/gpt-5 (default)",
   );
   source.stop();
 });
@@ -707,12 +711,12 @@ test("late-appearing binding attaches with bounded retries and shows the notice"
     assert.ok(calls >= 2, `late attach must refetch, got ${calls} calls`);
     assert.equal(pending.size, 0, "attach stops retrying once attached");
     // Compaction ends after attach: the notice shows with the model name.
-    board.push({ at: "t", outcome: "session", reasonCode: "no-route", model: { provider: "dsh-opencode-go", model: "muse-spark-1.3-contributor" } });
+    board.push({ at: "t", outcome: "session", reasonCode: "no-route", model: { provider: "dsh-opencode-go", model: "muse-spark-1.3-contributor", effort: "low" }, failedAttempts: 2 });
     eventSource.emit({ kind: "append", entries: [endEntry(11)] });
     await flush();
     assert.equal(
       chatLineForSession(source.getSnapshot().notices, enT()),
-      "Summarized with dsh-opencode-go/muse-spark-1.3-contributor (session model)",
+      "Compacted by dsh-opencode-go/muse-spark-1.3-contributor (low)(->fallback->fallback)",
     );
     source.stop();
     assert.equal(pending.size, 0, "stop leaves no attach timers");

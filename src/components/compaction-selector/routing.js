@@ -236,7 +236,7 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 		const entry = list.shift();
 		if (list.length === 0) confirmQueue.delete(sessionId);
 		try {
-			onOutcome({ sessionId: entry.sessionId, outcome: entry.outcome, reasonCode: entry.reasonCode, model: entry.model });
+			onOutcome({ sessionId: entry.sessionId, outcome: entry.outcome, reasonCode: entry.reasonCode, model: entry.model, failedAttempts: entry.failedAttempts ?? 0 });
 		} catch { /* host must never break on a notice */ }
 	};
 	const dropPending = (sessionId) => {
@@ -372,12 +372,13 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 			return { skip: 'resolve-failed' };
 		}
 		if (userSignal?.aborted) throw { code: 'user-abort' };
-		const chosen = effort === 'default' ? undefined : effort;
+		const requested = effort === 'default' ? undefined : effort;
+		let chosen = requested;
 		if (chosen !== undefined && info?.reasoning !== undefined) {
 			const declared = (info.reasoning.efforts ?? []).map((entry) => entry.id);
 			if (!declared.includes(chosen)) {
-				onWarn(`compaction model ${route.provider}/${route.model} does not declare reasoning effort "${chosen}"; skipping candidate`);
-				return { skip: 'undeclared-effort' };
+				onWarn(`compaction model ${route.provider}/${route.model} does not declare reasoning effort "${chosen}"; retrying with the default effort before falling back`);
+				chosen = undefined;
 			}
 		}
 		let maxTokens = options.maxTokens;
@@ -412,7 +413,7 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 		// the chosen model's own cap (the acceptance overflow fixture asserts the
 		// declaration value on the wire).
 		const sized = switched ? withSummaryBudget(routed, meterOf()) : routed;
-		return { callOptions: sized };
+		return { callOptions: sized, effortUsed: chosen ?? 'default' };
 	}
 
 	const offStream = ctx.on('llm/stream', function (options, next) {
@@ -428,7 +429,7 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 
 		/** Session-default passthrough: observed live, confirmed only by checkpoint.
 		 * A last-resort failure propagates natively so the DSH preserves history. */
-		const sessionPass = (reasonCode) => (async function* () {
+		const sessionPass = (reasonCode, failedAttempts = 0) => (async function* () {
 			if (userSignal?.aborted) throw abortError(userSignal);
 			let finishKind;
 			for await (const chunk of next()) {
@@ -438,7 +439,7 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 			}
 			if (userSignal?.aborted) throw abortError(userSignal);
 			if (finishKind !== 'stop') return;
-			queuePending({ sessionId: options.sessionId, outcome: 'session', reasonCode, model: { provider: options.provider, model: options.model } });
+			queuePending({ sessionId: options.sessionId, outcome: 'session', reasonCode, model: { provider: options.provider, model: options.model, effort: options.reasoningEffort ?? 'default' }, failedAttempts });
 		})();
 
 		const config = readsConfig(store);
@@ -455,9 +456,9 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 		// so a failure must never call next() again — the native error preserves
 		// history and stops the turn. The caller's reason is preserved, and a
 		// switch window still applies its span ceiling to the session attempt.
-		const noRoute = (reasonCode) => {
+		const noRoute = (reasonCode, failedAttempts = 0) => {
 			const budgeted = switchBudgeted();
-			if (!budgeted) return sessionPass(reasonCode);
+			if (!budgeted) return sessionPass(reasonCode, failedAttempts);
 			return (async function* () {
 				let span;
 				try {
@@ -468,7 +469,7 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 						yield chunk;
 					}
 					if (userSignal?.aborted) throw abortError(userSignal);
-					queuePending({ sessionId: options.sessionId, outcome: 'session', reasonCode, model: { provider: options.provider, model: options.model } });
+					queuePending({ sessionId: options.sessionId, outcome: 'session', reasonCode, model: { provider: options.provider, model: options.model, effort: options.reasoningEffort ?? 'default' }, failedAttempts });
 				} catch (failure) {
 					if (failure?.code === 'user-abort' || userSignal?.aborted) throw abortError(userSignal);
 					throw failureError(failure);
@@ -491,6 +492,7 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 			const switched = switchArmed();
 			let skippedAll = true;
 			let attempted = false;
+			let failedAttempts = 0;
 			for (const candidate of ordered) {
 				if (!shouldRouteTo(candidate, options)) continue;
 				if (userSignal?.aborted) throw abortError(userSignal);
@@ -501,10 +503,12 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 					prepared = await prepareCandidate(runtime, candidate, options, { ...rest, sessionId: options.sessionId, purpose: options.purpose, signal: userSignal, messages: options.messages }, userSignal, isFallback ? 'fallback compaction model' : 'primary compaction model', switched);
 				} catch (failure) {
 					if (failure?.code === 'user-abort' || userSignal?.aborted) throw abortError(userSignal);
+					failedAttempts++;
 					continue;
 				}
 				if (prepared.skip) {
 					onWarn(`compaction ${isFallback ? 'fallback' : 'primary'} candidate skipped (${prepared.skip}); trying next`);
+					failedAttempts++;
 					continue;
 				}
 				skippedAll = false;
@@ -526,12 +530,14 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 						sessionId: options.sessionId,
 						outcome: isFallback ? 'fallback' : 'primary',
 						reasonCode: 'ok',
-						model: { provider: candidate.provider, model: candidate.model }
+						model: { provider: candidate.provider, model: candidate.model, effort: prepared.effortUsed },
+						failedAttempts,
 					});
 					return;
 				} catch (failure) {
 					if (failure?.code === 'user-abort' || userSignal?.aborted) throw abortError(userSignal);
 					onWarn(`compaction ${isFallback ? 'fallback' : 'primary'} attempt failed (${failure?.code ?? 'error'}); trying next`);
+					failedAttempts++;
 					continue;
 				} finally {
 					inflightKeys.delete(key);
@@ -540,8 +546,8 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 			if (userSignal?.aborted) throw abortError(userSignal);
 			// Both attempts exhausted: the last resort goes through noRoute so a
 			// switch window still applies its span ceiling; failures propagate.
-			if (!attempted) return yield* noRoute('all-skipped');
-			return yield* noRoute('fallback-failed');
+			if (!attempted) return yield* noRoute('all-skipped', failedAttempts);
+			return yield* noRoute('fallback-failed', failedAttempts);
 		})();
 	});
 	return () => {

@@ -259,7 +259,7 @@ test('partial stream: breaking early emits no outcome even after summary event',
 	assert.equal(outcomes.length, 0);
 });
 
-test('invalid effort skips the candidate and uses fallback', async () => {
+test('undeclared effort retries the same candidate with default instead of falling back', async () => {
 	const store = { get: () => ({ primary: { provider: 'p1', model: 'm1', effort: 'xhigh' }, fallback: { provider: 'p2', model: 'm2' }, scope: 'all' }) };
 	const warnings = [];
 	const { ctx, hooks } = ctxWithHooks(lenMeter());
@@ -268,10 +268,16 @@ test('invalid effort skips the candidate and uses fallback', async () => {
 	const runtime = fakeRuntime({ reasoning: { efforts: [{ id: 'low' }] } });
 	await drain(hooks.get('llm/stream').call(runtime, { provider: 'codex', model: 'g', purpose: 'compaction', messages: [], sessionId: 's', signal: new AbortController().signal }, nextMarker));
 	assert.equal(runtime.calls.length, 1);
-	assert.equal(runtime.calls[0].provider, 'p2', 'undeclared effort must skip, not send');
+	assert.equal(runtime.calls[0].provider, 'p1', 'undeclared effort retries the same route with default');
+	assert.equal(runtime.calls[0].reasoningEffort, undefined, 'downgraded to default (omitted)');
 	assert.match(warnings.join(' '), /does not declare reasoning effort/u);
+	assert.match(warnings.join(' '), /retrying with the default effort/u);
+	assert.equal(outcomes.length, 0);
 	confirm(hooks, { id: 's' }, 'compaction/summary', { shadowedSeqs: [1] });
-	assert.equal(outcomes[0].outcome, 'fallback');
+	assert.equal(outcomes.length, 1);
+	assert.equal(outcomes[0].outcome, 'primary');
+	assert.deepEqual(outcomes[0].model, { provider: 'p1', model: 'm1', effort: 'default' });
+	assert.equal(outcomes[0].failedAttempts, 0);
 });
 
 test('declared effort is passed; default omitted', async () => {
@@ -786,7 +792,7 @@ test('PROOF-C: user cancel mid-attempt → no further route, no outcome', async 
 	assert.equal(outcomes.length, 0, 'cancelled attempts confirm nothing');
 });
 
-test('effort: single undeclared-effort candidate skipped, valid fallback tried', async () => {
+test('effort: undeclared primary effort downgrades in place; fallback stays untouched', async () => {
 	const store = { get: () => ({ primary: { provider: 'p1', model: 'm1', effort: 'high' }, fallback: { provider: 'p2', model: 'm2' }, scope: 'all' }) };
 	const warnings = [];
 	const { ctx, hooks } = ctxWithHooks(lenMeter());
@@ -802,11 +808,89 @@ test('effort: single undeclared-effort candidate skipped, valid fallback tried',
 		}
 	};
 	await drain(hooks.get('llm/stream').call(runtime, { provider: 'codex', model: 'g', purpose: 'compaction', messages: [], sessionId: 's-effort', signal: new AbortController().signal }, nextMarker));
-	assert.equal(runtime.calls.length, 1, 'only the valid fallback reaches the wire');
-	assert.equal(runtime.calls[0].provider, 'p2', 'undeclared primary effort must skip, not send');
+	assert.equal(runtime.calls.length, 1, 'downgrade keeps the attempt on the same route');
+	assert.equal(runtime.calls[0].provider, 'p1', 'undeclared primary effort retries with default instead of skipping');
+	assert.equal(runtime.calls[0].reasoningEffort, undefined, 'downgraded to default (omitted)');
 	assert.match(warnings.join(' '), /does not declare reasoning effort/u);
 	assert.equal(outcomes.length, 0, 'no outcome before the checkpoint confirms');
 	confirm(hooks, { id: 's-effort' }, 'compaction/summary', { shadowedSeqs: [1] });
 	assert.equal(outcomes.length, 1, 'single outcome only after checkpoint');
+	assert.equal(outcomes[0].outcome, 'primary');
+	assert.deepEqual(outcomes[0].model, { provider: 'p1', model: 'm1', effort: 'default' });
+	assert.equal(outcomes[0].failedAttempts, 0, 'downgrade is not a failure');
+});
+
+test('failed attempts are counted: primary fails, fallback delivers', async () => {
+	const store = { get: () => ({ primary: { provider: 'p1', model: 'm1', effort: 'high' }, fallback: { provider: 'p2', model: 'm2' }, scope: 'all' }) };
+	const { ctx, hooks } = ctxWithHooks(lenMeter());
+	const outcomes = [];
+	installCompactionRouting(ctx, { store, onOutcome: (o) => outcomes.push(o) });
+	const runtime = {
+		calls: [],
+		async resolveModelInfo(p, m) { return { provider: p, id: m, reasoning: { efforts: [{ id: 'high' }, { id: 'low' }] } }; },
+		async *stream(options) {
+			this.calls.push(options);
+			if (options.provider === 'p1') throw new Error('p1 down');
+			yield { type: 'block-end', index: 0, block: { type: 'text', text: 'fallback ok' } };
+			yield { type: 'finish', reason: { kind: 'stop' } };
+		}
+	};
+	await drain(hooks.get('llm/stream').call(runtime, { provider: 'codex', model: 'g', purpose: 'compaction', messages: [], reasoningEffort: 'low', sessionId: 's-fail', signal: new AbortController().signal }, nextMarker));
+	assert.deepEqual(runtime.calls.map((c) => c.provider), ['p1', 'p2']);
+	assert.equal(runtime.calls[1].reasoningEffort, undefined, 'fallback without configured effort omits it');
+	confirm(hooks, { id: 's-fail' }, 'compaction/summary', { shadowedSeqs: [1] });
+	assert.equal(outcomes.length, 1);
 	assert.equal(outcomes[0].outcome, 'fallback');
+	assert.deepEqual(outcomes[0].model, { provider: 'p2', model: 'm2', effort: 'default' });
+	assert.equal(outcomes[0].failedAttempts, 1, 'one failed attempt before the fallback');
+});
+
+test('skipped candidates count as failed attempts', async () => {
+	const store = { get: () => ({ primary: { provider: 'p1', model: 'm1' }, fallback: { provider: 'p2', model: 'm2' }, scope: 'all' }) };
+	const { ctx, hooks } = ctxWithHooks(lenMeter());
+	const outcomes = [];
+	installCompactionRouting(ctx, { store, onOutcome: (o) => outcomes.push(o) });
+	const runtime = {
+		calls: [],
+		async resolveModelInfo(p, m) {
+			if (p === 'p1') return { provider: p, id: m, defaultMaxTokens: -5 };
+			return { provider: p, id: m };
+		},
+		async *stream(options) {
+			this.calls.push(options);
+			yield { type: 'block-end', index: 0, block: { type: 'text', text: 'fallback ok' } };
+			yield { type: 'finish', reason: { kind: 'stop' } };
+		}
+	};
+	await drain(hooks.get('llm/stream').call(runtime, { provider: 'codex', model: 'g', purpose: 'compaction', messages: [], sessionId: 's-skip', signal: new AbortController().signal }, nextMarker));
+	assert.deepEqual(runtime.calls.map((c) => c.provider), ['p2'], 'invalid primary is skipped, not sent');
+	confirm(hooks, { id: 's-skip' }, 'compaction/summary', { shadowedSeqs: [1] });
+	assert.equal(outcomes.length, 1);
+	assert.equal(outcomes[0].outcome, 'fallback');
+	assert.equal(outcomes[0].failedAttempts, 1, 'the skip counts as a failed attempt');
+});
+
+test('two failures then session records two fallbacks with the session route and effort', async () => {
+	const store = { get: () => ({ primary: { provider: 'p1', model: 'm1' }, fallback: { provider: 'p2', model: 'm2' }, scope: 'all' }) };
+	const { ctx, hooks } = ctxWithHooks(lenMeter());
+	const outcomes = [];
+	installCompactionRouting(ctx, { store, onOutcome: (o) => outcomes.push(o) });
+	const runtime = {
+		calls: [],
+		async resolveModelInfo(p, m) { return { provider: p, id: m }; },
+		async *stream(options) {
+			this.calls.push(options);
+			if (options.provider !== 'codex') throw new Error(`${options.provider} down`);
+			yield { type: 'block-end', index: 0, block: { type: 'text', text: 'session summary' } };
+			yield { type: 'finish', reason: { kind: 'stop' }, from: 'next' };
+		}
+	};
+	await drain(hooks.get('llm/stream').call(runtime, { provider: 'codex', model: 'g', purpose: 'compaction', messages: [], reasoningEffort: 'low', sessionId: 's-both', signal: new AbortController().signal }, nextMarker));
+	assert.deepEqual(runtime.calls.map((c) => c.provider), ['p1', 'p2'], 'both candidates tried before the session');
+	confirm(hooks, { id: 's-both' }, 'compaction/summary', { shadowedSeqs: [1] });
+	assert.equal(outcomes.length, 1);
+	assert.equal(outcomes[0].outcome, 'session');
+	assert.equal(outcomes[0].reasonCode, 'fallback-failed');
+	assert.deepEqual(outcomes[0].model, { provider: 'codex', model: 'g', effort: 'low' }, 'session route carries the session effort');
+	assert.equal(outcomes[0].failedAttempts, 2, 'two failed candidates before the session');
 });

@@ -348,7 +348,8 @@ test("real routing confirms onOutcome only after checkpoint and disposes", async
     sessionId: "sess-9",
     outcome: "primary",
     reasonCode: "ok",
-    model: { provider: "deepseek", model: "m1" },
+    model: { provider: "deepseek", model: "m1", effort: "default" },
+    failedAttempts: 0,
   }]);
   dispose();
   assert.equal(hooks.size, 0);

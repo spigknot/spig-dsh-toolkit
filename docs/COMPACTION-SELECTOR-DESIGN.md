@@ -9,7 +9,7 @@ A preferência do resumidor e o registro de recuperação do `agy` compartilhava
 | Configuração, importação única dos formatos anteriores, validação e duas rotas | Componente `compaction-selector` |
 | Montar/desmontar a política e apresentar a escolha ao usuário | Toolkit (toggle host/client) |
 | Executar o resumidor e aceitar ou rejeitar o checkpoint | Runtime de compactação do DSH; o plugin só intermedeia o pedido de resumo |
-| Recuperação de overflow CLI | General Configs registra a implementação de Subscriptions; consulta a preferência efetiva sem gravá-la |
+| Recuperação de overflow CLI | Registro do adapter (Subscriptions), dimensionado pelo seletor via `spigCompactionBudget`; consulta a preferência efetiva sem gravá-la |
 | Admissão final do texto UTF-8 e preservação do pedido ativo | Transportes de Subscriptions, sem mudança de teto |
 
 ## Decisões de projeto e critérios de prova
@@ -20,4 +20,6 @@ A preferência do resumidor e o registro de recuperação do `agy` compartilhava
 - Uma janela em tokens do resumidor não revoga o teto do transporte em bytes. Antes de habilitar uma rota externa no `agy`, verificar também o retorno possível à sessão nativa: caso o externo falhe, o último recurso deve receber um pedido admissível. A checagem final no transporte permanece soberana.
 - As preferências passam para `plugins/spig-dsh-toolkit/compaction-selector.json`. A migração tenta primeiro o arquivo do Toolkit e depois o legado de Subscriptions. Uma seleção limpa fica registrada como `null`: no próximo mount, não ressuscita o principal antigo. O leitor da recuperação não grava e não remigra.
 - Aviso local, não bloqueante, ligado à sessão; não registrar prompt, caminho, ID de sessão ou texto de exceção no journal. Falha de telemetria não deve provocar nova chamada ao modelo.
+- Esforço não declarado pelo provedor não pula o candidato: tenta-se o mesmo resumidor com o esforço padrão e só depois o fallback. O aviso cita o esforço efetivamente usado.
+- A linha do aviso cita a rota que resumiu, seu esforço e um marcador `(->fallback)` por tentativa anterior que não entregou (ex.: `Compactação feita pelo commandcode/ling-3.1-flash (low)(->fallback->fallback)`). Com zero falhas, a sessão mantém o rótulo `(modelo da sessão)`.
 - Testes de integração offline devem diferenciar: resumo gerado, checkpoint aceito, requisição subsequente admitida; um não prova os outros. Validação local não é certificação de serviço remoto.
