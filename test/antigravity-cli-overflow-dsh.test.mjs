@@ -15,7 +15,8 @@ import { dshIntegrationRuntime, runDshIntegrationFile } from '../scripts/strict-
 import { createCliAdapter } from '../components/subscriptions/lib/antigravity-cli-adapter.js';
 import { createAgy, MAX_AGY_PROMPT_BYTES } from '../components/subscriptions/lib/antigravity-cli-local.js';
 import { installAgyOverflowRecovery } from '../components/subscriptions/lib/antigravity-cli-recovery.js';
-import { CompactionModelStore, installCompactionRouting, summaryChunkBudget } from '../src/components/general-configs/compaction-model.js';
+import { CompactionSelectorStore } from '../src/components/compaction-selector/store.js';
+import { installCompactionRouting, summaryChunkBudget } from '../src/components/compaction-selector/routing.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
@@ -31,7 +32,8 @@ const scenarios = [
 	['runtime context admitted after the request does not get the request compacted', true],
 	['a quota error while summarizing ends the turn with the real cause', false, 'quota'],
 	['an oversized active tool batch is refused without a summary or second CLI turn', true, 'tools'],
-	['a chosen compaction model summarizes the history instead of the CLI, in one round', true, 'routed']
+	['a chosen compaction model summarizes the history instead of the CLI, in one round', true, 'routed'],
+	['a failing primary falls back to the second summarizer and the session continues', true, 'routed-fallback']
 ];
 
 if (executable) {
@@ -141,19 +143,28 @@ if (executable) {
 			// The Settings choice: a cheap model on another route summarizes history.
 			const storeDir = mkdtempSync(join(tmpdir(), 'dsh-compaction-model-'));
 			t.after(() => rmSync(storeDir, { recursive: true, force: true }));
-			const store = new CompactionModelStore(join(storeDir, 'compaction-model.json'));
+			const store = new CompactionSelectorStore(join(storeDir, 'compaction-selector.json'));
 			const routedSummaries = [];
-			if (mode === 'routed') {
+			const routingOutcomes = [];
+			const routed = mode === 'routed' || mode === 'routed-fallback';
+			const failPrimary = mode === 'routed-fallback';
+			if (routed) {
 				class FakeDeepSeek extends LlmAdapter {
 					async resolveModel(provider, id) {
 						return { provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 1_048_576 }, defaultMaxTokens: 8192 };
 					}
 					async listModels(provider) {
-						return [{ provider, id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' }];
+						return [
+							{ provider, id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' },
+							{ provider, id: 'deepseek-v4.1-fallback', name: 'DeepSeek V4.1 Fallback' },
+						];
 					}
 					async *stream(options) {
+						if (options.purpose === 'compaction' && failPrimary && options.model === 'deepseek-v4.1-flash') {
+							throw new LlmError('fixture primary quota exhausted', 'RATE_LIMIT');
+						}
 						const input = options.messages.flatMap((message) => (Array.isArray(message.content) ? message.content : [{ text: message.content }])).map((block) => block.text ?? '').join('\n');
-						routedSummaries.push({ bytes: Buffer.byteLength(input), purpose: options.purpose, maxTokens: options.maxTokens, current: input.includes(current), tools: options.tools?.map((tool) => tool.name) });
+						routedSummaries.push({ bytes: Buffer.byteLength(input), model: options.model, purpose: options.purpose, maxTokens: options.maxTokens, current: input.includes(current), tools: options.tools?.map((tool) => tool.name) });
 						const text = `## Primary Request and Intent\n- ${factsIn(input).join(' ') || '(none)'}`;
 						yield { type: 'block-start', index: 0, blockType: 'text' };
 						yield { type: 'text-delta', index: 0, text };
@@ -162,15 +173,21 @@ if (executable) {
 					}
 				}
 				ctx.llm.registerAdapter(['fixture-deepseek'], new FakeDeepSeek());
-				await store.set({ provider: 'fixture-deepseek', model: 'deepseek-v4.1-flash', scope: 'antigravity' });
-				installCompactionRouting(ctx, { store });
+				await store.set({
+					primary: { provider: 'fixture-deepseek', model: 'deepseek-v4.1-flash' },
+					...(failPrimary ? { fallback: { provider: 'fixture-deepseek', model: 'deepseek-v4.1-fallback' } } : {}),
+					scope: 'antigravity',
+					// Antigravity sessions keep the CLI ceiling unless opted in.
+					useAntigravity: true,
+				});
+				installCompactionRouting(ctx, { store, onOutcome: (outcome) => routingOutcomes.push(outcome) });
 			}
 			installAgyOverflowRecovery(ctx, {
 				onBudget, onWarn: (message) => warnings.push(message),
 				chunkBudgetFor: (_agent, signal) => summaryChunkBudget({ store, llm: ctx.llm, signal })
 			});
 
-			if (mode === 'routed') {
+			if (routed) {
 				const { defineTool } = dsh('tools');
 				ctx.tools.register(defineTool({ name: 'fixture_other', description: 'A synthetic tool.', parameters: {},
 					output: { schema: { type: 'string' }, render: (_args, text) => [{ type: 'text', text }] },
@@ -250,12 +267,22 @@ if (executable) {
 			assert.equal(reason?.kind, 'completed', `turn failed: ${JSON.stringify(reason)}; warnings=${warnings.join(' | ')}; failures=${failures.join(',')}`);
 			assert.ok(sent.every((bytes) => bytes <= MAX_AGY_PROMPT_BYTES), `a prompt above the ceiling reached the CLI: ${sent.join(', ')}`);
 			assert.equal(failures.length, 1, `exactly one refusal, then a compacted retry: ${failures.join(',')}`);
-			if (mode === 'routed') {
+			if (routed) {
 				assert.equal(summaries.length, 0, 'no summary went to the CLI');
+				if (failPrimary) {
+					assert.equal(routedSummaries.length, 1, 'one fallback summary of the whole history');
+					assert.equal(routedSummaries[0].model, 'deepseek-v4.1-fallback');
+					assert.equal(routedSummaries[0].purpose, 'compaction');
+					assert.equal(routedSummaries[0].maxTokens, 8192, 'output cap lowered to the chosen model');
+					assert.ok(routedSummaries[0].bytes > 100_000, `fallback summary must carry the long history in one round, got ${routedSummaries[0].bytes} bytes`);
+					assert.ok(!routedSummaries[0].current, 'the current request entered the summary');
+					assert.deepEqual(routingOutcomes.map(o => [o.outcome, o.reasonCode]), [['fallback', 'ok']]);
+				} else {
 				assert.equal(routedSummaries.length, 1, 'one summary of the whole history by the chosen model');
 				assert.equal(routedSummaries[0].purpose, 'compaction');
 				assert.equal(routedSummaries[0].maxTokens, 8192, 'output cap lowered to the chosen model');
 				assert.ok(!routedSummaries[0].current, 'the current request entered the summary');
+				assert.deepEqual(routingOutcomes.map(o => [o.outcome, o.reasonCode]), [['primary', 'ok']]);
 				const other = await ctx.agentLoop.create('fixture-other', { provider: 'fixture-deepseek', model: 'deepseek-v4.1-flash' });
 				const cliSends = sent.length;
 				await turn('界'.repeat(61_000), other);
@@ -266,6 +293,7 @@ if (executable) {
 				assert.ok(routedSummaries[1].bytes > MAX_AGY_PROMPT_BYTES);
 				assert.equal(routedSummaries[1].purpose, undefined);
 				assert.ok(routedSummaries[1].tools?.includes('fixture_other'));
+				}
 			} else {
 				assert.ok(summaries.length >= 1, 'history was summarized');
 			}
@@ -278,6 +306,20 @@ if (executable) {
 			const text = reply.content.map((block) => block.text).join('');
 			assert.ok(text.endsWith(current), `answered: ${text}`);
 			for (const fact of facts) assert.ok(text.includes(fact), `history fact ${fact} lost: ${text}`);
+			if (failPrimary) {
+				// The session continues after fallback recovery: a follow-up request
+				// is answered directly (no second compaction) with history intact.
+				const sentBefore = sent.length;
+				const routedBefore = routedSummaries.length;
+				await turn(`Answer with both facts and ${afterReset}.`);
+				const followEnd = lastTurnEnd();
+				assert.equal(followEnd?.reason?.kind, 'completed', JSON.stringify(followEnd));
+				assert.equal(sent.length, sentBefore + 1, 'follow-up must send once, without another compaction round');
+				assert.equal(routedSummaries.length, routedBefore);
+				assert.ok(sent.every((bytes) => bytes <= MAX_AGY_PROMPT_BYTES));
+				const followText = agent.session.deriveMessages().at(-1).content.map((block) => block.text).join('');
+				assert.equal(followText, `${facts.join(' ')} ${afterReset}`);
+			}
 		});
 	}
 }

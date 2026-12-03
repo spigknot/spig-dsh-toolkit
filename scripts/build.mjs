@@ -46,6 +46,12 @@ const CLIENT_COMPONENTS = [
     kind: "bundle",
   },
   {
+    id: "native-model-picker",
+    path: join(root, "src", "client", "native-model-picker.js"),
+    kind: "inline-factory",
+    factoryFn: "createNativeModelPicker",
+  },
+  {
     id: "subagent-selection",
     path: join(root, "src", "client", "subagent-selection-client.js"),
     kind: "inline-factory",
@@ -57,6 +63,12 @@ const CLIENT_COMPONENTS = [
     parts: ["search-global.js", "search-find-view.js", "search-find.js", "search-driver.js"],
     kind: "inline-factory",
     factoryFn: "createSessionSearchClient",
+  },
+  {
+    id: "compaction-selector",
+    path: join(root, "src", "client", "compaction-selector-client.js"),
+    kind: "inline-factory",
+    factoryFn: "createCompactionSelectorClient",
   },
   {
     id: "general-configs",
@@ -73,14 +85,18 @@ const CLIENT_COMPONENTS = [
 ];
 
 export function buildClientBundle() {
-  const toolkitClientSrc = readFileSync(join(root, "src", "client", "toolkit-client.js"), "utf8");
+  // Deterministic output: normalize every input to LF before embedding, so the
+  // bundle is byte-identical on every platform regardless of checkout EOL.
+  // `.gitattributes` pins lib/client.js to LF; --check compares byte-exact.
+  const normalize = (text) => text.replaceAll("\r\n", "\n");
+  const toolkitClientSrc = normalize(readFileSync(join(root, "src", "client", "toolkit-client.js"), "utf8"));
   const identity = computeBuildIdentity(root);
 
   const inlineSources = [];
   const factoryEntries = CLIENT_COMPONENTS.map((entry) => {
-    const raw = readFileSync(entry.path, "utf8");
+    const raw = normalize(readFileSync(entry.path, "utf8"));
     if (entry.kind === "inline-factory") {
-      for (const part of entry.parts ?? []) inlineSources.push(readFileSync(join(dirname(entry.path), part), "utf8"));
+      for (const part of entry.parts ?? []) inlineSources.push(normalize(readFileSync(join(dirname(entry.path), part), "utf8")));
       inlineSources.push(raw);
       return `  ${JSON.stringify(entry.id)}: ${entry.factoryFn}`;
     }
@@ -118,6 +134,10 @@ const isMain = process.argv[1] && fileURLToPath(import.meta.url) === join(proces
 if (isMain) {
   const output = buildClientBundle();
   const outPath = join(root, "lib", "client.js");
+  if (output.includes("\r")) {
+    console.error("[spig-dsh-toolkit] build output contains CR; inputs were not normalized to LF.");
+    process.exit(1);
+  }
   if (process.argv.includes("--check")) {
     const current = readFileSync(outPath, "utf8");
     if (current !== output) {

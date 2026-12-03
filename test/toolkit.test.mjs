@@ -406,6 +406,7 @@ test("DEFAULT_COMPONENTS lists only toggleable components", () => {
   assert.deepEqual(createComponentRegistry(DEFAULT_COMPONENTS).defaults(), {
     subscriptions: true, 'thinking-provider': true, 'session-search': false,
     'general-configs': true, 'subagent-selection': true, 'archive-manager': false,
+    'compaction-selector': true,
   });
 });
 
@@ -418,12 +419,12 @@ test('disabled host features never create forks, and toggles keep the same contr
   const { apply } = await import('../lib/index.js');
   const manager = apply({ inject() {}, effect() {}, plugin(p) { forks.push(p.name); return { dispose() {} }; }, logger: {} }, { statePath });
   assert.deepEqual(forks, []);
-  for (const id of ['general-configs', 'subagent-selection']) {
+  for (const id of ['general-configs', 'subagent-selection', 'compaction-selector']) {
     await manager.setEnabled(id, true);
     assert.equal(manager.statusOf(id).active, true);
     await manager.setEnabled(id, false);
   }
-  assert.deepEqual(forks, ['spig-dsh-toolkit:general-configs', 'spig-dsh-toolkit:subagent-selection']);
+  assert.deepEqual(forks, ['spig-dsh-toolkit:general-configs', 'spig-dsh-toolkit:subagent-selection', 'spig-dsh-toolkit:compaction-selector']);
 });
 
 test('actual toolkit entry successfully activates under Cordis with every feature off', async (t) => {
@@ -444,6 +445,7 @@ test('components link to their registered client settings sections', () => {
   assert.equal(registry.get('general-configs').settingsSectionId, 'spig-toolkit');
   assert.equal(registry.get('subagent-selection').settingsSectionId, 'spig-subagent-selection');
   assert.equal(registry.get('archive-manager').settingsSectionId, 'spig-archive-manager');
+  assert.equal(registry.get('compaction-selector').settingsSectionId, 'spig-compaction-selector');
 });
 
 test("quota waits fail fast by default: disclosed resets past 2 min end the turn", () => {

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { dshIntegrationRuntime, runDshIntegrationFile } from '../scripts/strict-integration.mjs';
-import { installCompactionRouting } from '../src/components/general-configs/compaction-model.js';
+import { installCompactionRouting } from '../src/components/compaction-selector/routing.js';
 
 const packages = ['llm', 'agent', 'tools', 'system-prompt', 'session-projection', 'session', 'token-meter',
 	'tool-executor-native', 'agent-loop', 'compaction-basic'];

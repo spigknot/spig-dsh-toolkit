@@ -1,0 +1,23 @@
+# Separação da escolha do resumidor
+
+## Problema e fronteiras
+
+A preferência do resumidor e o registro de recuperação do `agy` compartilhavam o ciclo de vida do General Configs. O primeiro é uma escolha do usuário aplicável a qualquer conversa; o segundo é um tratamento específico para overflow. Alterar a escolha não deve remontar o adapter nem trocar o modelo da conversa.
+
+| Responsabilidade | Dono previsto |
+|---|---|
+| Configuração, importação única dos formatos anteriores, validação e duas rotas | Componente `compaction-selector` |
+| Montar/desmontar a política e apresentar a escolha ao usuário | Toolkit (toggle host/client) |
+| Executar o resumidor e aceitar ou rejeitar o checkpoint | Runtime de compactação do DSH; o plugin só intermedeia o pedido de resumo |
+| Recuperação de overflow CLI | General Configs registra a implementação de Subscriptions; consulta a preferência efetiva sem gravá-la |
+| Admissão final do texto UTF-8 e preservação do pedido ativo | Transportes de Subscriptions, sem mudança de teto |
+
+## Decisões de projeto e critérios de prova
+
+- Principal e fallback são preferências de **compactação**, não modelos de chat ou de subagente. Só há ativação de rota externa quando existe principal. A última alternativa é a chamada nativa original.
+- Uma tentativa externa deve terminar antes de entregar seu texto; caso contrário, um erro depois de emitir metade da resposta contaminaria o resumo da alternativa seguinte. Falha local do provider não equivale ao cancelamento do turno pelo usuário. Cancelamento do próprio turno interrompe toda a cadeia.
+- O resumo ainda precisa reduzir o trecho original. Evitar teto de troca em compactação manual e por pressão: nesses casos o limite agressivo destrói detalhes úteis. Não anunciar sucesso apenas porque um RPC terminou.
+- Uma janela em tokens do resumidor não revoga o teto do transporte em bytes. Antes de habilitar uma rota externa no `agy`, verificar também o retorno possível à sessão nativa: caso o externo falhe, o último recurso deve receber um pedido admissível. A checagem final no transporte permanece soberana.
+- As preferências passam para `plugins/spig-dsh-toolkit/compaction-selector.json`. A migração tenta primeiro o arquivo do Toolkit e depois o legado de Subscriptions. Uma seleção limpa fica registrada como `null`: no próximo mount, não ressuscita o principal antigo. O leitor da recuperação não grava e não remigra.
+- Aviso local, não bloqueante, ligado à sessão; não registrar prompt, caminho, ID de sessão ou texto de exceção no journal. Falha de telemetria não deve provocar nova chamada ao modelo.
+- Testes de integração offline devem diferenciar: resumo gerado, checkpoint aceito, requisição subsequente admitida; um não prova os outros. Validação local não é certificação de serviço remoto.

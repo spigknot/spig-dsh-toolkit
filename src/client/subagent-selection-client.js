@@ -1,4 +1,11 @@
-function createSubagentSelectionClient(require, Slider) {
+function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPickerCss, modelPickerLocales } = {}) {
+  const nativeNamespace = "spig-toolkit.subagent-native-model";
+
+  async function nativePickerSelection(preference, selection) {
+    // The card already announces failed saves. A superseded write must not
+    // dismiss the picker or announce an error as if it had been committed.
+    return await preference.set(selection) ? { ok: true } : undefined;
+  }
   const EMPTY = [];
   const EMPTY_CATALOG = { groups: EMPTY, failures: EMPTY, current: null, status: "idle", error: null };
 
@@ -306,7 +313,7 @@ function createSubagentSelectionClient(require, Slider) {
     };
   }
 
-  function sliderDirectory(catalog, preference) {
+  function sliderDirectory(catalog, preference, explicitOnly = false) {
     let latestCatalog, latestPreference, snapshot;
     return {
       subscribe(listener) {
@@ -321,6 +328,9 @@ function createSubagentSelectionClient(require, Slider) {
           latestCatalog = nextCatalog;
           latestPreference = nextPreference;
           snapshot = sliderState(nextCatalog, nextPreference);
+          // Inherit isn't a saved route. Let the native menu pin even the same
+          // model as the chat, rather than treating it as an unchanged choice.
+          if (explicitOnly) snapshot.current = snapshot.pending ?? nextPreference.selection;
         }
         return snapshot;
       },
@@ -380,6 +390,7 @@ function createSubagentSelectionClient(require, Slider) {
 
   function mountLocales(ctx) {
     ctx.effect(() => ctx.locale.register(namespace, dictionaries), "spig-dsh-toolkit: subagent selection locale");
+    if (modelPickerLocales) ctx.effect(() => ctx.locale.register(nativeNamespace, modelPickerLocales), "spig-dsh-toolkit: native picker locale");
   }
 
   const cardStyle = {
@@ -401,14 +412,14 @@ function createSubagentSelectionClient(require, Slider) {
     return modelStores.get(connection);
   }
 
-  function ActiveSession({ ctx, connection, sessionId, translate, t }) {
+  function ActiveSession({ ctx, connection, sessionId, translate, t, useThinking }) {
     const { createElement: h, Fragment, useMemo, useEffect, useSyncExternalStore } = require("react");
     const preference = preferencesFor(connection).forSession(sessionId);
     const pref = useSyncExternalStore(preference.subscribe, preference.getSnapshot);
     const catalogSessionId = pref.rootSessionId ?? sessionId;
     const catalog = useMemo(() => createCatalogSource(ctx, catalogSessionId), [ctx, catalogSessionId]);
     const models = useSyncExternalStore(catalog.subscribe, catalog.getSnapshot);
-    const directory = useMemo(() => sliderDirectory(catalog, preference), [catalog, preference]);
+    const directory = useMemo(() => sliderDirectory(catalog, preference, !useThinking), [catalog, preference, useThinking]);
 
     useEffect(() => {
       void preference.reload();
@@ -458,7 +469,15 @@ function createSubagentSelectionClient(require, Slider) {
         models.failures.length > 0 ? note("providersUnavailable", { providers: models.failures.map(provider => provider.name).join(", ") }) : null,
         h("div", { style: flexRow },
           h("div", { style: { flex: "1 1 14rem", minWidth: 0 } },
-            h(Slider, { directory, load: catalog.load, select: preference.set, locked: pref.errorAction === "get" || models.groups.length === 0, t: translate, placement: "in-flow" }),
+            useThinking
+              ? h(Slider, { directory, load: catalog.load, select: preference.set, locked: pref.errorAction === "get" || models.groups.length === 0, t: translate, placement: "in-flow" })
+              : h(ModelSelect, {
+                available: true, directory, load: () => { void catalog.load(true); },
+                select: selection => nativePickerSelection(preference, selection),
+                locked: pref.errorAction === "get", t: ctx.locale.bind(nativeNamespace),
+                renderSlot: (_name, _props, options) => options?.fallback ?? null,
+                resolveText: text => ctx.locale.resolveText(text),
+              }),
             note("pickerHint"),
           ),
           saved && h("button", { type: "button", style: buttonStyle(clearDisabled), disabled: clearDisabled,
@@ -469,33 +488,37 @@ function createSubagentSelectionClient(require, Slider) {
     );
   }
 
-  function SessionScope({ ctx, connection, useSessions, translate, t }) {
+  function SessionScope({ ctx, connection, useSessions, translate, t, useThinking }) {
     const { createElement: h } = require("react");
     const sessionId = useSessions(mainSessionId);
-    return sessionId ? h(ActiveSession, { key: sessionId, ctx, connection, sessionId, translate, t })
+    return sessionId ? h(ActiveSession, { key: sessionId, ctx, connection, sessionId, translate, t, useThinking })
       : h("p", { style: captionStyle }, t("noSession"));
   }
 
   const emptyLocale = () => undefined;
-  function LocalizedSection({ ctx, connection, useSessions, translate }) {
+  function LocalizedSection({ ctx, connection, useSessions, translate, useThinking }) {
     const { createElement: h, useSyncExternalStore } = require("react");
     const locale = ctx.get("locale");
     useSyncExternalStore(listener => locale?.subscribe(listener) ?? (() => {}), () => locale?.getSnapshot(), emptyLocale);
     const t = locale?.bind(namespace) ?? (key => dictionaries.en[key] ?? key);
     const sliderText = translate ?? locale?.bind("settings.thinkingEffort") ?? (key => key);
-    return h("section", { "aria-label": t("title"), style: cardStyle },
+    return h("section", { "aria-label": t("title"), "data-spig-subagent-card": "", style: cardStyle },
+      !useThinking && modelPickerCss ? h("style", null, modelPickerCss) : null,
       h("div", null,
         h("strong", { style: { fontSize: "14px" } }, t("title")),
         h("p", { style: captionStyle }, t("scope")),
       ),
       typeof useSessions === "function" && connection
-        ? h(SessionScope, { ctx, connection, useSessions, translate: sliderText, t })
+        ? h(SessionScope, { ctx, connection, useSessions, translate: sliderText, t, useThinking })
         : h("p", { style: captionStyle }, t("sessionSourceUnavailable")),
     );
   }
 
-  function Section(props) {
-    return Slider ? require("react").createElement(LocalizedSection, props) : null;
+  const defaultThinkingPicker = () => true;
+  function Section({ useThinkingPicker = defaultThinkingPicker, ...props }) {
+    const prefersThinking = useThinkingPicker();
+    const useThinking = typeof Slider === "function" && (prefersThinking || !ModelSelect);
+    return useThinking || ModelSelect ? require("react").createElement(LocalizedSection, { ...props, useThinking }) : null;
   }
 
   function apply(ctx) {
@@ -507,5 +530,5 @@ function createSubagentSelectionClient(require, Slider) {
     }, Section));
   }
 
-  return { inject: ["slots", "connection", "locale"], apply, Section, mountLocales, mainSessionId, createCatalogSource, createPreferenceStore, sliderState, unavailableSelection };
+  return { inject: ["slots", "connection", "locale"], apply, Section, mountLocales, mainSessionId, createCatalogSource, createPreferenceStore, sliderState, unavailableSelection, nativePickerSelection };
 }

@@ -8,7 +8,8 @@ Plugin modular para o DeepSeek Harness (DSH) que centraliza os plugins `spig-dsh
 - **Thinking Provider** (`thinking-provider`): seletor de modelos e slider de raciocínio (*reasoning effort*) no composer do chat, níveis para modelos de terceiros, política de compactação e headers OpenCode (a antiga aba `Model capabilities and effort` e o roteamento legado de subagentes foram removidos).
 - **Busca em sessões** (`session-search`): busca no conteúdo e lupa na conversa. Desligada por padrão, sem índice ou rota de busca montados enquanto inativa.
 - **Seleção de Subagentes** (`subagent-selection`, painel próprio em Settings): escolha de modelo e nível de raciocínio por sessão raiz para novas delegações (`spawn`/`fork`), reutilizando o mesmo slider e catálogo vivo do chat (padrão inicial: **Herdar do chat**, persistido em `$DSH_HOME/plugins/spig-dsh-toolkit/subagent-model-selection.json`). Quando desligado, delegações usam o comportamento nativo do DSH.
-- **General Configs** (`general-configs`, engrenagem desativada por padrão): utilidades gerais no PC — **Sidebar Bottom** (engrenagem de configurações substituindo `... More`) e **Contexto / Compactação** (seletor de modelo de compactação do Spig Toolkit).
+- **Seletor de compactação** (`compaction-selector`): escolhe o modelo **principal** e, opcionalmente, um **fallback** para resumir o histórico. O modelo da própria sessão é a última alternativa. A escolha não muda o modelo do chat nem o dos subagentes.
+- **General Configs** (`general-configs`, engrenagem desativada por padrão): utilidades gerais no PC — **Sidebar Bottom** (engrenagem de configurações substituindo `... More`). A compactação é configurada no componente **Seletor de compactação**.
 
 > **Nota:** a inicialização supervisionada do Windows (porta 3080 sem login) e o botão de Restart da barra lateral foram movidos para o plugin `spig-dsh-supervisor`. Instale-o separadamente para essas funções.
 

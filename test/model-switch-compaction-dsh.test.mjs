@@ -6,7 +6,7 @@ import { PassThrough } from 'node:stream';
 import { createAgy } from '../components/subscriptions/lib/antigravity-cli-local.js';
 import { createCliAdapter } from '../components/subscriptions/lib/antigravity-cli-adapter.js';
 import { dshIntegrationRuntime, runDshIntegrationFile } from '../scripts/strict-integration.mjs';
-import { installCompactionRouting } from '../src/components/general-configs/compaction-model.js';
+import { installCompactionRouting } from '../src/components/compaction-selector/routing.js';
 
 const packages = ['llm', 'agent', 'tools', 'system-prompt', 'session-projection', 'session', 'token-meter',
 	'tool-executor-native', 'agent-loop', 'compaction-basic'];
@@ -40,7 +40,7 @@ function offlineCli(sent) {
 }
 
 /** Same unbounded summary in both arms; the honoring adapter plans a complete answer within maxTokens. */
-async function trial({ routing = true, redirect = false, behavior = 'honor', words = 4000, wire = false } = {}) {
+async function trial({ routing = true, redirect = false, selection: explicit, behavior = 'honor', words = 4000, wire = false, failModels = [], fallbackShort = false, stockShort = false, outcomes = null } = {}) {
 	const dsh = name => requireDsh(`@deepseek-ai/dsh-${name}`);
 	const { Context } = requireDsh('@deepseek-ai/cordis');
 	const { LlmAdapter, LlmError, createUserMessage } = dsh('llm');
@@ -55,13 +55,17 @@ async function trial({ routing = true, redirect = false, behavior = 'honor', wor
 			fibers.push(fiber);
 			await fiber;
 		}
-		if (routing) disposeRouting = installCompactionRouting(ctx, { store: { get: () => redirect ? { scope: 'all', provider: wire ? 'antigravity' : 'fixture', model: 'summary' } : undefined } });
+		const selection = explicit ?? (redirect === true
+			? { scope: 'all', primary: { provider: wire ? 'antigravity' : 'fixture', model: 'summary' }, ...(wire ? { useAntigravity: true } : {}) }
+			: (redirect || undefined));
+		if (routing) disposeRouting = installCompactionRouting(ctx, { store: { get: () => selection },
+			...(outcomes === null ? {} : { onOutcome: (outcome) => outcomes.push(outcome) }) });
 		const cli = wire && offlineCli(sent);
 		class Local extends LlmAdapter {
 			async listModels() { return []; }
 			async resolveModel(provider, id) {
 				return { provider, id, name: id, inputModalities: ['text'],
-					context: { contextWindow: id === 'A' ? 100_000 : 4096 }, defaultMaxTokens: id === 'summary' ? configuredCap : 128 };
+					context: { contextWindow: id === 'A' ? 100_000 : 4096 }, defaultMaxTokens: id === 'summary' || id === 'fb-summary' ? configuredCap : 128 };
 			}
 			async *stream(options) {
 				const { model, purpose, maxTokens, messages } = options;
@@ -73,12 +77,18 @@ async function trial({ routing = true, redirect = false, behavior = 'honor', wor
 				let text = 'ok';
 				if (purpose === 'compaction') {
 					assert.ok(messages.some(message => textOf(message)?.includes(FACT)), 'the selected region must contain the fact');
+					if (failModels.includes(model)) throw new LlmError(`fixture ${model} quota exhausted`, 'RATE_LIMIT');
 					if (behavior === 'quota') throw new LlmError('fixture quota exhausted', 'RATE_LIMIT');
+					if (stockShort || (fallbackShort && model === 'fb-summary')) {
+						text = `${FACT} short`;
+					} else {
 					// One synthetic output token = four ASCII characters. Left unbounded,
 					// the 4k case narrowly fails strict convergence after DSH frames it.
+					// stockShort forces a tiny summary so the session default converges.
 					const filler = Math.floor(words * 3133 / 4000);
-					const room = Math.max(0, Math.floor((4 * maxTokens - FACT.length) / 5));
-					text = FACT + ' echo'.repeat(behavior === 'ignore' ? filler : Math.min(filler, room));
+						const room = Math.max(0, Math.floor((4 * maxTokens - FACT.length) / 5));
+						text = FACT + ' echo'.repeat(behavior === 'ignore' ? filler : Math.min(filler, room));
+					}
 				}
 				yield { type: 'block-start', index: 0, blockType: 'text' };
 				yield { type: 'text-delta', index: 0, text };
@@ -108,9 +118,11 @@ async function trial({ routing = true, redirect = false, behavior = 'honor', wor
 		const reason = await turn(CURRENT);
 		const summaries = agent.session.snapshotEvents(0).filter(e => e.type === 'compaction/summary');
 		const auxiliary = calls.filter(c => c.purpose === 'compaction');
-		assert.equal(auxiliary.length, 1, `unexpected summary calls: ${auxiliary.length}`);
-		assert.equal(auxiliary[0].model, redirect ? 'summary' : 'A');
-		return { reason, summaries, prices, cap: auxiliary[0].maxTokens, calls, sent,
+		if (outcomes === null) {
+			assert.equal(auxiliary.length, 1, `unexpected summary calls: ${auxiliary.length}`);
+			assert.equal(auxiliary[0].model, selection === undefined ? 'A' : selection.primary.model);
+		}
+		return { reason, summaries, prices, cap: auxiliary[0].maxTokens, calls, sent, outcomes,
 			target: calls.filter(c => c.model === 'B'), committed: agent.session.requestHeader().config.model };
 	} finally {
 		disposeRouting?.();
@@ -173,14 +185,48 @@ if (executable) {
 		assert.ok(r.target[0].messages.some(m => m.role === 'user' && textOf(m) === CURRENT));
 	});
 	test('summarizer quota is terminal without another summary or a B call', { skip }, async () => {
-		assertBlocked(await trial({ behavior: 'quota' }), /fixture quota exhausted/u);
+		assertBlocked(await trial({ behavior: 'quota' }), /compaction summary attempt failed \(finish-error\)/u);
 	});
 	test('a checkpoint truncated at the cap is not committed or retried', { skip }, async () => {
-		assertBlocked(await trial({ behavior: 'truncated' }), /truncated at the token cap/u);
+		assertBlocked(await trial({ behavior: 'truncated' }), /compaction summary attempt failed \(finish-max-tokens\)/u);
 	});
 	test('a model ignoring the requested cap cannot bypass the DSH shrink guard', { skip }, async () => {
 		const r = await trial({ behavior: 'ignore' });
 		assertBlocked(r, /summary is not smaller than the shadowed content/u);
 		assert.ok(r.cap > 0 && r.cap < configuredCap, `expected a reduced cap on the wire; got ${r.cap}`);
+	});
+	test('primary quota falls back to the second summarizer and completes the switch', { skip }, async () => {
+		const outcomes = [];
+		const r = await trial({
+			selection: { scope: 'all', primary: { provider: 'fixture', model: 'summary' }, fallback: { provider: 'fixture', model: 'fb-summary' } },
+			failModels: ['summary'], fallbackShort: true, outcomes,
+		});
+		assert.equal(r.reason.kind, 'completed', JSON.stringify(r.reason).slice(0, 400));
+		assert.equal(r.committed, 'B');
+		assert.equal(r.summaries.length, 1);
+		assert.deepEqual(r.calls.map(c => c.model), ['A', 'summary', 'fb-summary', 'B']);
+		assert.deepEqual(outcomes.map(o => [o.outcome, o.reasonCode]), [['fallback', 'ok']]);
+		assert.equal(outcomes[0].model.model, 'fb-summary');
+		// The answer on B comes from the fallback checkpoint, not from the refused primary attempt.
+		assert.equal(r.target.length, 1);
+		assert.ok(r.target[0].messages.some(m => m.source?.kind === 'compact-checkpoint' && textOf(m).includes(FACT)), 'fact missing from the fallback checkpoint delivered to B');
+		assert.ok(r.target[0].messages.some(m => m.role === 'user' && textOf(m) === CURRENT), 'pending request missing from the wire to B');
+	});
+	test('primary and fallback failures fall through to the session model and still complete', { skip }, async () => {
+		const outcomes = [];
+		const r = await trial({
+			selection: { scope: 'all', primary: { provider: 'fixture', model: 'summary' }, fallback: { provider: 'fixture', model: 'fb-summary' } },
+			failModels: ['summary', 'fb-summary'], stockShort: true, outcomes,
+		});
+		assert.equal(r.reason.kind, 'completed', JSON.stringify(r.reason).slice(0, 400));
+		assert.equal(r.committed, 'B');
+		assert.equal(r.summaries.length, 1, 'the session default summary must be the committed checkpoint');
+		// Both selected summarizers refused; the last resort is the session's
+		// own model, whose short summary converges and carries the switch.
+		assert.deepEqual(r.calls.map(c => c.model), ['A', 'summary', 'fb-summary', 'A', 'B']);
+		assert.deepEqual(outcomes.map(o => [o.outcome, o.reasonCode]), [['session', 'fallback-failed']]);
+		assert.equal(r.target.length, 1);
+		assert.ok(r.target[0].messages.some(m => m.source?.kind === 'compact-checkpoint' && textOf(m).includes(FACT)), 'fact missing from the session checkpoint delivered to B');
+		assert.ok(r.target[0].messages.some(m => m.role === 'user' && textOf(m) === CURRENT), 'pending request missing from the wire to B');
 	});
 }

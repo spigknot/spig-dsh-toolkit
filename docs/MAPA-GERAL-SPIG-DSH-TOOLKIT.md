@@ -1,20 +1,20 @@
 # Mapa geral — spig-dsh-toolkit
 
 > Relação objetiva dos componentes, arquivos e funções principais. Detalhe de implementação fica nos testes e no `ARCHITECTURE.md`.
-> Atualizado em 2026-12-02 incluindo `fix/subagent-native-picker` (`03f51ca`, worktree `E:/spig-dsh-toolkit/subagent-native-picker`). Main `D:/Projetos/spig-dsh-toolkit` está em `2b1ee3f` e ainda não contém essa branch.
+> Mapa da integração: `main` (archive-manager + rebuild da busca) + `fix/compaction-selector-fechamento-1` (`c891150`, seletor de compactação aprovado no reaceite). Descreve a árvore de integração, não o perfil instalado.
 
 ## Entrypoints
 
 | Arquivo | Função |
 |---|---|
-| `lib/index.js` | `apply()` — entrypoint Cordis host. Cria `registry + ComponentStateStore + ToolkitComponentManager`, monta `subagent-selection` global e `mountEnabled()`. |
+| `lib/index.js` | `apply()` — entrypoint Cordis host. Cria `registry + ComponentStateStore + ToolkitComponentManager` e monta o que está habilitado (`mountEnabled()`). |
 | `lib/client.js` | Bundle client gerado por `scripts/build.mjs` (~864 KB após native-picker). Não editar à mão. |
-| `src/components/index.js` | `DEFAULT_COMPONENTS = [subscriptions, thinking-provider, session-search]`. General Configs é sempre-ativo fora da lista. |
-| `src/client/toolkit-client.js` | Orquestrador Settings → Spig Toolkit. Carrega Thinking de forma defensiva, passa `ModelSelect` para a factory, decide via `useThinkingPicker()` (thinking-provider enabled+active+sem conflito). |
+| `src/components/index.js` | `DEFAULT_COMPONENTS` com 7 componentes alternáveis (`subscriptions`, `thinking-provider`, `session-search`, `general-configs`, `subagent-selection`, `archive-manager`, `compaction-selector`). |
+| `src/client/toolkit-client.js` | Orquestrador Settings → Spig Toolkit. Passa `Slider` (Thinking ativo) ou seletor nativo à factory de subagentes; remonta a seção ao alternar o Thinking. |
 
 ## 1. Subscriptions — `components/subscriptions/lib/`
 
-Transporte e orçamento Antigravity. Desligar o toggle desmonta tudo aqui.
+Transporte, orçamento e recovery Antigravity. O recovery é instalado pelo registro do adapter (Subscriptions) e dimensionado pelo seletor via `spigCompactionBudget`. Desligar o toggle desmonta tudo aqui.
 
 | Arquivo | Principais exports | O que faz |
 |---|---|---|
@@ -23,7 +23,7 @@ Transporte e orçamento Antigravity. Desligar o toggle desmonta tudo aqui.
 | `antigravity-cli-local.js` | `createAgy()`, `runAgy/listAgyModels/readAgyUsage/readAgyVersion`, `buildPrompt/renderPrompt/finalPrompt/renderMeasuredPrompt/splitPrompt`, `classifyFailure()`, `AgyCliError`, `agyTransport/agyRouteFix/agyPromptGuard/agyToolBridge`, `activeRequestStart/safeToolCuts/isExplicitUserRequest` | Spawn do `agy`, montagem e medição do prompt em bytes reais, classificação de falha, toggles, proteção do pedido ativo. |
 | `antigravity-cli-adapter.js` | `createCliAdapter()`, `CLI_CONTEXT_WINDOW`, `CLI_DEFAULT_MAX_TOKENS` | Adapta CLI à interface do provider. |
 | `antigravity-cli-catalog.js` | `groupCliModels()`, `pickCliModel()` | Agrupa `agy models`, escolhe variante por effort. |
-| `antigravity-cli-recovery.js` | `installAgyOverflowRecovery()`, `compactHistoryForAgy()`, `chooseCompactionRange()`, `activeTailStart()`, `surfaceBytes()` | Compacta histórico em spans dentro do teto. Instalado pelo General Configs. |
+| `antigravity-cli-recovery.js` | `installAgyOverflowRecovery()`, `installAdapterRecovery()`, `compactHistoryForAgy()`, `chooseCompactionRange()`, `activeTailStart()`, `surfaceBytes()` | Compacta histórico em spans dentro do teto. Instalado pelo registro do adapter; dimensionado pelo seletor via `spigCompactionBudget`. |
 | `antigravity-budget.js` | `AGY_TEXT_LIMITS {acp:150_000, stream-json:180_000}`, `measureAgyText()`, `utf8Bytes()` | Tetos em bytes UTF-8. |
 | `antigravity-budget-metrics.js` | `createRequestCorrelation()`, `beginBudgetOperation()`, `emitAgyBudget()`, `note/takeBudgetOverflow()`, `armBudgetRetry()`, `AGY_BUDGET_STAGES/OUTCOMES/REASON_CODES` | Correlação por operação, estágios e outcomes. |
 | `antigravity-budget-event.js` | `safeBudgetEvent()` | Sanitiza evento `agy-budget`. |
@@ -31,23 +31,33 @@ Transporte e orçamento Antigravity. Desligar o toggle desmonta tudo aqui.
 | `antigravity-context-delivery.js` | `deliverAcpContext()` | Pagina tarefa ativa, arquiva `agy-context-*.md` / `agy-tool-results-*.md`. |
 | `antigravity-tool-bridge.js` | `shouldBridge()`, `bridgeHeader/bridgeTag()`, `serializeToolsCompact()`, `parseToolBridgeOutput()`, `canonicalAnswer()`, `noteInvalidCalls()` | Bridge DSH ↔ `agy` via blocos taggeados. |
 | `antigravity-model-id.js` | `antigravityModelId()`, `sameAntigravityModel()`, `antigravityQuotaScope/Applies()` | IDs e escopos de quota. |
-| `compaction-switch-wire.js` | `mark/isSwitchSummaryMessages()`, `switchSummaryHint()` | Fio de 20 linhas consumido pelo General Configs. |
+| `compaction-switch-wire.js` | `mark/isSwitchSummaryMessages()`, `switchSummaryHint()` | Marca o resumo de troca para que o CLI aplique a instrução de orçamento apenas onde cabe; compartilhado com o Compaction Selector. |
 | `lifecycle-journal.js` | `mountWithLifecycleJournal()`, `registerAdapterWithJournal()`, `computeCodeFingerprint()`, `lifecycleLog/agyBudgetLog`, `newMountId()` | Journal rotativo, paridade disco × host. |
 | `provider-settings.js` | toggles `agyTransport/agyFix/agyPromptGuard/agyToolBridge` | Settings só-Antigravity. |
-| `index.js` | `apply()` | Host plugin Subscriptions. Monta adapters e RPC `spig-subscriptions.*`. |
+| `index.js` | `apply()` | Host plugin Subscriptions. Monta adapters, instala o recovery Antigravity e rotas de contas/configuração `subscriptions-auth.*`. |
 | `providers/antigravity*.js`, `translate/antigravity*.js`, `auth/*`, `http.js`, `model-defaults.js`, `model-speeds.js` | `antigravityFlow/Headers/BaseURL`, `toAntigravityRequest/Contents/Tools`, `AntigravityStreamTranslator`, OAuth/contas/proxy | Rota HTTP, tradução de protocolo, contas e proxy. |
 
 ## 2. General Configs — `src/components/general-configs*`
 
-Sempre montado. Dono da compactação e do layout do PC.
+Alternável (default on). Layout do PC; sem routing de compactação, sem recovery e sem RPC de compactação ou busca.
 
 | Arquivo | Principais exports | O que faz |
 |---|---|---|
-| `src/components/general-configs.js` | `generalConfigsComponent`, `createCompactionBridge()` interna (`getView/set`) | Descritor + instala `installCompactionRouting()` e `installAgyOverflowRecovery(owner: general-configs)`. |
-| `general-configs/compaction-model.js` | `CompactionModelStore`, `installCompactionRouting()`, `summaryChunkBudget()`, `COMPACTION_SCOPES/EFFORTS` | Store `compaction-model.json`, re-roteia só `purpose:'compaction'`, teto do span pela janela do resumidor. |
+| `src/components/general-configs.js` | `generalConfigsComponent` | Descritor + `GeneralConfigsStore`; registra `spig-general.get/update`. |
+| `general-configs/compaction-model.js` | `CompactionModelStore`, `installCompactionRouting()`, `summaryChunkBudget()` | Legado testado, fora de produção (o seletor tem roteamento e orçamento próprios). |
 | `general-configs/store.js` | `GeneralConfigsStore`, `defaultGeneralConfigsPath()`, `DEFAULT_GENERAL_CONFIGS` | Toggles `sidebarBottom {sessionSearch, settingsGear}` em `general-configs.json`. |
-| `general-configs/rpc.js` | `GENERAL_RPC_PREFIX`, `GENERAL_RPC_ENDPOINTS`, `dispatchGeneralRpc()`, `registerGeneralRpc()` | `POST /api/spig-general.get/update/compactionGet/compactionSet/ftsSearch`. |
-| `src/client/general-configs-client.js` | `createGeneralConfigsClient()` | Cards Sidebar Bottom, Context/Compaction (provider/model/effort/scope) e FTS. i18n en/pt-BR. |
+| `general-configs/rpc.js` | `GENERAL_RPC_PREFIX`, `GENERAL_RPC_ENDPOINTS`, `dispatchGeneralRpc()`, `registerGeneralRpc()` | `POST /api/spig-general.get/update`. |
+| `src/client/general-configs-client.js` | `createGeneralConfigsClient()` | Engrenagem e Sidebar Bottom. i18n en/pt-BR. |
+
+### 2A. Compaction Selector — independente de General Configs
+
+| Arquivo | Responsabilidade |
+|---|---|
+| `src/components/compaction-selector.js` | Monta o proprietário da preferência, o roteamento, o `spigCompactionBudget` e a interface RPC. |
+| `src/components/compaction-selector/store.js` | Única escrita em `plugins/spig-dsh-toolkit/compaction-selector.json`; importa a configuração anterior (tombstone no clear). |
+| `src/components/compaction-selector/routing.js` | Intercepta resumos, tenta principal, fallback configurado e sessão; dimensiona o recovery via `summaryChunkBudget()`. |
+| `src/components/compaction-selector/rpc.js`, `notices.js`, `outcome-event.js` | Consulta, configuração e avisos efêmeros (`spig-compaction.get/set/notices`); sanitização do evento de journal. |
+| `src/client/compaction-selector-client.js` | Seletor do principal, fallback opcional e linha de resultado da compactação. |
 
 ## 3. Thinking Provider — `src/components/thinking-provider.js`
 
@@ -76,7 +86,7 @@ Wrapper fino; runtime em `components/thinking-provider/lib/`.
 
 ## 5. Session-search — `src/components/session-search.js`
 
-`sessionSearchComponent` (`defaultEnabled:false`, `inject:[sessionQuery]`) → registra só `ftsSearch` via `registerGeneralRpc`. Isolador de busca sem afetar o chat.
+`sessionSearchComponent` (`defaultEnabled:false`) → busca exata sobre o corpus nativo via RPC próprio (`spig-search.scanSession/scanGlobal`, só owner). Isolador de busca sem afetar o chat.
 
 ## 6. Core — `src/core/`
 
@@ -92,7 +102,7 @@ Wrapper fino; runtime em `components/thinking-provider/lib/`.
 
 | Script | O que faz |
 |---|---|
-| `build.mjs` | Gera `lib/client.js` com 5 componentes client (novo: `native-model-picker` kind `inline-factory`); `--check` compara sem reescrever. |
+| `build.mjs` | Gera `lib/client.js` com 7 componentes client (`native-model-picker` e `compaction-selector` como `inline-factory`; `session-search` com `parts`); normaliza LF e verifica identidade de build; `--check` compara sem reescrever. |
 | `vendor-native-model-picker.cjs` | Novo. Gera/pina o seletor MIT (`--check` no CI/gate). |
 | `check.mjs` | Syntax + paridade bundle + imports de orçamento. |
 | `run-tests.mjs` | Runner com `DSH_AGY_DEBUG=0` (isola `agy-debug.log`). |

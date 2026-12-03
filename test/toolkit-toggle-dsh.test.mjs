@@ -105,10 +105,12 @@ if (executable) {
       const host = await mount(toolkit, { statePath });
       await assertAllOff();
       assert.equal((await toggle('general-configs', true)).active, true);
-      const budget = ctx.get('spigCompactionBudget');
-      assert.equal(typeof budget?.forSummary, 'function');
+      assert.equal(ctx.get('spigCompactionBudget'), undefined, 'general-configs alone sizes nothing');
       const sibling = routes.get('/api/spig-general.get');
       assert.ok(sibling);
+      assert.equal((await toggle('compaction-selector', true)).active, true);
+      const budget = ctx.get('spigCompactionBudget');
+      assert.equal(typeof budget?.forSummary, 'function', 'the selector sizes the adapter-owned recovery');
       assert.equal((await toggle('session-search', true)).enabled, true);
       await waitForSearch();
       assert.equal((await rpc('status')).components.find(c => c.id === 'session-search').active, true);
@@ -121,6 +123,8 @@ if (executable) {
       assert.ok(searchRoutes.every((route) => !routes.has(route)));
       assert.equal(ctx.get('spigCompactionBudget'), budget);
       assert.equal(routes.get('/api/spig-general.get'), sibling);
+      await toggle('compaction-selector', false);
+      assert.equal(await ctx.get('spigCompactionBudget')?.forSummary?.(new AbortController().signal), undefined, 'toggle off stops sizing');
       await toggle('general-configs', false);
       await assertAllOff();
       await dispose(host);

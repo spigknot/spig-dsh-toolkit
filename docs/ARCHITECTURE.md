@@ -25,13 +25,16 @@ spig-dsh-toolkit/
 │   │   ├── subscriptions.js        # Definição do componente Subscriptions
 │   │   ├── thinking-provider.js    # Definição do componente Thinking Provider
 │   │   ├── general-configs.js      # Definição do componente General Configs
-│   │   ├── general-configs/        # Store atômico e RPC /api/spig-general.* (get/update/compactionGet/compactionSet)
+│   │   ├── general-configs/        # Preferências da barra lateral e RPC /api/spig-general.* (get/update)
+│   │   ├── compaction-selector.js  # Definição do componente Compaction Selector
+│   │   ├── compaction-selector/    # Preferência do resumidor, fallback, roteamento, RPC e dimensionamento do recovery
 │   │   └── subagent-selection/     # Seleção de modelo/esforço por sessão raiz (runtime.js, store.js, rpc.js, bridge.js)
 │   └── client/
 │       ├── toolkit-client.js       # UI de Settings + Plugins detail (plugins.bundle.config) + orquestrador
-│       ├── subagent-selection-client.js # Card de seleção de subagentes em Settings → Spig Toolkit (reutiliza `Slider` in-flow)
+│       ├── subagent-selection-client.js # Card de seleção de subagentes (usa o `Slider` do Thinking quando ativo, senão o seletor nativo)
 │       ├── session-search-client.js # Ciclo de vida independente; search-global, search-driver, search-find
-│       └── general-configs-client.js # Engrenagem e compactação (sem busca)
+│       ├── general-configs-client.js # Engrenagem e Sidebar Bottom (sem compactação, sem busca)
+│       └── compaction-selector-client.js # Seletor de resumidor com fallback e aviso por sessão
 ├── components/                     # Runtime encapsulado dos componentes integrados
 │   ├── subscriptions/
 │   └── thinking-provider/
@@ -79,7 +82,7 @@ spig-dsh-toolkit/
 2. **Client (Web UI)**: O bundle `lib/client.js` expõe **Plugins → Installed → Spig Toolkit** com um toggle para cada componente. Cada componente com UI própria é montado/desmontado dinamicamente via `ctx.plugin(...)` / `fork.dispose()` no Client, sem precisar reiniciar o DSH.
 3. **Persistência**:
    - Estado dos toggles: `$DSH_HOME/plugins/spig-dsh-toolkit/components.json`.
-   - Configurações do **Subscriptions**: mantidas integralmente em `$DSH_HOME/plugins/subscriptions/` (tokens OAuth, proxy, preferências de modelos e contas são preservados automaticamente). O modelo de compactação mora em `$DSH_HOME/plugins/spig-dsh-toolkit/compaction-model.json` (com importação única do legado `plugins/subscriptions/`), propriedade do General Configs.
+   - Configurações do **Subscriptions**: mantidas integralmente em `$DSH_HOME/plugins/subscriptions/` (tokens OAuth, proxy, preferências de modelos e contas são preservados automaticamente). A escolha do resumidor não é uma preferência de Subscriptions: `compaction-selector.json` pertence ao componente de compactação. As antigas preferências `compaction-model.json` do Toolkit e de Subscriptions são fontes de migração, não arquivos de escrita.
    - Seleção de **Subagentes**: persistida por sessão raiz em `$DSH_HOME/plugins/spig-dsh-toolkit/subagent-model-selection.json` (ausência de entrada significa **Herdar do chat**).
    - Configurações do **Thinking Provider**: lidas do namespace `thinking-effort` no serviço `settings` do Host (níveis de raciocínio, compactação, OpenCode e migração). A antiga página de UI `Model capabilities and effort` (`settings.section` `thinking-effort`) e o hook legado `entries/subagent.js` foram removidos; o seletor de subagentes passou para **Settings → Seleção de subagentes**.
 4. **Prevenção de conflitos**: Antes de montar um componente, `detectLegacyConflict` verifica se o plugin standalone equivalente (`spig-dsh-subscriptions` ou `spig-dsh-thinking-provider`) está ativo no perfil. Em caso de conflito, o componente do Toolkit não é montado de forma duplicada e exibe um aviso claro na tela de configurações.
@@ -136,10 +139,7 @@ Antigravity, tool bridge, recovery de overflow e tradutor Anthropic) agora vive
 primária, não mais um espelho. Não ressincronize a partir do repo antigo; edite
 aqui e porte os testes em `test/` junto (`npm test` protege as regressões).
 
-A escolha do modelo de compactação (`compaction-model.json`, roteamento
-`llm/stream` e RPC `spig-general.compactionGet/compactionSet`) pertence
-**exclusivamente ao General Configs** (`src/components/general-configs/`),
-somente enquanto ligado. A recuperação de overflow do Antigravity acompanha o provedor Subscriptions, independentemente do seletor de modelo de compactação.
+A escolha do resumidor (`compaction-selector.json`, roteamento `llm/stream` e RPC `spig-compaction.get/set/notices`) pertence **exclusivamente ao Compaction Selector** (`src/components/compaction-selector/`), somente enquanto ligado. O dimensionamento do recovery (`spigCompactionBudget`) acompanha o seletor; a recuperação de overflow do Antigravity é instalada pelo registro do adapter (Subscriptions), independentemente do seletor. Desligar o seletor restaura o teto do CLI. Consulte [o design](COMPACTION-SELECTOR-DESIGN.md) para a distinção entre falha de tentativa, cancelamento do turno e aceite do checkpoint.
 
 Divergências intencionais mantidas com comentário `TOOLKIT DIVERGENCE`:
 
