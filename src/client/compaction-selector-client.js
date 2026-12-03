@@ -882,6 +882,8 @@ function createCompactionSelectorClient(require) {
     const h = require("react").createElement;
     const line = chatLineForSession(notices, t);
     if (line === null) return null;
+    // Framed as the last confirmed outcome: the route named is the one that
+    // ran that compaction, not necessarily the session's current model.
     return h(
       "div",
       {
@@ -889,7 +891,7 @@ function createCompactionSelectorClient(require) {
         "data-spig-compaction-notice": "1",
         style: { fontSize: "12px", opacity: 0.75, lineHeight: 1.45 },
       },
-      line,
+      `${t("noticeLabel")}: ${line}`,
     );
   }
 

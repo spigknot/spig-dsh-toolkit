@@ -261,7 +261,7 @@ test("chat line renders the primary case citing the real model", () => {
     notices: [{ at: "2026-12-02T00:00:00.000Z", outcome: "primary", reasonCode: "ok", model: { provider: "deepseek", model: "deepseek-v4" } }],
     t,
   });
-  assert.equal(textOf(node), "Summarized by deepseek/deepseek-v4 (primary)");
+  assert.equal(textOf(node), "Last compaction outcome: Summarized by deepseek/deepseek-v4 (primary)");
 });
 
 test("chat line renders the fallback case naming the reserve model", () => {
@@ -272,7 +272,7 @@ test("chat line renders the fallback case naming the reserve model", () => {
     notices: [{ at: "2026-12-02T00:00:01.000Z", outcome: "fallback", reasonCode: "primary-failed", model: { provider: "codex", model: "gpt-5" } }],
     t,
   });
-  assert.equal(textOf(node), "Summarized by codex/gpt-5 (fallback — primary failed)");
+  assert.equal(textOf(node), "Last compaction outcome: Summarized by codex/gpt-5 (fallback — primary failed)");
 });
 
 test("chat line renders the session case naming the model that ran", () => {
@@ -282,7 +282,7 @@ test("chat line renders the session case naming the model that ran", () => {
   const notices = [{ at: "2026-12-02T00:00:02.000Z", outcome: "session", reasonCode: "ok", model: { provider: "dsh-opencode-go", model: "muse-spark-1.3-contributor" } }];
   assert.equal(chatLineForSession(notices, enT()), "Summarized with dsh-opencode-go/muse-spark-1.3-contributor (session model)");
   assert.equal(chatLineForSession(notices, ptT()), "Compactado com dsh-opencode-go/muse-spark-1.3-contributor (modelo da sessão)");
-  assert.equal(textOf(ChatNoticeLine({ notices, t: ptT() })), "Compactado com dsh-opencode-go/muse-spark-1.3-contributor (modelo da sessão)");
+  assert.equal(textOf(ChatNoticeLine({ notices, t: ptT() })), "Último resultado de compactação: Compactado com dsh-opencode-go/muse-spark-1.3-contributor (modelo da sessão)");
   // Missing model falls back to the fixed session text.
   const anonymous = [{ at: "2026-12-02T00:00:02.000Z", outcome: "session", reasonCode: "ok" }];
   assert.equal(chatLineForSession(anonymous, enT()), "Summarized with the session model");
@@ -566,7 +566,7 @@ test("session switch never flashes the previous session line", () => {
   const nodeB = CompactionDockNotice({ connection, sessionId: "B", sessionsOf, t });
   assert.equal(textOf(nodeB), "");
   const nodeA = ChatNoticeLine({ notices: noticesA, t });
-  assert.equal(textOf(nodeA), "Summarized by p/a (primary)");
+  assert.equal(textOf(nodeA), "Last compaction outcome: Summarized by p/a (primary)");
 });
 
 test("reset plus config change plus new compaction renders the new line", async () => {
