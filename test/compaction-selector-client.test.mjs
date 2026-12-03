@@ -261,7 +261,7 @@ test("chat line renders the primary case citing the real model", () => {
     notices: [{ at: "2026-12-02T00:00:00.000Z", outcome: "primary", reasonCode: "ok", model: { provider: "deepseek", model: "deepseek-v4", effort: "low" } }],
     t,
   });
-  assert.equal(textOf(node), "Last compaction outcome: Compacted by deepseek/deepseek-v4 (low)");
+  assert.equal(textOf(node), "Compacted by deepseek/deepseek-v4 (low)");
 });
 
 test("chat line renders the fallback case naming the reserve model", () => {
@@ -272,7 +272,7 @@ test("chat line renders the fallback case naming the reserve model", () => {
     notices: [{ at: "2026-12-02T00:00:01.000Z", outcome: "fallback", reasonCode: "primary-failed", model: { provider: "codex", model: "gpt-5", effort: "high" }, failedAttempts: 1 }],
     t,
   });
-  assert.equal(textOf(node), "Last compaction outcome: Compacted by codex/gpt-5 (high)(->fallback)");
+  assert.equal(textOf(node), "Compacted by codex/gpt-5 (high)(->fallback)");
 });
 
 test("chat line renders the session case naming the model that ran", () => {
@@ -282,7 +282,7 @@ test("chat line renders the session case naming the model that ran", () => {
   const notices = [{ at: "2026-12-02T00:00:02.000Z", outcome: "session", reasonCode: "fallback-failed", model: { provider: "dsh-opencode-go", model: "muse-spark-1.3-contributor", effort: "low" }, failedAttempts: 2 }];
   assert.equal(chatLineForSession(notices, enT()), "Compacted by dsh-opencode-go/muse-spark-1.3-contributor (low)(->fallback->fallback)");
   assert.equal(chatLineForSession(notices, ptT()), "Compactação feita pelo dsh-opencode-go/muse-spark-1.3-contributor (low)(->fallback->fallback)");
-  assert.equal(textOf(ChatNoticeLine({ notices, t: ptT() })), "Último resultado de compactação: Compactação feita pelo dsh-opencode-go/muse-spark-1.3-contributor (low)(->fallback->fallback)");
+  assert.equal(textOf(ChatNoticeLine({ notices, t: ptT() })), "Compactação feita pelo dsh-opencode-go/muse-spark-1.3-contributor (low)(->fallback->fallback)");
   // Session with no prior failure keeps the session tag with the model.
   const skipped = [{ at: "2026-12-02T00:00:02.000Z", outcome: "session", reasonCode: "no-route", model: { provider: "p", model: "m" } }];
   assert.equal(chatLineForSession(skipped, enT()), "Compacted by p/m (default) (session model)");
@@ -574,7 +574,7 @@ test("session switch never flashes the previous session line", () => {
   const nodeB = CompactionChatNotice({ connection, sessionId: "B", sessionsOf, t });
   assert.equal(textOf(nodeB), "");
   const nodeA = ChatNoticeLine({ notices: noticesA, t });
-  assert.equal(textOf(nodeA), "Last compaction outcome: Compacted by p/a (default)");
+  assert.equal(textOf(nodeA), "Compacted by p/a (default)");
 });
 
 test("reset plus config change plus new compaction renders the new line", async () => {
