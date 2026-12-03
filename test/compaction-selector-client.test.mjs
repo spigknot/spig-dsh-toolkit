@@ -275,14 +275,18 @@ test("chat line renders the fallback case naming the reserve model", () => {
   assert.equal(textOf(node), "Summarized by codex/gpt-5 (fallback — primary failed)");
 });
 
-test("chat line renders the session case as fixed text even with a stored choice", () => {
+test("chat line renders the session case naming the model that ran", () => {
   const factory = new Function(`${readFileSync(selectorSource, "utf8")}\nreturn createCompactionSelectorClient;`)();
   const { ChatNoticeLine, chatLineForSession } = factory(requireFor(stubReact()));
-  // outcome 'session' with a primary selection present: fixed session text.
-  const notices = [{ at: "2026-12-02T00:00:02.000Z", outcome: "session", reasonCode: "ok" }];
-  assert.equal(chatLineForSession(notices, enT()), "Summarized with the session model");
-  assert.equal(chatLineForSession(notices, ptT()), "Compactado com modelo da sessão");
-  assert.equal(textOf(ChatNoticeLine({ notices, t: ptT() })), "Compactado com modelo da sessão");
+  // outcome 'session' names the model that ran, even with a stored choice present.
+  const notices = [{ at: "2026-12-02T00:00:02.000Z", outcome: "session", reasonCode: "ok", model: { provider: "dsh-opencode-go", model: "muse-spark-1.3-contributor" } }];
+  assert.equal(chatLineForSession(notices, enT()), "Summarized with dsh-opencode-go/muse-spark-1.3-contributor (session model)");
+  assert.equal(chatLineForSession(notices, ptT()), "Compactado com dsh-opencode-go/muse-spark-1.3-contributor (modelo da sessão)");
+  assert.equal(textOf(ChatNoticeLine({ notices, t: ptT() })), "Compactado com dsh-opencode-go/muse-spark-1.3-contributor (modelo da sessão)");
+  // Missing model falls back to the fixed session text.
+  const anonymous = [{ at: "2026-12-02T00:00:02.000Z", outcome: "session", reasonCode: "ok" }];
+  assert.equal(chatLineForSession(anonymous, enT()), "Summarized with the session model");
+  assert.equal(chatLineForSession(anonymous, ptT()), "Compactado com modelo da sessão");
 });
 
 test("chat line renders nothing without notices and filters unknown entries", () => {
@@ -655,4 +659,107 @@ test("settings card exposes fieldsets, roles and a blocked configure before load
   assert.equal(fieldsets.length, 2);
   const legends = nodes.filter((n) => n.tag === "legend").map((n) => textOf(n));
   assert.deepEqual(legends, ["Primary model", "Fallback model (optional)"]);
+});
+
+test("late-appearing binding attaches with bounded retries and shows the notice", async () => {
+  const { createNoticeSource, chatLineForSession } = loadFactory();
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const pending = new Map();
+  let timerSeq = 1;
+  globalThis.setTimeout = (cb, ms, ...args) => {
+    const id = timerSeq++;
+    pending.set(id, { ms, run: () => cb(...args) });
+    return id;
+  };
+  globalThis.clearTimeout = (id) => { pending.delete(id); };
+  try {
+    const flush = async (rounds = 30) => {
+      for (let i = 0; i < rounds; i++) {
+        await Promise.resolve();
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    };
+    const fireAll = async () => {
+      for (let guard = 0; guard < 20 && pending.size > 0; guard++) {
+        const [[id, timer]] = [...pending];
+        pending.delete(id);
+        timer.run();
+        await flush();
+      }
+    };
+    const board = [];
+    let calls = 0;
+    const connection = { rpc: { async call() { calls++; return { ok: true, value: { notices: [...board] } }; } } };
+    let liveSource = null;
+    const eventSource = fakeEventSource();
+    const sessionsOf = () => (liveSource === null
+      ? { binding: () => undefined }
+      : { binding: () => ({ sessionId: "s", eventSource: liveSource }) });
+    const source = createNoticeSource(connection, "s", sessionsOf, [0], [5, 5]);
+    source.start();
+    await flush();
+    assert.equal(calls, 1, "mount fetch runs even without a binding");
+    assert.deepEqual(source.getSnapshot().notices, []);
+    // Binding appears late; bounded retries attach it and catch up.
+    liveSource = eventSource;
+    await fireAll();
+    assert.ok(calls >= 2, `late attach must refetch, got ${calls} calls`);
+    assert.equal(pending.size, 0, "attach stops retrying once attached");
+    // Compaction ends after attach: the notice shows with the model name.
+    board.push({ at: "t", outcome: "session", reasonCode: "no-route", model: { provider: "dsh-opencode-go", model: "muse-spark-1.3-contributor" } });
+    eventSource.emit({ kind: "append", entries: [endEntry(11)] });
+    await flush();
+    assert.equal(
+      chatLineForSession(source.getSnapshot().notices, enT()),
+      "Summarized with dsh-opencode-go/muse-spark-1.3-contributor (session model)",
+    );
+    source.stop();
+    assert.equal(pending.size, 0, "stop leaves no attach timers");
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  }
+});
+
+test("attach retries stop after the bound and leave no timers", async () => {
+  const { createNoticeSource } = loadFactory();
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const pending = new Map();
+  let timerSeq = 1;
+  globalThis.setTimeout = (cb, ms, ...args) => {
+    const id = timerSeq++;
+    pending.set(id, { ms, run: () => cb(...args) });
+    return id;
+  };
+  globalThis.clearTimeout = (id) => { pending.delete(id); };
+  try {
+    const flush = async (rounds = 30) => {
+      for (let i = 0; i < rounds; i++) {
+        await Promise.resolve();
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    };
+    let calls = 0;
+    const connection = { rpc: { async call() { calls++; return { ok: true, value: { notices: [] } }; } } };
+    const sessionsOf = () => ({ binding: () => undefined });
+    const source = createNoticeSource(connection, "s", sessionsOf, [0], [5, 5]);
+    source.start();
+    await flush();
+    assert.equal(calls, 1, "mount fetch runs once");
+    for (let guard = 0; guard < 10 && pending.size > 0; guard++) {
+      const [[id, timer]] = [...pending];
+      pending.delete(id);
+      timer.run();
+      await flush();
+    }
+    assert.equal(pending.size, 0, "retries are bounded");
+    assert.equal(calls, 1, "no source, no event: no further fetch");
+    source.stop();
+    assert.equal(pending.size, 0, "stop leaves no attach timers");
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  }
 });

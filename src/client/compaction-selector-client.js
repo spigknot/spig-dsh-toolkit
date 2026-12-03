@@ -10,7 +10,8 @@
  * change and re-fetches on the session's verified event source
  * (`binding.eventSource`: durable accepted `compaction/end` appends reload
  * the board, reconnect replaces reconcile it). A bounded stale-retry covers
- * the query-before-board.push race. No polling, no catalog fetch on the
+ * the query-before-board.push race; a bounded attach-retry covers bindings
+ * that materialize after mount. No polling, no catalog fetch on the
  * dock: route names come from `notice.model`, the model that really ran the
  * summary (the stored choice may have changed since). The settings section
  * only edits the stored choice.
@@ -23,6 +24,10 @@ function createCompactionSelectorClient(require) {
   const ENDPOINTS = ["get", "set", "notices"];
   const VALID_OUTCOMES = ["primary", "fallback", "session"];
   const RETRY_DELAYS_MS = [300, 900];
+  // Bounded attach retries: bindings are exposed lazily, so a missing
+  // binding at mount is retried a few times, then the source degrades to
+  // mount-time fetch only. No steady-state polling.
+  const ATTACH_RETRY_DELAYS_MS = [1000, 2000, 4000];
 
   const LOCALES = {
     en: {
@@ -58,6 +63,7 @@ function createCompactionSelectorClient(require) {
       chatFallback: "Summarized by {route} (fallback — primary failed)",
       chatFallbackNoRoute: "Summarized (fallback — primary failed)",
       chatSession: "Summarized with the session model",
+      chatSessionNamed: "Summarized with {route} (session model)",
     },
     "pt-BR": {
       nav: "Compactação",
@@ -92,6 +98,7 @@ function createCompactionSelectorClient(require) {
       chatFallback: "Resumido por {route} (reserva — principal falhou)",
       chatFallbackNoRoute: "Resumido (reserva — principal falhou)",
       chatSession: "Compactado com modelo da sessão",
+      chatSessionNamed: "Compactado com {route} (modelo da sessão)",
     },
   };
 
@@ -245,14 +252,18 @@ function createCompactionSelectorClient(require) {
   /**
    * The discreet per-session chat line. Latest valid notice wins; unknown or
    * malformed entries are filtered out. `session` means the conversation's
-   * own model summarized: a fixed line with no route. Without a valid notice
-   * nothing renders.
+   * own model summarized: named with the route that ran, or the fixed line
+   * when the route is unknown. Without a valid notice nothing renders.
    */
   function chatLineForSession(notices, t) {
     const notice = latestValidNotice(notices);
     if (notice === undefined) return null;
-    if (notice.outcome === "session") return t("chatSession");
     const name = routeNameOf(notice.model);
+    if (notice.outcome === "session") {
+      return name === null
+        ? t("chatSession")
+        : t("chatSessionNamed").replace("{route}", name);
+    }
     if (notice.outcome === "fallback") {
       return name === null
         ? t("chatFallbackNoRoute")
@@ -388,12 +399,13 @@ function createCompactionSelectorClient(require) {
    * reconciles it without relaunching history; prepend/settle-assistant and
    * live chunks are ignored. Entries are filtered by validated seq with
    * dedupe, never by scanning the window. One `notices` fetch on start;
-   * a bounded stale-retry covers the query-before-board.push race. No
-   * polling, no catalog fetch. Concurrent triggers coalesce via a dirty flag;
-   * stop() settles everything. Without a session store it degrades to the
-   * mount-time fetch.
+   * a bounded stale-retry covers the query-before-board.push race, and a
+   * bounded attach-retry covers bindings that materialize after mount.
+   * No polling, no catalog fetch. Concurrent triggers coalesce via a dirty
+   * flag; stop() settles everything. Without a session store it degrades to
+   * the mount-time fetch.
    */
-  function createNoticeSource(connection, sessionId, sessionsOf, delays = RETRY_DELAYS_MS) {
+  function createNoticeSource(connection, sessionId, sessionsOf, delays = RETRY_DELAYS_MS, attachDelays = []) {
     let state = { notices: [], loading: false, error: undefined, revision: 0 };
     const listeners = new Set();
     let stopped = false;
@@ -405,6 +417,7 @@ function createCompactionSelectorClient(require) {
     let lastRevision = null;
     let maxSeq = null;
     let retryTimer = null;
+    let attachTimer = null;
     let sleepResolve = null;
     const notify = () => { for (const fn of listeners) fn(state); };
 
@@ -448,6 +461,9 @@ function createCompactionSelectorClient(require) {
 
     const load = async (options = {}) => {
       if (stopped) return state;
+      // Bindings materialize lazily: re-attempt the attach whenever a load
+      // finds no source, so a binding that appears later still gets watched.
+      if (!sessionSource) attachSession();
       if (inflight) {
         dirty = true;
         latestOpts = options;
@@ -566,7 +582,22 @@ function createCompactionSelectorClient(require) {
         // the fetch and the subscribe still triggers a reconciling reload.
         checkSessionEvent();
       });
+      if (!sessionSource) scheduleAttachRetry(0);
       return state;
+    };
+
+    const scheduleAttachRetry = (index) => {
+      if (stopped || sessionSource || index >= attachDelays.length) return;
+      attachTimer = setTimeout(() => {
+        attachTimer = null;
+        if (stopped || sessionSource) return;
+        if (attachSession()) {
+          // Late binding: catch up once, so a notice pushed meanwhile shows.
+          void load({ retryIfStale: false, knownAt: null });
+        } else {
+          scheduleAttachRetry(index + 1);
+        }
+      }, attachDelays[index]);
     };
 
     const stop = () => {
@@ -574,6 +605,10 @@ function createCompactionSelectorClient(require) {
       dirty = false;
       latestOpts = null;
       detachSession();
+      if (attachTimer !== null) {
+        clearTimeout(attachTimer);
+        attachTimer = null;
+      }
       if (retryTimer !== null) {
         clearTimeout(retryTimer);
         retryTimer = null;
@@ -872,7 +907,7 @@ function createCompactionSelectorClient(require) {
     const React = require("react");
     const h = React.createElement;
     const source = React.useMemo(
-      () => createNoticeSource(connection, sessionId, sessionsOf),
+      () => createNoticeSource(connection, sessionId, sessionsOf, undefined, ATTACH_RETRY_DELAYS_MS),
       // eslint-disable-next-line react-hooks/exhaustive-deps
       [connection, sessionId, sessionsOf],
     );
