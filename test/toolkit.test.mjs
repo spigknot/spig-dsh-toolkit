@@ -263,6 +263,36 @@ test('queued disable/enable waits for asynchronous cleanup before reusing the pr
   assert.equal(count, 3);
 });
 
+test("status refreshes reuse one conflict scan until a component is toggled", async () => {
+  const dir = makeTempDir();
+  const filePath = join(dir, "components.json");
+  try {
+    const { components } = createFakeComponents();
+    const registry = createComponentRegistry(components);
+    const store = new ComponentStateStore({ filePath, defaults: registry.defaults() });
+    const { ctx, mounted } = createMockCordisContext();
+    let scans = 0;
+    const conflictDetector = () => {
+      scans += 1;
+      return { hasConflict: false, conflictingPlugins: [] };
+    };
+    const manager = new ToolkitComponentManager(ctx, {}, { registry, store, conflictDetector });
+
+    manager.mountEnabled();
+    for (let i = 0; i < 100; i++) manager.status();
+    assert.equal(scans, components.length, "a boot flood of status events must not rescan the inventory");
+
+    await manager.setEnabled("subscriptions", false);
+    await manager.setEnabled("subscriptions", true);
+    for (let i = 0; i < 100; i++) manager.status();
+    assert.equal(scans, components.length * 3, "each user toggle may rescan once, then the result is reused");
+    assert.equal(mounted.has("spig-dsh-toolkit:subscriptions"), true);
+    assert.equal(manager.statusOf("subscriptions").conflict, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("ToolkitComponentManager detects legacy plugin conflict and skips duplicate mount", async () => {
   const dir = makeTempDir();
   const filePath = join(dir, "components.json");

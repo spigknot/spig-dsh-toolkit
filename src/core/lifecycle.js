@@ -30,6 +30,7 @@ export class ToolkitComponentManager {
     this._lastDigest = "";
     this._emitScheduled = false;
     this._eventDisposers = [];
+    this._conflictCache = new Map();
     if (typeof this.ctx?.on === "function") {
       for (const eventName of ["internal/service", "internal/status"]) {
         const off = this.ctx.on(eventName, () => this._scheduleEmit());
@@ -46,6 +47,23 @@ export class ToolkitComponentManager {
 
   _statusDigest(components) {
     return JSON.stringify(components.map((c) => [c.id, c.enabled, c.active, c.state, c.error, Boolean(c.conflict)]));
+  }
+
+  /**
+   * Conflict detection walks the whole plugin inventory, and a boot emits
+   * hundreds of service/status events. The answer only changes when the user
+   * toggles a component, so reuse it until then.
+   */
+  _conflictOf(component) {
+    const cached = this._conflictCache.get(component.id);
+    if (cached !== undefined) return cached;
+    const result = this.conflictDetector(this.ctx, component);
+    this._conflictCache.set(component.id, result);
+    return result;
+  }
+
+  _invalidateConflicts() {
+    this._conflictCache.clear();
   }
 
   _scheduleEmit() {
@@ -84,7 +102,7 @@ export class ToolkitComponentManager {
     if (this.forks.has(component.id)) return true;
     this.errors.delete(component.id);
 
-    const conflict = this.conflictDetector(this.ctx, component);
+    const conflict = this._conflictOf(component);
     if (conflict.hasConflict) {
       this.conflicts.set(component.id, conflict);
       this.logger.warn?.(`[spig-dsh-toolkit] skipping "${component.id}": ${conflict.message}`);
@@ -137,6 +155,7 @@ export class ToolkitComponentManager {
     }
     await this.store.setEnabled(id, enabled);
     if (this.closed) throw new Error('toolkit controller disposed');
+    this._invalidateConflicts();
     if (enabled) {
       this._mountComponent(component);
       // Join an in-flight activation, not future injections: Cordis await()
@@ -160,8 +179,8 @@ export class ToolkitComponentManager {
     // A retained fiber waiting for an injection has not mounted the feature.
     const active = !!fork && (fork.state === undefined || fork.state === 2);
     const conflict = enabled && !active
-      ? (this.conflicts.get(id) ?? this.conflictDetector(this.ctx, component))
-      : this.conflictDetector(this.ctx, component);
+      ? (this.conflicts.get(id) ?? this._conflictOf(component))
+      : this._conflictOf(component);
     const error = this.errors.get(id) ?? null;
     const state = !enabled
       ? "disabled"
