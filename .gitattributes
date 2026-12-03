@@ -1,0 +1,21 @@
+# Normalize every tracked text file to LF in the repository and in the
+# working tree, so a generated bundle compares byte-for-byte with what
+# scripts/build.mjs produces on any machine.
+* text=auto eol=lf
+
+# Generated bundles are compared byte-exactly by scripts/check.mjs.
+lib/client.js text eol=lf
+
+# Windows launchers must keep CRLF: cmd.exe and PowerShell read them as-is.
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary assets are never normalized.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.zip binary
+*.tgz binary
+*.gz binary
