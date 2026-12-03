@@ -291,7 +291,8 @@ test('compaction lives in General Configs, never in Subscriptions', () => {
 	// persists under its own path (one-time legacy import), and owns the module.
 	const generalHost = readFileSync(new URL('../src/components/general-configs.js', import.meta.url), 'utf8');
 	assert.match(generalHost, /installCompactionRouting\(ctx, \{\s*store,/u);
-	assert.match(generalHost, /installAgyOverflowRecovery\(ctx,/u);
+	assert.doesNotMatch(generalHost, /installAgyOverflowRecovery|installAdapterRecovery/u);
+	assert.match(bundle, /installAdapterRecovery\(ctx, onWarn\)/u, 'Antigravity adapter owns recovery');
 	assert.match(generalHost, /summaryChunkBudget\(\{\s*store,/u);
 	assert.match(generalHost, /plugins", "spig-dsh-toolkit", "compaction-model\.json/u);
 	assert.match(generalHost, /plugins", "subscriptions", "compaction-model\.json/u, 'legacy one-time import');

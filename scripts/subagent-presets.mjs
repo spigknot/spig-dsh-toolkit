@@ -45,8 +45,6 @@ export function adaptPreset(source, preset) {
     assert(matches.length === 1 && tool.get('name') === '@deepseek-ai/dsh-tool-subagent', `missing native ${provider} tool`);
     const settings = tool.get('config');
     assert(isMap(settings) && settings.get('provider') === provider && settings.get('toolName') === (provider === 'fork' ? 'subagent_fork' : 'subagent'), `unexpected native ${provider} wiring`);
-    settings.set('modelSelection', false);
-    settings.set('modelDiscovery', false);
     nested.push(tool);
   }
   const workflows = children.items.filter(item => isMap(item) && item.get('id') === 'workflow-ptc');

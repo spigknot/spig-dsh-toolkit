@@ -1,6 +1,5 @@
+import { existsSync } from 'node:fs';
 import { dshHomePath } from "@deepseek-ai/dsh-home-paths";
-import { installAgyOverflowRecovery } from "../../components/subscriptions/lib/antigravity-cli-recovery.js";
-import { agyBudgetLog, lifecycleLog, newMountId } from "../../components/subscriptions/lib/lifecycle-journal.js";
 import {
   COMPACTION_EFFORTS,
   CompactionModelStore,
@@ -35,7 +34,7 @@ function createCompactionBridge(ctx, { onWarn }) {
   const store = new CompactionModelStore(filePath);
   // One-time import from the legacy file; afterwards the Toolkit path wins.
   try {
-    if (store.get() === undefined) {
+    if (!existsSync(filePath)) {
       const legacy = new CompactionModelStore(LEGACY_COMPACTION_PATH()).get();
       if (legacy !== undefined) {
         store.set(legacy).catch((error) => onWarn(`compaction model migration failed: ${error instanceof Error ? error.message : String(error)}`));
@@ -47,24 +46,12 @@ function createCompactionBridge(ctx, { onWarn }) {
 
   // The compaction-model choice lives here: re-route only summarization calls
   // (`purpose: 'compaction'`) to the chosen route, on every provider route.
-  // General Configs is always mounted, so this is installed unconditionally.
   ctx.effect(() => installCompactionRouting(ctx, { store, onWarn }), "spig-dsh-toolkit:general-configs compaction routing");
-  // Size the Antigravity CLI overflow recovery for the chosen summarizer, so a
-  // non-CLI compaction model still summarizes the whole history in few spans.
-  ctx.effect(() => {
-    const owner = { component: "general-configs", provider: "antigravity", mountId: newMountId() };
-    const dispose = installAgyOverflowRecovery(ctx, {
-      provider: owner.provider,
-      onWarn,
-      onBudget: agyBudgetLog,
-      chunkBudgetFor: (_agent, signal) => summaryChunkBudget({ store, llm: ctx.get?.("llm") ?? ctx.llm, signal }),
-    });
-    void lifecycleLog({ event: "recovery:installed", ...owner });
-    return () => {
-      dispose();
-      void lifecycleLog({ event: "recovery:disposed", ...owner });
-    };
-  }, "spig-dsh-toolkit:general-configs antigravity overflow recovery");
+  // Optional integration: a mounted adapter may ask the active summarizer
+  // for its window. Removing General Configs restores the adapter's own cap.
+  ctx.reflect.provide('spigCompactionBudget', {
+    forSummary: (signal) => summaryChunkBudget({ store, llm: ctx.get('llm'), signal }),
+  });
 
   async function getView() {
     const llm = ctx.get?.("llm") ?? ctx.llm;
@@ -121,9 +108,9 @@ export const generalConfigsComponent = {
   id: "general-configs",
   title: "General Configs",
   description:
-    "Layout and general PC behavior: Sidebar Bottom (session search, settings gear) and Context Compaction model.",
-  defaultEnabled: false,
-  settingsSectionId: "spig-general-configs",
+    "Sidebar settings shortcut and context compaction model.",
+  defaultEnabled: true,
+  settingsSectionId: "spig-toolkit",
   legacyPluginNames: [],
   resolveConfig(toolkitConfig) {
     return toolkitConfig?.generalConfigs ?? {};

@@ -248,6 +248,15 @@ function balanceCuts(session, seqs) {
 * @param retainBudget - minimum recent-tail tokens kept verbatim.
 * @returns the inclusive positional seq range, or `null` when nothing is safe.
 */
+function activeTurnStartIdx(session, seqs, firstIdx) {
+	const eventAt = session.eventAt;
+	if (typeof eventAt !== "function") return seqs.length;
+	for (let index = seqs.length - 1; index >= firstIdx; index -= 1) {
+		const event = Reflect.apply(eventAt, session, [seqs[index]]);
+		if (isUnknownRecord(event) && event.type === "user/message") return index;
+	}
+	return seqs.length;
+}
 function selectCompactableRange(session, measurement, retainBudget) {
 	const nodes = measurement.nodes;
 	if (nodes.length === 0) return null;
@@ -264,6 +273,8 @@ function selectCompactableRange(session, measurement, retainBudget) {
 		keepFromIdx = index;
 		if (accumulated >= retainBudget) break;
 	}
+	const activeTurnIdx = activeTurnStartIdx(session, seqs, firstIdx);
+	if (activeTurnIdx < keepFromIdx) keepFromIdx = activeTurnIdx;
 	if (keepFromIdx <= firstIdx) return null;
 	while (keepFromIdx > firstIdx && cuts[keepFromIdx] !== true) keepFromIdx -= 1;
 	if (keepFromIdx <= firstIdx) return null;

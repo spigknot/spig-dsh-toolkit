@@ -52,6 +52,7 @@ test('the choice persists and absent means "same model as the conversation"', as
 	assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), { provider: 'deepseek', model: 'deepseek-v4.1-flash', scope: 'all', effort: 'default' });
 	await store.set(null);
 	assert.equal(new CompactionModelStore(path).get(), undefined);
+	assert.equal(JSON.parse(await readFile(path, 'utf8')), null, 'remember an intentional reset so a remount cannot resurrect legacy preferences');
 });
 
 test('invalid choices are refused', async (t) => {
@@ -146,6 +147,41 @@ test('the chosen reasoning effort goes to the summary call only', async (t) => {
 	// A conversation request keeps its own effort.
 	await drain(listener.call(runtime, { provider: 'antigravity', model: 'm', messages: [], reasoningEffort: 'medium' }, nextMarker));
 	assert.equal(runtime.calls.length, 1);
+});
+
+test('same provider and model with different compaction effort routes summary to chosen effort once without recursion', async (t) => {
+	const store = new CompactionModelStore((await tempStore(t)).path);
+	await store.set({ provider: 'deepseek', model: 'deepseek-v4.1-flash', scope: 'all', effort: 'low' });
+	const listener = listenerOf(store);
+	const delivered = [];
+	let streamCalls = 0;
+	const reentrantRuntime = {
+		async resolveModelInfo() {
+			return { reasoning: { efforts: [{ id: 'low' }, { id: 'high' }], defaultEffort: 'high' } };
+		},
+		stream(options) {
+			streamCalls += 1;
+			assert.ok(streamCalls <= 2, 'must not recurse');
+			// Simulate DSH re-entering llm/stream with a shallow copy of options.
+			return listener.call(this, { ...options }, () => (async function* () { delivered.push(options); yield { from: 'next' }; })());
+		},
+	};
+	await drain(listener.call(
+		reentrantRuntime,
+		{ provider: 'deepseek', model: 'deepseek-v4.1-flash', purpose: 'compaction', messages: [], reasoningEffort: 'high' },
+		() => (async function* () { delivered.push({ from: 'direct-next', reasoningEffort: 'high' }); yield { from: 'next' }; })(),
+	));
+	assert.equal(streamCalls, 1, 'summary is rerouted exactly once');
+	assert.equal(delivered.length, 1);
+	assert.equal(delivered[0].reasoningEffort, 'low', 'summary receives low effort');
+	// Chat on the same model keeps high effort and bypasses routing.
+	const chatChunks = await drain(listener.call(
+		reentrantRuntime,
+		{ provider: 'deepseek', model: 'deepseek-v4.1-flash', messages: [], reasoningEffort: 'high' },
+		nextMarker,
+	));
+	assert.equal(chatChunks[0].from, 'next');
+	assert.equal(streamCalls, 1);
 });
 
 test('"default" effort leaves the choice to the model', async (t) => {

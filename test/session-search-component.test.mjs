@@ -12,5 +12,6 @@ test('session search is an opt-in toolkit component independent of Sidebar Botto
   assert.equal(search.defaultEnabled, false);
   assert.ok(!GENERAL_RPC_ENDPOINTS.includes('ftsSearch'), 'General Configs must not mount the search route');
   assert.doesNotMatch(read('src/client/general-configs-client.js'), /sb\.sessionSearch|toggleSidebarBottom\("sessionSearch"/);
-  assert.match(read('src/client/toolkit-client.js'), /"session-search".*mountSessionSearch/s);
+  assert.ok(!read('src/client/general-configs-client.js').includes('mountSessionSearch'), 'General Configs must not own the search client');
+  assert.match(read('scripts/build.mjs'), /id: "session-search"/);
 });

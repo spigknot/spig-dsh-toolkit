@@ -8,7 +8,7 @@ const ADAPTER = {
 	ends: 'antigravity-unmount',
 };
 const RECOVERY = {
-	component: 'general-configs',
+	component: 'subscriptions',
 	starts: new Set(['recovery:installed']),
 	active: 'recovery:installed',
 	ends: 'recovery:disposed',
@@ -56,7 +56,7 @@ export function checkLiveParity({ journalPath, diskFingerprint, kill = process.k
 	const { pid } = adapter;
 	if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return unknown('missing or invalid host PID');
 	const owner = latestMount(events, RECOVERY, pid);
-	if (owner?.event !== RECOVERY.active) return unknown('General Configs recovery not installed in adapter process');
+	if (owner?.event !== RECOVERY.active) return unknown('Subscriptions recovery not installed in adapter process');
 	if ([adapter, owner].some(({ mountId }) => typeof mountId !== 'string' || !mountId.trim())) return unknown('missing mount identity');
 	try {
 		kill(pid, 0);
@@ -65,7 +65,7 @@ export function checkLiveParity({ journalPath, diskFingerprint, kill = process.k
 	}
 	if (![diskFingerprint, adapter.code, owner.code].every(validFingerprint)) return unknown('missing or invalid code fingerprint');
 	const differs = (entry) => entry.code.combined !== diskFingerprint.combined || entry.code.packageVersion !== diskFingerprint.packageVersion;
-	const drifted = [differs(adapter) && 'adapter', differs(owner) && 'General Configs recovery'].filter(Boolean);
+	const drifted = [differs(adapter) && 'adapter', differs(owner) && 'Subscriptions recovery'].filter(Boolean);
 	if (drifted.length) return { exitCode: 1, message: `DRIFT (${drifted.join(' and ')} fingerprint differs from disk; pid=${pid})` };
 	return { exitCode: 0, message: `OK (pid=${pid}; init snapshot matches disk, plausible parity, not behavioral proof)` };
 }

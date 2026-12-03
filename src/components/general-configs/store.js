@@ -7,7 +7,6 @@ const STORE_VERSION = 1;
 
 export const DEFAULT_GENERAL_CONFIGS = Object.freeze({
   sidebarBottom: Object.freeze({
-    sessionSearch: false,
     settingsGear: false,
   }),
 });
@@ -32,7 +31,6 @@ function normalizeSettings(raw) {
   // on the next save; they never throw.
   return {
     sidebarBottom: {
-      sessionSearch: typeof sb.sessionSearch === "boolean" ? sb.sessionSearch : DEFAULT_GENERAL_CONFIGS.sidebarBottom.sessionSearch,
       settingsGear: typeof sb.settingsGear === "boolean" ? sb.settingsGear : DEFAULT_GENERAL_CONFIGS.sidebarBottom.settingsGear,
     },
   };
@@ -58,6 +56,11 @@ export class GeneralConfigsStore {
     try {
       const clean = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
       const parsed = JSON.parse(clean);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        && typeof parsed.version === "number" && parsed.version > STORE_VERSION) {
+        this.onWarn(`ignoring newer general configs (version ${parsed.version}) at ${this.filePath}; keeping defaults without overwriting the file`);
+        return normalizeSettings(null);
+      }
       const payload = parsed && typeof parsed === "object" && !Array.isArray(parsed)
         ? (parsed.settings && typeof parsed.settings === "object" ? parsed.settings : parsed)
         : {};
@@ -78,26 +81,27 @@ export class GeneralConfigsStore {
     if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
       return Promise.reject(new Error("general configs patch must be an object"));
     }
-    const merged = normalizeSettings({
-      sidebarBottom: {
-        ...this.state.sidebarBottom,
-        ...(patch.sidebarBottom && typeof patch.sidebarBottom === "object" ? patch.sidebarBottom : {}),
-      },
-    });
+    const overlay = patch.sidebarBottom && typeof patch.sidebarBottom === "object" ? patch.sidebarBottom : {};
+    // Merge INSIDE the queue, over the last committed state, then persist
+    // before publishing: two overlapping updates can no longer compute from
+    // the same stale snapshot, and a refused write never leaks into memory.
     const run = this._writes.then(async () => {
+      const merged = normalizeSettings({
+        sidebarBottom: { ...this.state.sidebarBottom, ...overlay },
+      });
+      await this._persistState(merged);
       this.state = merged;
-      await this._persist();
       return this.snapshot();
     });
     this._writes = run.catch(() => undefined);
     return run;
   }
 
-  async _persist() {
+  async _persistState(state) {
     await mkdir(dirname(this.filePath), { recursive: true });
     const payload = JSON.stringify({
       version: STORE_VERSION,
-      settings: this.state,
+      settings: state,
     }, null, 2) + "\n";
     const tmp = `${this.filePath}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
     try {

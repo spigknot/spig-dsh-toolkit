@@ -38,6 +38,11 @@ export class ComponentStateStore {
     try {
       const clean = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
       const parsed = JSON.parse(clean);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        && typeof parsed.version === "number" && parsed.version > STATE_VERSION) {
+        this.onWarn(`ignoring newer component state (version ${parsed.version}) at ${this.filePath}; keeping defaults without overwriting the file`);
+        return merged;
+      }
       const map = parsed && typeof parsed === "object" && !Array.isArray(parsed)
         ? (parsed.components && typeof parsed.components === "object" ? parsed.components : parsed)
         : {};
@@ -67,16 +72,20 @@ export class ComponentStateStore {
     if (typeof enabled !== "boolean") {
       throw new Error(`component "${id}" enabled flag must be a boolean`);
     }
-    this.state[id] = enabled;
-    await this._persist();
+    // Persist-then-publish: the file must confirm before memory changes, so
+    // a refused write leaves the last confirmed value, the disk and the
+    // mounted fork in agreement.
+    const candidate = { ...this.state, [id]: enabled };
+    await this._persistState(candidate);
+    this.state = candidate;
     return enabled;
   }
 
-  async _persist() {
+  async _persistState(state) {
     await mkdir(dirname(this.filePath), { recursive: true });
     const payload = JSON.stringify({
       version: STATE_VERSION,
-      components: this.state,
+      components: state,
     }, null, 2) + "\n";
     const tmp = `${this.filePath}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
     try {

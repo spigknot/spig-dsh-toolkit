@@ -1,4 +1,5 @@
-import { registerGeneralRpc } from './general-configs/rpc.js';
+import { dshHomePath } from '@deepseek-ai/dsh-home-paths';
+import { installSessionSearch } from './session-search/runtime.js';
 
 export const sessionSearchComponent = {
   id: 'session-search',
@@ -7,9 +8,12 @@ export const sessionSearchComponent = {
   defaultEnabled: false,
   hostPlugin: {
     name: 'spig-dsh-toolkit:session-search',
-    inject: ['sessionQuery'],
-    apply(ctx) {
-      registerGeneralRpc(ctx, { sessionQuery: () => ctx.get('sessionQuery') }, ['ftsSearch']);
+    inject: ['sessionQuery', 'connection', 'loader'],
+    async apply(ctx) {
+      // Read-only exact scan over the native session corpus. No search
+      // provider is mounted, no index is opened, and the global sessionQuery
+      // service (and SessionController) is never reconfigured.
+      await installSessionSearch(ctx, { dshHomePath });
     },
   },
 };

@@ -285,3 +285,89 @@ test('transport switch defaults to compaction and changes only on valid values',
   assert.throws(()=>local.setAgyTransport('other'));
   local.setAgyTransport('compaction');
 });
+
+test('restart with partial replay preserves the second committed turn, full replay stays incremental, and cancellation never resends', async (t) => {
+  const { createHash } = await import('node:crypto');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'spig-acp-replay-check-'));
+  const { createAcpTransport } = await import('../components/subscriptions/lib/antigravity-acp-transport.js');
+  const loadCalls = [];
+  const promptCalls = [];
+  let loadBehavior = async () => true;
+  let nextAnswer = 'ans-1';
+  let seq = 0;
+  const make = () => createAcpTransport({
+    root,
+    modeOf: () => 'acp',
+    fallback: async function* () { throw new Error('unexpected fallback'); },
+    clientFactory: () => {
+      let alive = true;
+      return {
+        get alive() { return alive; },
+        async initialize() {},
+        async newSession() { return `agy-${++seq}`; },
+        async loadSession(params) {
+          loadCalls.push(params);
+          return loadBehavior(params);
+        },
+        async *prompt({ text }) {
+          promptCalls.push(text);
+          yield* emit(nextAnswer);
+        },
+        dispose() { alive = false; },
+      };
+    },
+  });
+  t.after(async () => { await fs.rm(root, { force: true, recursive: true }); });
+
+  const t1 = ask('turn-one-fact');
+  const t2 = ask('turn-two-fact');
+  const t3 = ask('turn-three-question');
+  const first = make();
+  t.after(() => first.disposeAll());
+  await collect(first.stream({ sessionId: 'dsh-r', model: 'gemini-4-hydrogen-low', messages: [t1] }));
+  nextAnswer = 'ans-2';
+  await collect(first.stream({ sessionId: 'dsh-r', model: 'gemini-4-hydrogen-low', messages: [t1, answer('ans-1'), t2] }));
+  await first.disposeAll();
+
+  // Restart with partial replay (only turn 1 replayed -> loadSession checks expectedTurns=2 and rejects).
+  const ans2Digest = createHash('sha256').update('ans-2').digest('hex');
+  loadBehavior = async (params) => {
+    assert.equal(params.expectedTurns, 2, 'transport must pass committed turn count to loadSession');
+    assert.equal(params.expectedLastAnswerDigest, ans2Digest, 'transport must pass last answer digest');
+    return false; // partial replay rejected
+  };
+  nextAnswer = 'ans-3';
+  const second = make();
+  t.after(() => second.disposeAll());
+  await collect(second.stream({ sessionId: 'dsh-r', model: 'gemini-4-hydrogen-low', messages: [t1, answer('ans-1'), t2, answer('ans-2'), t3] }));
+  assert.match(promptCalls.at(-1), /turn-two-fact/, 'second committed turn must not be lost on partial replay');
+  await second.disposeAll();
+
+  // Restart with full replay confirmed -> stays incremental.
+  loadBehavior = async (params) => {
+    assert.equal(params.expectedTurns, 1, 'rebuilt session now has 1 committed turn');
+    return true;
+  };
+  nextAnswer = 'ans-4';
+  const third = make();
+  t.after(() => third.disposeAll());
+  const t4 = ask('turn-four-question');
+  await collect(third.stream({ sessionId: 'dsh-r', model: 'gemini-4-hydrogen-low', messages: [t1, answer('ans-1'), t2, answer('ans-2'), t3, answer('ans-3'), t4] }));
+  assert.doesNotMatch(promptCalls.at(-1), /turn-two-fact/, 'confirmed replay stays incremental');
+  await third.disposeAll();
+
+  // Cancellation during loadSession must not trigger a resend.
+  const promptsBeforeCancel = promptCalls.length;
+  const controller = new AbortController();
+  loadBehavior = async () => {
+    controller.abort();
+    throw new local.AgyCliError('cancelled', 'ABORTED');
+  };
+  const fourth = make();
+  t.after(() => fourth.disposeAll());
+  await assert.rejects(
+    collect(fourth.stream({ sessionId: 'dsh-r', model: 'gemini-4-hydrogen-low', signal: controller.signal, messages: [t1, answer('ans-1'), t2, answer('ans-2'), t3, answer('ans-3'), t4, answer('ans-4'), ask('turn-five')] })),
+    { code: 'ABORTED' },
+  );
+  assert.equal(promptCalls.length, promptsBeforeCancel, 'cancellation must not trigger resend');
+});

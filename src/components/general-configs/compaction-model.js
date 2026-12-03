@@ -77,16 +77,13 @@ export class CompactionModelStore {
 		}
 		const run = this.writes.then(async () => {
 			await mkdir(dirname(this.path), { recursive: true });
-			if (next === undefined) {
-				await rm(this.path, { force: true });
-			} else {
-				const temporary = `${this.path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-				try {
-					await writeFile(temporary, JSON.stringify(next, null, 2), { mode: 0o600 });
-					await rename(temporary, this.path);
-				} finally {
-					await rm(temporary, { force: true });
-				}
+			const temporary = `${this.path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+			try {
+				// JSON null marks an explicit reset, distinct from a never-migrated file.
+				await writeFile(temporary, JSON.stringify(next ?? null, null, 2), { mode: 0o600 });
+				await rename(temporary, this.path);
+			} finally {
+				await rm(temporary, { force: true });
 			}
 			this.current = next;
 		});
@@ -130,8 +127,11 @@ function withSummaryBudget(options, meter) {
 function routes(target, options) {
 	if (target === undefined || options?.purpose !== 'compaction') return false;
 	if (target.scope === 'antigravity' && options.provider !== 'antigravity') return false;
+	const desiredEffort = target.effort === undefined || target.effort === 'default' ? undefined : target.effort;
 	// The re-routed call passes through this listener again: let it through.
-	return !(options.provider === target.provider && options.model === target.model);
+	return !(options.provider === target.provider
+		&& options.model === target.model
+		&& options.reasoningEffort === desiredEffort);
 }
 
 /**
@@ -144,6 +144,7 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {} }) {
 	// deliberately excludes pre-step pressure, idle manual compaction and CLI recovery.
 	const pending = new WeakMap();
 	const active = new WeakMap();
+	const inFlightRerouted = new WeakSet();
 	const offStep = ctx.on('agent/pre-step', async ({ agent, modelSelection, signal, turn, step }, next) => {
 		const session = agent.session;
 		const prior = pending.get(session);
@@ -170,7 +171,7 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {} }) {
 	const offStream = ctx.on('llm/stream', function (options, next) {
 		if (options.purpose !== 'compaction') return next();
 		const target = store.get();
-		if (!routes(target, options)) {
+		if ((Array.isArray(options.messages) && inFlightRerouted.has(options.messages)) || !routes(target, options)) {
 			const state = active.get(options.signal);
 			if (!state || state.sessionId !== options.sessionId || options.signal.aborted || isSwitchSummaryMessages(options.messages)) return next();
 			const budgeted = withSummaryBudget(options, ctx.get?.('tokenMeter'));
@@ -207,13 +208,19 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {} }) {
 				onWarn(`compaction model ${target.provider}/${target.model} does not declare reasoning effort "${chosen}"; the summary uses its default`);
 				effort = undefined;
 			}
-			yield* runtime.stream({
-				...rest,
-				provider: target.provider,
-				model: target.model,
-				...(effort === undefined ? {} : { reasoningEffort: effort }),
-				...(maxTokens === undefined ? {} : { maxTokens })
-			});
+			const track = Array.isArray(rest.messages);
+			if (track) inFlightRerouted.add(rest.messages);
+			try {
+				yield* runtime.stream({
+					...rest,
+					provider: target.provider,
+					model: target.model,
+					...(effort === undefined ? {} : { reasoningEffort: effort }),
+					...(maxTokens === undefined ? {} : { maxTokens })
+				});
+			} finally {
+				if (track) inFlightRerouted.delete(rest.messages);
+			}
 		})();
 	});
 	return () => { offStream(); offEvents(); offStep(); };

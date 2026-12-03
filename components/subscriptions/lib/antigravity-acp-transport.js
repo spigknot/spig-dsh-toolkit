@@ -297,7 +297,17 @@ export function createAcpTransport({
             await client.initialize(options.signal);
             if (incremental) {
               stage = 'session/load';
-              incremental = await client.loadSession({sessionId:entry.agySessionId,model:options.model,signal:options.signal});
+              const hasReplayProof = Number.isInteger(entry.committedTurns) && entry.committedTurns > 0
+                && typeof entry.lastReplayAnswerDigest === 'string' && entry.lastReplayAnswerDigest.length > 0;
+              incremental = hasReplayProof
+                ? await client.loadSession({
+                    sessionId: entry.agySessionId,
+                    model: options.model,
+                    signal: options.signal,
+                    expectedTurns: entry.committedTurns,
+                    expectedLastAnswerDigest: entry.lastReplayAnswerDigest,
+                  })
+                : false;
               if (incremental) rec.agySessionId = entry.agySessionId;
               else {
                 retryAttempt = ++operation.retryAttempt;
@@ -325,6 +335,8 @@ export function createAcpTransport({
           assertCurrent();
           const text = [];
           let calls = '';
+          let acpTurnsSent = 0;
+          let lastRawAnswer = '';
           const promptAcp = (promptText) => {
             assertCurrent();
             const budget = measureAgyText(promptText, 'acp', limitBytes);
@@ -335,7 +347,15 @@ export function createAcpTransport({
               } catch {}
               throw new AgyCliError(`Antigravity ACP prompt is ${budget.textBytes} UTF-8 bytes (limit ${budget.limitBytes}); nothing was sent.`, 'INVALID_REQUEST', { ...budget, reason: 'budget' });
             }
-            return rec.client.prompt({sessionId:rec.agySessionId,text:promptText,signal:options.signal});
+            acpTurnsSent += 1;
+            lastRawAnswer = '';
+            const raw = rec.client.prompt({sessionId:rec.agySessionId,text:promptText,signal:options.signal});
+            return (async function* () {
+              for await (const chunk of raw) {
+                if (chunk.type === 'text-delta' && typeof chunk.text === 'string') lastRawAnswer += chunk.text;
+                yield chunk;
+              }
+            })();
           };
           stage = 'session/prompt';
           const source = promptAcp(payload.text);
@@ -349,8 +369,10 @@ export function createAcpTransport({
             if (chunk.type === 'block-end' && chunk.block?.type === 'tool-call') calls += canonicalAnswer([chunk.block]);
             if (chunk.type === 'finish' && chunk.reason.kind !== 'error' && chunk.reason.kind !== 'aborted' && text.join('') !== ACP_DENIED_ANSWER) {
               if (generation === epoch && !stopped) {
+                const priorTurns = incremental && Number.isInteger(entry?.committedTurns) ? entry.committedTurns : 0;
                 map.set(key, {agySessionId:rec.agySessionId,model:options.model,workspaceDir,effort:options.reasoningEffort ?? null,bridgeKey,bridgeTag:bridge?.tag ?? null,
-                  syncedCount:(options.messages ?? []).length,lastFingerprint:fingerprint(options.messages ?? [],options.system),answerFingerprint:digest(text.join('') + calls)});
+                  syncedCount:(options.messages ?? []).length,lastFingerprint:fingerprint(options.messages ?? [],options.system),answerFingerprint:digest(text.join('') + calls),
+                  committedTurns: priorTurns + acpTurnsSent, lastReplayAnswerDigest: createHash('sha256').update(lastRawAnswer.trim()).digest('hex')});
                 await save();
                 committed = true;
                 scheduleIdle(key,rec);

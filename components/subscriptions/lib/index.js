@@ -1,5 +1,6 @@
 import { createCliAdapter } from "./antigravity-cli-adapter.js";
 import { createAcpTransport } from "./antigravity-acp-transport.js";
+import { installAdapterRecovery } from "./antigravity-cli-recovery.js";
 import { agyBudgetLog, registerAdapterWithJournal } from "./lifecycle-journal.js";
 import { agyPromptGuard, agyRouteFix, agyToolBridge, setAgyToolBridge, agyTransport, debugLog, listAgyModels, readAgyUsage, readAgyVersion, onAgyTransportChange, setAgyPromptGuard, setAgyRouteFix, setAgyTransport } from "./antigravity-cli-local.js";
 import z from "@deepseek-ai/schemastery";
@@ -13432,6 +13433,7 @@ function apply(ctx, config) {
 			// TOOLKIT DIVERGENCE: always-on rotating adapter lifecycle journal
 			// with code fingerprint, to diagnose NO_ADAPTER after mount/remount.
 			handles.set("antigravity", registerAdapterWithJournal(ctx, { provider: "antigravity", adapter, providers }));
+			installAdapterRecovery(ctx, onWarn);
 			break;
 		}
 	}

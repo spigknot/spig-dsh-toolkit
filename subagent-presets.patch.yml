@@ -108,15 +108,13 @@
                 config:
                   provider: spawn
                   toolName: subagent
-                  modelSelection: false
-                  modelDiscovery: false
+                  modelSelection: true
+                  modelDiscovery: true
               - id: tool-subagent-fork
                 name: '@deepseek-ai/dsh-tool-subagent'
                 config:
                   provider: fork
                   toolName: subagent_fork
-                  modelSelection: false
-                  modelDiscovery: false
               - id: workflow-ptc
                 name: '@deepseek-ai/dsh-workflow-ptc'
                 config:
@@ -249,15 +247,13 @@
                 config:
                   provider: spawn
                   toolName: subagent
-                  modelSelection: false
-                  modelDiscovery: false
+                  modelSelection: true
+                  modelDiscovery: true
               - id: tool-subagent-fork
                 name: '@deepseek-ai/dsh-tool-subagent'
                 config:
                   provider: fork
                   toolName: subagent_fork
-                  modelSelection: false
-                  modelDiscovery: false
               - id: workflow-ptc
                 name: '@deepseek-ai/dsh-workflow-ptc'
                 disabled: true
@@ -393,15 +389,13 @@
                 config:
                   provider: spawn
                   toolName: subagent
-                  modelSelection: false
-                  modelDiscovery: false
+                  modelSelection: true
+                  modelDiscovery: true
               - id: tool-subagent-fork
                 name: '@deepseek-ai/dsh-tool-subagent'
                 config:
                   provider: fork
                   toolName: subagent_fork
-                  modelSelection: false
-                  modelDiscovery: false
               - id: workflow-ptc
                 name: '@deepseek-ai/dsh-workflow-ptc'
                 config:

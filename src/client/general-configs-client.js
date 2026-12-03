@@ -39,14 +39,6 @@ function createGeneralConfigsClient(require) {
       compactionCancel: "Cancel",
       compactionLoading: "Loading compaction settings…",
       settingsLabel: "Settings",
-      ftsSearching: "Searching session content…",
-      ftsNoResults: "No content matches found.",
-      ftsShowing: "Showing {n}",
-      ftsShowMore: "Show 10 more",
-      ftsDisabled: "Content search is disabled on this server. Check that the Spig Toolkit bundle is active.",
-      ftsError: "Content search failed",
-      ftsUntitled: "Untitled session",
-      ftsHasMore: "Showing the first {n} results",
     },
     "pt-BR": {
       nav: "Spig Toolkit",
@@ -76,14 +68,6 @@ function createGeneralConfigsClient(require) {
       compactionCancel: "Cancelar",
       compactionLoading: "Carregando compactação…",
       settingsLabel: "Configurações",
-      ftsSearching: "Buscando no conteúdo das sessões…",
-      ftsNoResults: "Nenhuma correspondência encontrada no conteúdo.",
-      ftsShowing: "Mostrando {n}",
-      ftsShowMore: "Mostrar mais 10",
-      ftsDisabled: "A busca no conteúdo está desativada neste servidor. Confira se o bundle Spig Toolkit está ativo.",
-      ftsError: "Falha na busca de conteúdo",
-      ftsUntitled: "Sessão sem título",
-      ftsHasMore: "Mostrando os primeiros {n} resultados",
     },
   };
 
@@ -126,730 +110,6 @@ function createGeneralConfigsClient(require) {
         },
       }),
     );
-  }
-
-  /* -------------------------------------------------------------------------- */
-  /* In-session floating find loupe (DOM-only, replicated from dsh-web-sig-find) */
-  /* -------------------------------------------------------------------------- */
-  function installInSessionFind() {
-    const MARK = "data-sig-find";
-    const UI_ATTR = "data-sig-find-ui";
-    const STORE_KEY = "sig-find-position";
-    let hits = [];
-    let current = -1;
-    let input = null;
-    let counter = null;
-    let box = null;
-    let launcher = null;
-    let expanded = false;
-    let drag = null;
-    let disposed = false;
-
-    const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
-
-    const savedPosition = () => {
-      try {
-        const raw = window.localStorage.getItem(STORE_KEY);
-        if (!raw) return null;
-        const parsed = JSON.parse(raw);
-        if (typeof parsed.top !== "number" || typeof parsed.left !== "number") return null;
-        return parsed;
-      } catch {
-        return null;
-      }
-    };
-
-    const savePosition = (top, left) => {
-      try { window.localStorage.setItem(STORE_KEY, JSON.stringify({ top, left })); } catch {}
-    };
-
-    const scope = () => {
-      const tabs = document.querySelector("[data-conversation-tabs]");
-      let el = tabs;
-      while (el && el !== document.body) {
-        const cls = typeof el.className === "string" ? el.className : "";
-        if (cls.includes("_root")) return el;
-        el = el.parentElement;
-      }
-      return document.body;
-    };
-
-    const clearMarks = () => {
-      const marks = document.querySelectorAll(`mark[${MARK}]`);
-      for (const mark of marks) {
-        const parent = mark.parentNode;
-        if (!parent) continue;
-        while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
-        parent.removeChild(mark);
-        parent.normalize();
-      }
-      hits = [];
-      current = -1;
-    };
-
-    const collect = (node, out) => {
-      if (node.nodeType === 3) {
-        if (node.nodeValue && node.nodeValue.trim() !== "") out.push(node);
-        return;
-      }
-      if (node.nodeType !== 1) return;
-      const tag = node.tagName;
-      if (tag === "SCRIPT" || tag === "STYLE" || tag === "MARK" || tag === "INPUT" || tag === "TEXTAREA") return;
-      if (node.hasAttribute(UI_ATTR)) return;
-      const cls = typeof node.className === "string" ? node.className : "";
-      if (cls.includes("_header")) return;
-      for (const child of node.childNodes) collect(child, out);
-    };
-
-    const highlight = (root, needle) => {
-      const lower = needle.toLowerCase();
-      const nodes = [];
-      collect(root, nodes);
-      for (const node of nodes) {
-        const text = node.nodeValue;
-        const hay = text.toLowerCase();
-        let at = hay.indexOf(lower);
-        if (at === -1) continue;
-        const frag = document.createDocumentFragment();
-        let cursor = 0;
-        while (at !== -1) {
-          if (at > cursor) frag.appendChild(document.createTextNode(text.slice(cursor, at)));
-          const mark = document.createElement("mark");
-          mark.setAttribute(MARK, "1");
-          mark.style.background = "#f5c45155";
-          mark.style.color = "inherit";
-          mark.style.borderRadius = "2px";
-          mark.textContent = text.slice(at, at + lower.length);
-          frag.appendChild(mark);
-          hits.push(mark);
-          cursor = at + lower.length;
-          at = hay.indexOf(lower, cursor);
-        }
-        if (cursor < text.length) frag.appendChild(document.createTextNode(text.slice(cursor)));
-        node.parentNode.replaceChild(frag, node);
-      }
-    };
-
-    const show = (index) => {
-      if (hits.length === 0) return;
-      if (current >= 0 && current < hits.length) {
-        hits[current].style.background = "#f5c45155";
-        hits[current].style.color = "inherit";
-      }
-      current = ((index % hits.length) + hits.length) % hits.length;
-      const mark = hits[current];
-      mark.style.background = "#f5c451aa";
-      mark.style.color = "#111";
-      mark.scrollIntoView({ block: "center", behavior: "smooth" });
-      if (counter) counter.textContent = `${current + 1}/${hits.length}`;
-    };
-
-    const run = (query, jump, attempts) => {
-      if (disposed) return;
-      const needle = (query || "").trim();
-      clearMarks();
-      if (counter) counter.textContent = needle === "" ? "" : "0";
-      if (needle === "") return;
-      highlight(scope(), needle);
-      if (counter) counter.textContent = hits.length === 0 ? "0" : `1/${hits.length}`;
-      if (hits.length === 0) {
-        if (attempts > 0) window.setTimeout(() => run(needle, jump, attempts - 1), 300);
-        return;
-      }
-      show(jump === "last" ? hits.length - 1 : 0);
-    };
-
-    const hideWidgets = () => {
-      if (box) box.style.display = "none";
-      if (launcher) launcher.style.display = "none";
-    };
-
-    const applyFrame = (top, left, useSaved) => {
-      if (launcher) {
-        launcher.style.top = `${top}px`;
-        launcher.style.left = `${left}px`;
-        launcher.style.right = "auto";
-        launcher.style.display = expanded ? "none" : "flex";
-      }
-      if (box) {
-        box.style.top = `${top}px`;
-        box.style.right = useSaved ? `${Math.max(12, window.innerWidth - left - 26)}px` : "12px";
-        box.style.left = "auto";
-        box.style.display = expanded ? "flex" : "none";
-      }
-    };
-
-    const place = () => {
-      if (disposed) return;
-      const tabs = document.querySelector("[data-conversation-tabs]");
-      if (!tabs) { hideWidgets(); return; }
-      const rect = tabs.getBoundingClientRect();
-      if (rect.width === 0) { hideWidgets(); return; }
-      const saved = savedPosition();
-      if (saved) {
-        applyFrame(clamp(saved.top, 4, window.innerHeight - 32), clamp(saved.left, 4, window.innerWidth - 32), true);
-        return;
-      }
-      const top = rect.bottom + 14;
-      const corner = document.querySelector("[data-conversation-header-corner]");
-      let left = Math.max(8, window.innerWidth - 38);
-      if (corner) {
-        const cRect = corner.getBoundingClientRect();
-        if (cRect.width > 0) left = clamp(Math.round(cRect.left + cRect.width / 2 - 13), 4, window.innerWidth - 32);
-      }
-      applyFrame(top, left, false);
-    };
-
-    const expand = () => {
-      expanded = true;
-      place();
-      if (input) { input.focus(); input.select(); }
-    };
-
-    const collapse = () => {
-      expanded = false;
-      if (input) input.value = "";
-      if (counter) counter.textContent = "";
-      clearMarks();
-      place();
-    };
-
-    const makeButton = (label, title, onClick) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.textContent = label;
-      btn.title = title;
-      btn.setAttribute(UI_ATTR, "1");
-      btn.style.cssText = "border:1px solid #2c2e33;background:transparent;color:#f2f2f2;border-radius:6px;width:22px;height:22px;font-size:11px;padding:0;cursor:pointer";
-      btn.addEventListener("click", onClick);
-      return btn;
-    };
-
-    launcher = document.createElement("button");
-    launcher.id = "spig-find-launcher";
-    launcher.type = "button";
-    launcher.title = "Find in session (drag to reposition)";
-    launcher.setAttribute(UI_ATTR, "1");
-    launcher.setAttribute("aria-label", "Find in session");
-    launcher.style.cssText = "position:fixed;display:none;z-index:2147483000;width:26px;height:26px;align-items:center;justify-content:center;padding:0;cursor:pointer;border-radius:50%;background:#1b1c1f;border:1px solid #2c2e33;color:#b9bcc4;box-shadow:0 2px 8px rgba(0,0,0,.4);touch-action:none;user-select:none";
-    launcher.innerHTML = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="7" cy="7" r="4.2"/><path d="M10.3 10.3L14 14"/></svg>';
-
-    box = document.createElement("div");
-    box.id = "spig-find-root";
-    box.setAttribute(UI_ATTR, "1");
-    box.style.cssText = "position:fixed;display:none;align-items:center;gap:6px;z-index:2147483000;padding:4px 8px;border-radius:8px;background:#1b1c1f;border:1px solid #2c2e33;box-shadow:0 2px 10px rgba(0,0,0,.45)";
-
-    input = document.createElement("input");
-    input.type = "text";
-    input.placeholder = "Find in session";
-    input.setAttribute(UI_ATTR, "1");
-    input.style.cssText = "width:140px;height:22px;font-size:12px;color:#f2f2f2;background:#151517;border:1px solid #2c2e33;border-radius:6px;padding:0 8px";
-    input.addEventListener("input", () => run(input.value, "first", 0));
-    input.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") { event.preventDefault(); run(input.value, "last", 0); }
-      if (event.key === "Escape") { event.preventDefault(); collapse(); }
-    });
-
-    counter = document.createElement("span");
-    counter.setAttribute(UI_ATTR, "1");
-    counter.style.cssText = "font-size:11px;color:#8b8f98;min-width:34px;text-align:center";
-
-    box.appendChild(input);
-    box.appendChild(counter);
-    box.appendChild(makeButton("↑", "Previous match", () => show(current - 1)));
-    box.appendChild(makeButton("↓", "Next match", () => show(current + 1)));
-    box.appendChild(makeButton("×", "Close find", collapse));
-
-    launcher.addEventListener("pointerdown", (event) => {
-      const rect = launcher.getBoundingClientRect();
-      drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: rect.left, top: rect.top, moved: false };
-      try { launcher.setPointerCapture(event.pointerId); } catch {}
-    });
-    launcher.addEventListener("pointermove", (event) => {
-      if (!drag || event.pointerId !== drag.id) return;
-      const dx = event.clientX - drag.x;
-      const dy = event.clientY - drag.y;
-      if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 8) return;
-      drag.moved = true;
-      applyFrame(clamp(drag.top + dy, 4, window.innerHeight - 32), clamp(drag.left + dx, 4, window.innerWidth - 32), true);
-    });
-    launcher.addEventListener("pointerup", (event) => {
-      if (!drag || event.pointerId !== drag.id) return;
-      const moved = drag.moved;
-      drag = null;
-      if (moved) {
-        const rect = launcher.getBoundingClientRect();
-        savePosition(Math.round(rect.top), Math.round(rect.left));
-        place();
-      } else {
-        expand();
-      }
-    });
-    launcher.addEventListener("pointercancel", () => { drag = null; });
-
-    document.body.appendChild(box);
-    document.body.appendChild(launcher);
-
-    const onSidebarClick = (event) => {
-      const target = event.target;
-      if (!(target instanceof Element)) return;
-      if (!target.closest("[class*='searchTree'], [data-spig-fts-results]")) return;
-      const field = document.querySelector("[class*='searchInput'], aside input[type='search']");
-      const query = field && typeof field.value === "string" ? field.value.trim() : "";
-      if (!query) return;
-      window.setTimeout(() => {
-        if (disposed) return;
-        if (input) input.value = query;
-        expand();
-        run(query, "last", 12);
-      }, 250);
-    };
-
-    window.addEventListener("resize", place);
-    document.addEventListener("scroll", place, true);
-    document.addEventListener("click", onSidebarClick, true);
-    const timer = window.setInterval(place, 800);
-    place();
-
-    return () => {
-      disposed = true;
-      window.clearInterval(timer);
-      window.removeEventListener("resize", place);
-      document.removeEventListener("scroll", place, true);
-      document.removeEventListener("click", onSidebarClick, true);
-      clearMarks();
-      if (box && box.parentNode) box.parentNode.removeChild(box);
-      if (launcher && launcher.parentNode) launcher.parentNode.removeChild(launcher);
-    };
-  }
-
-  /* -------------------------------------------------------------------------- */
-  /* Sidebar Enter-triggered FTS5 content search                                */
-  /* -------------------------------------------------------------------------- */
-  function installSidebarEnterSearch(ctx, t, getServices) {
-    let panel = null;
-    let pill = null;
-    let debounceTimer = null;
-    let abortCtrl = null;
-    let disposed = false;
-    // Active paged search: { query, items, seen, cursor, exhausted, via, shown, staleRestarts }
-    let active = null;
-    const PAGE = 10;
-    const MAX_REFILL_FETCHES = 6;
-
-    const isSearchField = (el) => {
-      if (!(el instanceof HTMLInputElement)) return false;
-      if (el.hasAttribute("data-sig-find-ui")) return false;
-      const cls = typeof el.className === "string" ? el.className : "";
-      if (cls.includes("searchInput")) return true;
-      const ph = String(el.placeholder || "").toLowerCase();
-      const inSidebar = Boolean(el.closest("aside, nav, [class*='sidebar'], [class*='workspace']"));
-      if (!inSidebar) return false;
-      return el.type === "search" || ph.includes("search") || ph.includes("buscar") || Boolean(el.closest("[class*='search']"));
-    };
-
-    const removeLoadingPill = () => {
-      if (pill && pill.parentNode) pill.parentNode.removeChild(pill);
-      pill = null;
-    };
-
-    const removePanel = () => {
-      if (debounceTimer) { window.clearTimeout(debounceTimer); debounceTimer = null; }
-      if (abortCtrl) { abortCtrl.abort(); abortCtrl = null; }
-      removeLoadingPill();
-      active = null;
-      if (panel && panel.parentNode) panel.parentNode.removeChild(panel);
-      panel = null;
-    };
-
-    const ensurePanel = (field) => {
-      if (panel && panel.isConnected) return panel;
-      panel = document.createElement("div");
-      panel.setAttribute("data-spig-fts-results", "1");
-      panel.style.cssText = "position:fixed;z-index:2147482900;max-height:320px;overflow-y:auto;padding:6px;border-radius:10px;background:var(--dsh-surface-elevated, #1e2025);border:1px solid var(--dsh-border, rgba(148,163,184,0.28));box-shadow:0 8px 24px rgba(0,0,0,0.45);color:var(--dsh-text, #e6e7ea);font-size:12px;display:flex;flex-direction:column;gap:4px";
-      const rect = field.getBoundingClientRect();
-      panel.style.top = `${Math.round(rect.bottom + 6)}px`;
-      panel.style.left = `${Math.max(8, Math.round(rect.left))}px`;
-      panel.style.width = `${Math.max(240, Math.round(rect.width))}px`;
-      document.body.appendChild(panel);
-      return panel;
-    };
-
-    // Loading pill floats ABOVE the search field so it never covers the first result.
-    const ensureLoadingPill = (field) => {
-      removeLoadingPill();
-      pill = document.createElement("div");
-      pill.setAttribute("data-spig-fts-loading", "1");
-      pill.style.cssText = "position:fixed;z-index:2147482901;padding:4px 10px;border-radius:8px;background:var(--dsh-surface-elevated, #1e2025);border:1px solid var(--dsh-border, rgba(148,163,184,0.28));box-shadow:0 4px 14px rgba(0,0,0,0.4);color:var(--dsh-text, #e6e7ea);font-size:11.5px;opacity:0.94;pointer-events:none;white-space:nowrap";
-      pill.textContent = t("ftsSearching");
-      const rect = field.getBoundingClientRect();
-      pill.style.left = `${Math.max(8, Math.round(rect.left))}px`;
-      pill.style.top = `${Math.max(8, Math.round(rect.top) - 34)}px`;
-      document.body.appendChild(pill);
-    };
-
-    // Shell view filter (default/show/only), persisted by the shell's own view store.
-    const readArchivedFilter = () => {
-      try {
-        if (typeof window === "undefined" || !window.localStorage) return "default";
-        const raw = window.localStorage.getItem("dsh.workspace.view.v5");
-        if (!raw) return "default";
-        const parsed = JSON.parse(raw);
-        const cand = parsed && typeof parsed === "object"
-          ? (parsed.archivedFilter ?? parsed.state?.archivedFilter)
-          : undefined;
-        return cand === "show" || cand === "only" ? cand : "default";
-      } catch {
-        return "default";
-      }
-    };
-
-    const getArchiveInfo = () => {
-      const { sessions, workspaces } = getServices();
-      let archivedIds = [];
-      try {
-        const snap = workspaces?.list?.getSnapshot?.();
-        if (Array.isArray(snap?.archivedSessionIds)) archivedIds = snap.archivedSessionIds;
-      } catch {}
-      let byId = null;
-      try {
-        byId = sessions?.list?.getSnapshot?.()?.byId ?? null;
-      } catch {}
-      let currentId = null;
-      try {
-        if (byId) {
-          for (const row of Object.values(byId)) {
-            if ((row?.retainedBy?.mainView ?? 0) > 0) { currentId = row.id ?? null; break; }
-          }
-        }
-      } catch {}
-      return { archivedSet: new Set(archivedIds), filter: readArchivedFilter(), byId, currentId };
-    };
-
-    // Mirrors the shell's sessionVisible() plus the remote-search cwd rule
-    // (content search only covers sessions that have a cwd).
-    const isVisibleHit = (info, sid, cwd) => {
-      if (!sid) return false;
-      const summary = info.byId ? info.byId[sid] : null;
-      if (summary) {
-        if (summary.origin === "subagent") return false;
-        if (summary.blank && summary.id !== info.currentId) return false;
-      }
-      if (cwd !== undefined && (cwd === null || cwd === "")) return false;
-      if (info.filter === "only") return info.archivedSet.has(sid);
-      if (info.filter === "show") return true;
-      return !info.archivedSet.has(sid);
-    };
-
-    const fetchRpcPage = async (connection, query, cursor) => {
-      const payload = { query, limit: PAGE, ...(cursor ? { cursor } : {}) };
-      const res = await connection.rpc.call("/api", "spig-general.ftsSearch", payload);
-      const data = res && typeof res === "object" && "ok" in res ? (res.ok ? res.value : null) : res;
-      if (!data) {
-        const code = res?.error?.code;
-        const message = res?.error?.message || code || "search failed";
-        const err = new Error(code ? `${code}: ${message}` : message);
-        err.ftsCode = code || "";
-        throw err;
-      }
-      return { items: Array.isArray(data.items) ? data.items : [], nextCursor: data.nextCursor ?? null };
-    };
-
-    const fetchLegacyPage = async (sessions, query, signal) => {
-      if (!sessions || typeof sessions.search !== "function") {
-        throw new Error("sessions.search is unavailable");
-      }
-      const res = await sessions.search(query, signal);
-      const data = res && typeof res === "object" && "ok" in res ? (res.ok ? res.value : null) : res;
-      if (!data) {
-        const code = res?.error?.code;
-        const message = res?.error?.message || code || "search failed";
-        const err = new Error(code ? `${code}: ${message}` : message);
-        err.ftsCode = code || "";
-        throw err;
-      }
-      return {
-        items: Array.isArray(data.items) ? data.items : [],
-        nextCursor: null,
-        legacyHasMore: Boolean(data.hasMore ?? data.nextCursor),
-      };
-    };
-    // { header: { id, createdAt, cwd, ... }, live, persisted,
-    //   bestMatch: { sessionId, seq, type, time, surface, snippet } }
-    const hitSessionId = (item) => item?.bestMatch?.sessionId || item?.header?.id || item?.sessionId || item?.id || null;
-    const hitSnippet = (item) => {
-      const raw = String(item?.bestMatch?.snippet || item?.snippet || "");
-      return Array.from(raw).slice(0, 240).join("");
-    };
-
-    const resolveSessionTitle = (sessions, sid, item) => {
-      try {
-        const byId = sessions?.list?.getSnapshot?.()?.byId;
-        const row = byId && sid ? byId[sid] : null;
-        const candidate = row?.title || row?.sessionTitle || row?.name || row?.header?.title;
-        if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
-        const proj = row?.projection?.title || row?.projection?.sessionTitle;
-        if (typeof proj === "string" && proj.trim()) return proj.trim();
-      } catch {}
-      const cwd = item?.header?.cwd || "";
-      const base = String(cwd).split(/[/\\]/).filter(Boolean).pop();
-      if (base) return `${base} · ${String(sid || "").slice(0, 8)}`;
-      return sid ? `Session ${String(sid).slice(0, 8)}` : t("ftsUntitled");
-    };
-
-    const renderActive = (hostPanel) => {
-      const { sessions } = getServices();
-      const items = active ? active.items : [];
-      const shown = active ? Math.min(active.shown, items.length) : 0;
-      hostPanel.innerHTML = "";
-      if (shown === 0) {
-        const empty = document.createElement("div");
-        empty.style.cssText = "padding:8px;opacity:0.7";
-        empty.textContent = t("ftsNoResults");
-        hostPanel.appendChild(empty);
-        return;
-      }
-      for (const item of items.slice(0, shown)) {
-        const sid = hitSessionId(item);
-        const row = document.createElement("button");
-        row.type = "button";
-        row.style.cssText = "text-align:left;padding:6px 8px;border-radius:6px;border:none;background:transparent;color:inherit;cursor:pointer;display:flex;flex-direction:column;gap:2px";
-        row.addEventListener("mouseenter", () => { row.style.background = "rgba(148,163,184,0.14)"; });
-        row.addEventListener("mouseleave", () => { row.style.background = "transparent"; });
-        const title = document.createElement("div");
-        title.style.cssText = "font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis";
-        title.textContent = resolveSessionTitle(sessions, sid, item);
-        const snippet = document.createElement("div");
-        snippet.style.cssText = "font-size:11px;opacity:0.78;line-height:1.35;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden";
-        snippet.textContent = hitSnippet(item);
-        row.appendChild(title);
-        if (snippet.textContent) row.appendChild(snippet);
-        row.addEventListener("click", () => {
-          removePanel();
-          const { uiWorkspace } = getServices();
-          if (uiWorkspace && typeof uiWorkspace.openSession === "function" && sid) {
-            uiWorkspace.openSession({ sessionId: sid });
-          }
-        });
-        hostPanel.appendChild(row);
-      }
-      const footer = document.createElement("div");
-      footer.style.cssText = "display:flex;align-items:center;gap:8px;padding:4px 8px;font-size:11px;opacity:0.9";
-      const counter = document.createElement("span");
-      counter.style.cssText = "opacity:0.65";
-      counter.textContent = t("ftsShowing").replace("{n}", String(shown));
-      footer.appendChild(counter);
-      if (active && !active.exhausted) {
-        const moreBtn = document.createElement("button");
-        moreBtn.type = "button";
-        moreBtn.style.cssText = "margin-left:auto;padding:3px 10px;border-radius:6px;border:1px solid var(--dsh-border, rgba(148,163,184,0.3));background:transparent;color:inherit;font-size:11px;cursor:pointer";
-        moreBtn.textContent = active.loadingMore ? "…" : t("ftsShowMore");
-        moreBtn.disabled = active.loadingMore;
-        moreBtn.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          void showMore(active.query);
-        });
-        footer.appendChild(moreBtn);
-      } else if (active && active.via === "legacy" && active.legacyHasMore) {
-        const more = document.createElement("span");
-        more.style.cssText = "opacity:0.65;text-align:center";
-        more.textContent = t("ftsHasMore").replace("{n}", String(items.length));
-        footer.appendChild(more);
-      }
-      if (active && active.moreError) {
-        const errLine = document.createElement("span");
-        errLine.style.cssText = "color:#f87171;opacity:1";
-        errLine.textContent = active.moreError;
-        footer.appendChild(errLine);
-      }
-      hostPanel.appendChild(footer);
-    };
-
-    const renderSearchError = (hostPanel, message) => {
-      hostPanel.innerHTML = "";
-      const err = document.createElement("div");
-      err.style.cssText = "padding:8px;color:#f87171;line-height:1.4";
-      const disabled = /SEARCH_DISABLED|search is disabled/i.test(String(message || ""));
-      err.textContent = disabled ? t("ftsDisabled") : `${t("ftsError")}: ${message || "?"}`;
-      hostPanel.appendChild(err);
-    };
-
-    const appendPageItems = (pageItems, info) => {
-      let added = 0;
-      for (const item of pageItems) {
-        const sid = item?.sessionId ?? hitSessionId(item);
-        if (!sid || active.seen.has(sid)) continue;
-        active.seen.add(sid);
-        if (!isVisibleHit(info, sid, item?.cwd)) continue;
-        active.items.push(item);
-        added += 1;
-      }
-      return added;
-    };
-
-    const loadNextRpcPage = async (query, info) => {
-      const { connection } = getServices();
-      try {
-        const page = await fetchRpcPage(connection, query, active.cursor);
-        active.cursor = page.nextCursor;
-        if (!page.nextCursor) active.exhausted = true;
-        appendPageItems(page.items, info);
-      } catch (err) {
-        // The index generation moved under our cursor (live sessions keep
-        // writing); restart once from the first page instead of erroring.
-        if (/STALE_CURSOR/i.test(err?.message || "") && active.staleRestarts < 1) {
-          active.staleRestarts += 1;
-          active.cursor = null;
-          active.items = [];
-          active.seen = new Set();
-          const page = await fetchRpcPage(getServices().connection, query, null);
-          active.cursor = page.nextCursor;
-          if (!page.nextCursor) active.exhausted = true;
-          appendPageItems(page.items, info);
-          return;
-        }
-        throw err;
-      }
-    };
-
-    // Keep fetching (rpc path only) until `minVisible` visible hits or exhaustion.
-    const fillToVisible = async (query, info, minVisible) => {
-      let fetches = 0;
-      while (active && !active.exhausted && active.items.length < minVisible && fetches < MAX_REFILL_FETCHES) {
-        fetches += 1;
-        await loadNextRpcPage(query, info);
-      }
-    };
-
-    const showMore = async (query) => {
-      if (!active || active.loadingMore || active.exhausted || !panel || !panel.isConnected) return;
-      const hostPanel = panel;
-      active.loadingMore = true;
-      active.moreError = null;
-      renderActive(hostPanel);
-      try {
-        if (disposed || !active) return;
-        const token = active.token;
-        const isLive = () => !disposed && active && active.token === token;
-        const info = getArchiveInfo();
-        const target = active.shown + PAGE;
-        let fetches = 0;
-        while (isLive() && !active.exhausted && active.items.length < target && fetches < MAX_REFILL_FETCHES) {
-          fetches += 1;
-          await loadNextRpcPage(query, info);
-        }
-        if (!isLive()) return;
-        active.shown = active.exhausted ? active.items.length : Math.min(target, active.items.length);
-        active.loadingMore = false;
-        renderActive(hostPanel);
-      } catch (err) {
-        if (disposed || !active) return;
-        if (err && err.name === "AbortError") {
-          active.loadingMore = false;
-          return;
-        }
-        const message = err instanceof Error ? err.message : String(err);
-        active.moreError = message;
-        active.loadingMore = false;
-        renderActive(hostPanel);
-      }
-    };
-
-    const runSearch = async (field, query, token) => {
-      const isLive = () => !disposed && active && active.token === token;
-      const info = getArchiveInfo();
-      active = {
-        query, items: [], seen: new Set(), cursor: null,
-        exhausted: false, via: "rpc", shown: 0,
-        staleRestarts: 0, loadingMore: false, legacyHasMore: false, token,
-      };
-      ensureLoadingPill(field);
-      try {
-        const { sessions } = getServices();
-        let useLegacy = false;
-        try {
-          await loadNextRpcPage(query, info);
-        } catch (err) {
-          if (/SEARCH_DISABLED|search is disabled/i.test(err?.message || "")) throw err;
-          if (err?.ftsCode === "general/unavailable" || /unavailable|not found|no route|404/i.test(err?.message || "")) {
-            useLegacy = true;
-          } else {
-            throw err;
-          }
-        }
-        if (!isLive()) return;
-        if (useLegacy) {
-          active.via = "legacy";
-          abortCtrl = new AbortController();
-          const page = await fetchLegacyPage(sessions, query, abortCtrl.signal);
-          if (!isLive()) return;
-          active.exhausted = true;
-          active.legacyHasMore = page.legacyHasMore;
-          appendPageItems(page.items, info);
-          active.shown = active.items.length;
-        } else {
-          await fillToVisible(query, info, PAGE);
-          if (!isLive()) return;
-          active.shown = active.exhausted ? active.items.length : Math.min(PAGE, active.items.length);
-        }
-        if (!isLive()) return;
-        removeLoadingPill();
-        const hostPanel = ensurePanel(field);
-        renderActive(hostPanel);
-      } catch (err) {
-        if (!isLive()) return;
-        removeLoadingPill();
-        if (err && err.name === "AbortError") return;
-        const message = err instanceof Error ? err.message : String(err);
-        const code = err && typeof err === "object" && "code" in err ? String(err.code) : "";
-        const hostPanel = ensurePanel(field);
-        renderSearchError(hostPanel, code ? `${code}: ${message}` : message);
-      }
-    };
-
-    const onKeyDown = (event) => {
-      if (!isSearchField(event.target)) return;
-      if (event.key === "Escape") {
-        removePanel();
-        return;
-      }
-      if (event.key !== "Enter") return;
-      const field = event.target;
-      const query = field.value.trim();
-      if (!query) { removePanel(); return; }
-      event.preventDefault();
-      if (debounceTimer) window.clearTimeout(debounceTimer);
-      if (abortCtrl) abortCtrl.abort();
-      removeLoadingPill();
-      ensureLoadingPill(field);
-      // Fire immediately: no debounce on Enter. The host index may still be
-      // cold on the very first search; warmupFts() pre-opens it at page load.
-      void runSearch(field, query, {});
-    };
-
-    const onInput = (event) => {
-      if (!isSearchField(event.target)) return;
-      // Typing returns to local title filtering only.
-      removePanel();
-    };
-
-    const onOutsideClick = (event) => {
-      if (!panel) return;
-      if (event.target instanceof Node && (panel.contains(event.target) || isSearchField(event.target))) return;
-      removePanel();
-    };
-
-    document.addEventListener("keydown", onKeyDown, true);
-    document.addEventListener("input", onInput, true);
-    document.addEventListener("pointerdown", onOutsideClick, true);
-
-    return () => {
-      disposed = true;
-      removePanel();
-      document.removeEventListener("keydown", onKeyDown, true);
-      document.removeEventListener("input", onInput, true);
-      document.removeEventListener("pointerdown", onOutsideClick, true);
-    };
   }
 
   /* -------------------------------------------------------------------------- */
@@ -1167,7 +427,7 @@ function createGeneralConfigsClient(require) {
   /* -------------------------------------------------------------------------- */
   /* General Configs Settings Page                                              */
   /* -------------------------------------------------------------------------- */
-  function GeneralConfigsPage({ controller, connection, t, SubagentSection, useSessions }) {
+  function GeneralConfigsPage({ controller, connection, t }) {
     const [settings, setSettings] = useState(controller.getSettings());
     const [busyKey, setBusyKey] = useState(null);
     const [error, setError] = useState(null);
@@ -1281,7 +541,6 @@ function createGeneralConfigsClient(require) {
           }),
         ),
       ),
-      SubagentSection && h(SubagentSection, { useSessions }),
       // Context / Compaction
       h(CompactionSection, { connection, t }),
     );
@@ -1294,6 +553,7 @@ function createGeneralConfigsClient(require) {
     let settings = { sidebarBottom: { settingsGear: false } };
     const listeners = new Set();
     let gearFork = null;
+    let disposed = false;
     const notify = () => {
       for (const fn of listeners) fn(settings);
     };
@@ -1332,7 +592,7 @@ function createGeneralConfigsClient(require) {
 
     const refresh = async () => {
       const res = await connection.rpc.call("/api", "spig-general.get", {});
-      if (res && res.ok && res.value?.settings) {
+      if (!disposed && res && res.ok && res.value?.settings) {
         settings = res.value.settings;
         syncEffects(settings);
         notify();
@@ -1343,7 +603,7 @@ function createGeneralConfigsClient(require) {
     const update = async (patch) => {
       const res = await connection.rpc.call("/api", "spig-general.update", patch);
       if (!res || !res.ok) throw new Error(res?.error?.message ?? "Failed to update general configs");
-      if (res.value?.settings) {
+      if (!disposed && res.value?.settings) {
         settings = res.value.settings;
         syncEffects(settings);
         notify();
@@ -1352,6 +612,8 @@ function createGeneralConfigsClient(require) {
     };
 
     const dispose = () => {
+      disposed = true;
+      listeners.clear();
       if (gearFork) { const fork = gearFork; gearFork = null; try { fork.dispose?.(); } catch {} }
     };
 
@@ -1364,39 +626,7 @@ function createGeneralConfigsClient(require) {
     };
   }
 
-  function mountSessionSearch(ctx) {
-    const connection = ctx.get("connection");
-    const t = ctx.get("locale").bind(NS);
-    let sessionsSvc = null;
-    let uiWorkspaceSvc = null;
-    let workspacesSvc = null;
-
-    // Capture optional client services via Cordis inject without blocking apply()
-    ctx.inject(["sessions"], (sCtx) => {
-      sessionsSvc = sCtx.get("sessions");
-      sCtx.effect(() => () => { sessionsSvc = null; });
-    });
-    ctx.inject(["uiWorkspace"], (wCtx) => {
-      uiWorkspaceSvc = wCtx.get("uiWorkspace");
-      wCtx.effect(() => () => { uiWorkspaceSvc = null; });
-    });
-    ctx.inject(["workspaces"], (wsCtx) => {
-      workspacesSvc = wsCtx.get("workspaces");
-      wsCtx.effect(() => () => { workspacesSvc = null; });
-    });
-
-    const getServices = () => ({
-      sessions: sessionsSvc ?? ctx.get?.("sessions") ?? ctx.root?.get?.("sessions"),
-      uiWorkspace: uiWorkspaceSvc ?? ctx.get?.("uiWorkspace") ?? ctx.root?.get?.("uiWorkspace"),
-      workspaces: workspacesSvc ?? ctx.get?.("workspaces") ?? ctx.root?.get?.("workspaces"),
-      connection,
-    });
-
-    ctx.effect(() => installInSessionFind(), "spig: in-session find");
-    ctx.effect(() => installSidebarEnterSearch(ctx, t, getServices), "spig: session content search");
-  }
-
-  function mountInToolkit(ctx, connection, SubagentSection) {
+  function mountInToolkit(ctx, connection) {
     ctx.effect(() => ctx.locale.register(NS, LOCALES), "spig-dsh-toolkit:general-configs locales");
     const t = ctx.locale.bind(NS);
     const controller = createGeneralConfigsController(ctx, connection, t);
@@ -1408,7 +638,7 @@ function createGeneralConfigsClient(require) {
       id: "spig-toolkit",
       order: 85,
       label: () => t("nav"),
-      inject: () => ({ controller, connection, t, SubagentSection }),
+      inject: () => ({ controller, connection, t }),
     }, GeneralConfigsPage));
 
     controller.refresh().catch((err) => {
@@ -1421,7 +651,6 @@ function createGeneralConfigsClient(require) {
     name: "spig-dsh-toolkit:client:general-configs",
     inject: ["slots", "connection", "locale"],
     mountInToolkit,
-    mountSessionSearch,
     apply(ctx) {
       mountInToolkit(ctx, ctx.get("connection"));
     },

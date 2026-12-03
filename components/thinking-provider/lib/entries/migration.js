@@ -648,6 +648,10 @@ function installLegacyMigration(ctx, files = defaultFiles(ctx)) {
 					await settleEmpty(fresh);
 					return;
 				}
+				if (!before?.signature || fresh.signature !== before.signature) {
+					await arm(fresh);
+					return;
+				}
 				const lastResult = await inScope(() => applyLegacyMigration({
 					settings,
 					ns,

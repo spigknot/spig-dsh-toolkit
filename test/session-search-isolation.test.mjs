@@ -20,11 +20,7 @@ test('activating the toolkit does not replace the web SessionController query pr
   'bundle enable/disable must not reconfigure or add a global sessionQuery provider');
 });
 
-test('toolkit content search keeps its first-search index in a private sessionQuery scope', () => {
-  const owner = insertedRows(patches).find(row => row.config?.some?.(child => child.name === 'spig-dsh-toolkit'));
-  assert.equal(owner?.name, 'cordis:group');
-  assert.equal(owner?.group, true);
-  assert.equal(owner?.isolate?.sessionQuery, true);
-  const search = owner.config.find(row => row.name === '@deepseek-ai/dsh-session-query-sqlite');
-  assert.equal(search?.config?.openAt, 'first-search');
+test('bundle exposes only its orchestrator: search has no independently toggleable loader row', () => {
+  assert.deepEqual(insertedRows(patches).map(row => row.name), ['spig-dsh-toolkit']);
+  assert.equal(insertedRows(patches)[0].config?.length, undefined);
 });

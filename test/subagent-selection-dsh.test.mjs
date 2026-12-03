@@ -261,8 +261,10 @@ if (executable) {
       assert.equal(requests.size, beforeCount);
       modelInfo.set(PINNED.provider, PINNED.model);
 
-      // Clearing back to inherit returns delegations to the parent route.
-      await store.set(parentId, null);
+      // Disabling the policy (not clearing its persisted choice) keeps existing
+      // native consumers alive and immediately returns the parent route.
+      await fibers.at(-1).dispose();
+      assert.equal(store.get(parentId).model, PINNED.model);
       const inheritedRun = await runPair(parent, [['spawn', 'subagent'], ['fork', 'subagent_fork']], 'inherit-again');
       for (const provider of ['spawn', 'fork']) {
         const { request: req } = inheritedRun.get(provider);

@@ -15,7 +15,7 @@ const register = (event = 'antigravity-register:ok', fields = {}) => ({
 	event, component: 'subscriptions', provider: 'antigravity', mountId: 'adapter', pid: process.pid, code: fingerprint, ...fields,
 });
 const recovery = (event = 'recovery:installed', fields = {}) => ({
-	event, component: 'general-configs', provider: 'antigravity', mountId: 'recovery', pid: process.pid, code: fingerprint, ...fields,
+	event, component: 'subscriptions', provider: 'antigravity', mountId: 'recovery', pid: process.pid, code: fingerprint, ...fields,
 });
 
 async function runCheck(t, current, rotated) {
@@ -39,7 +39,7 @@ function assertStatus(result, exitCode, status) {
 	assert.match(result.stdout, new RegExp(`^LIVE PARITY: ${status}\\b`, 'mu'));
 }
 
-test('--check-live rejects a register:ok without the General Configs handler', async (t) => {
+test('--check-live rejects a register:ok without the Subscriptions recovery handler', async (t) => {
 	assertStatus(await runCheck(t, [register()]), 2, 'UNKNOWN');
 });
 
@@ -51,7 +51,7 @@ test('--check-live rejects a matching adapter after its unmount', async (t) => {
 	assertStatus(await runCheck(t, [register(), recovery(), register('antigravity-unmount')]), 2, 'UNKNOWN');
 });
 
-test('--check-live rejects recovery after the General Configs disposer runs', async (t) => {
+test('--check-live rejects recovery after the Subscriptions disposer runs', async (t) => {
 	assertStatus(await runCheck(t, [register(), recovery(), recovery('recovery:disposed')]), 2, 'UNKNOWN');
 });
 
@@ -105,7 +105,7 @@ test('fingerprint changes when either General Configs owner file changes', async
 	}
 });
 
-test('General Configs journals recovery only when its actual handler is installed and disposed', async (t) => {
+test('Antigravity registration owns recovery, independent of General Configs', async (t) => {
 	const { flushLifecycleLogs } = await import('../components/subscriptions/lib/lifecycle-journal.js');
 	const { generalConfigsComponent } = await import('../src/components/general-configs.js');
 	const dir = await mkdtemp(join(tmpdir(), 'spig-parity-owner-'));
@@ -127,12 +127,18 @@ test('General Configs journals recovery only when its actual handler is installe
 	});
 	const effects = [];
 	const active = new Set();
-	generalConfigsComponent.hostPlugin.apply({
+	const context = {
 		effect(factory) { effects.push(factory); },
 		on(event) { active.add(event); return () => active.delete(event); },
 		inject() {},
-	}, { statePath: join(dir, 'config.json') });
-	const disposers = effects.map((effect) => effect());
+		reflect: { provide() {} },
+	};
+	generalConfigsComponent.hostPlugin.apply(context, { statePath: join(dir, 'config.json') });
+	const disposers = effects.splice(0).map((effect) => effect());
+	assert.ok(!active.has('agent/request-error'), 'General Configs alone must not mount Antigravity');
+	const { installAdapterRecovery } = await import('../components/subscriptions/lib/antigravity-cli-recovery.js');
+	installAdapterRecovery(context, () => {});
+	disposers.push(...effects.splice(0).map(effect => effect()));
 	assert.ok(active.has('agent/request-error'));
 	await flushLifecycleLogs();
 	const { readFile } = await import('node:fs/promises');
@@ -142,7 +148,7 @@ test('General Configs journals recovery only when its actual handler is installe
 	})).trim().split('\n').filter(Boolean).map(JSON.parse);
 	const [installed] = await entries();
 	assert.equal(installed?.event, 'recovery:installed');
-	assert.equal(installed.component, 'general-configs');
+	assert.equal(installed.component, 'subscriptions');
 	assert.equal(installed.provider, 'antigravity');
 	assert.equal(installed.code.combined, fingerprint.combined);
 	disposers.forEach((dispose) => dispose());
@@ -168,7 +174,7 @@ test('--check-live reports drift from either live owner, ignoring unrelated fing
 });
 
 test('--check-live rejects recovery from another owner, provider or PID', async (t) => {
-	for (const fields of [{ component: 'subscriptions' }, { provider: 'codex' }, { pid: process.pid + 1 }]) {
+	for (const fields of [{ component: 'general-configs' }, { provider: 'codex' }, { pid: process.pid + 1 }]) {
 		await t.test(JSON.stringify(fields), async (t) => {
 			assertStatus(await runCheck(t, [register(), recovery(undefined, fields)]), 2, 'UNKNOWN');
 		});

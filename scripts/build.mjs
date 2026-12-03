@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { computeBuildIdentity } from "../src/core/build-identity.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, "..");
@@ -51,20 +52,35 @@ const CLIENT_COMPONENTS = [
     factoryFn: "createSubagentSelectionClient",
   },
   {
+    id: "session-search",
+    path: join(root, "src", "client", "session-search-client.js"),
+    parts: ["search-global.js", "search-find-view.js", "search-find.js", "search-driver.js"],
+    kind: "inline-factory",
+    factoryFn: "createSessionSearchClient",
+  },
+  {
     id: "general-configs",
     path: join(root, "src", "client", "general-configs-client.js"),
     kind: "inline-factory",
     factoryFn: "createGeneralConfigsClient",
   },
+  {
+    id: "archive-manager",
+    path: join(root, "src", "client", "archive-manager-client.js"),
+    kind: "inline-factory",
+    factoryFn: "createArchiveManagerClient",
+  },
 ];
 
 export function buildClientBundle() {
   const toolkitClientSrc = readFileSync(join(root, "src", "client", "toolkit-client.js"), "utf8");
+  const identity = computeBuildIdentity(root);
 
   const inlineSources = [];
   const factoryEntries = CLIENT_COMPONENTS.map((entry) => {
     const raw = readFileSync(entry.path, "utf8");
     if (entry.kind === "inline-factory") {
+      for (const part of entry.parts ?? []) inlineSources.push(readFileSync(join(dirname(entry.path), part), "utf8"));
       inlineSources.push(raw);
       return `  ${JSON.stringify(entry.id)}: ${entry.factoryFn}`;
     }
@@ -85,10 +101,13 @@ const TOOLKIT_CLIENT_FACTORIES = {
 ${factoryEntries.join(",\n")}
 };
 
-const toolkitExports = createToolkitClient(require, TOOLKIT_CLIENT_FACTORIES);
+const TOOLKIT_CLIENT_IDENTITY = ${JSON.stringify({ version: identity.version, buildId: identity.buildId })};
+const toolkitExports = createToolkitClient(require, TOOLKIT_CLIENT_FACTORIES, TOOLKIT_CLIENT_IDENTITY);
 exports.name = toolkitExports.name;
 exports.inject = toolkitExports.inject;
 exports.apply = toolkitExports.apply;
+exports.version = TOOLKIT_CLIENT_IDENTITY.version;
+exports.buildId = TOOLKIT_CLIENT_IDENTITY.buildId;
 module.exports = exports;
 return module.exports;
 } });

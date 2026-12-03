@@ -120,6 +120,84 @@ test("ComponentStateStore persists toggles across restarts and handles corrupt f
   }
 });
 
+test("ComponentStateStore keeps last confirmed state when persistence fails", async () => {
+  const dir = makeTempDir();
+  const filePath = join(dir, "components.json");
+  try {
+    const store = new ComponentStateStore({ filePath, defaults: { demo: false, other: true } });
+    assert.equal(store.isEnabled("demo"), false);
+    const failing = Object.assign(new Error("disk full"), { code: "ENOSPC" });
+    store._persistState = async () => { throw failing; };
+    await assert.rejects(store.setEnabled("demo", true), /disk full/);
+    // Memory, snapshot and disk all keep the last confirmed value.
+    assert.equal(store.isEnabled("demo"), false);
+    assert.deepEqual(store.snapshot(), { demo: false, other: true });
+    assert.throws(() => readFileSync(filePath, "utf8"), /ENOENT/);
+    // Recovery without restart once the disk is writable again.
+    delete store._persistState;
+    await store.setEnabled("demo", true);
+    assert.equal(store.isEnabled("demo"), true);
+    const reopened = new ComponentStateStore({ filePath, defaults: { demo: false, other: true } });
+    assert.equal(reopened.isEnabled("demo"), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("failed toggle leaves fork mounted, disk and status untouched", async () => {
+  const dir = makeTempDir();
+  const filePath = join(dir, "components.json");
+  try {
+    const { components } = createFakeComponents();
+    const registry = createComponentRegistry(components);
+    const store = new ComponentStateStore({ filePath, defaults: registry.defaults() });
+    const { ctx, mounted } = createMockCordisContext();
+    const manager = new ToolkitComponentManager(ctx, {}, { registry, store });
+    manager.mountEnabled();
+    assert.equal(mounted.size, 2);
+    store._persistState = async () => { throw Object.assign(new Error("disk full"), { code: "ENOSPC" }); };
+    await assert.rejects(manager.setEnabled("subscriptions", false), /disk full/);
+    assert.equal(mounted.size, 2, "a refused write must not touch the running fork");
+    assert.equal(mounted.has("spig-dsh-toolkit:subscriptions"), true);
+    const st = manager.statusOf("subscriptions");
+    assert.equal(st.enabled, true);
+    assert.equal(st.active, true);
+    const reopened = new ComponentStateStore({ filePath, defaults: registry.defaults() });
+    assert.equal(reopened.isEnabled("subscriptions"), true);
+    // The toggle chain is not poisoned: the next valid toggle works.
+    delete store._persistState;
+    const s1 = await manager.setEnabled("subscriptions", false);
+    assert.equal(s1.enabled, false);
+    assert.equal(s1.active, false);
+    assert.equal(mounted.size, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("newer state versions are ignored without overwriting the file", async () => {
+  const dir = makeTempDir();
+  const filePath = join(dir, "components.json");
+  try {
+    const original = JSON.stringify({ version: 999, components: { demo: true } });
+    writeFileSync(filePath, original, "utf8");
+    const warnings = [];
+    const store = new ComponentStateStore({
+      filePath,
+      defaults: { demo: false },
+      onWarn: (msg) => warnings.push(msg),
+    });
+    assert.equal(store.isEnabled("demo"), false);
+    assert.equal(warnings.length, 1);
+    assert.equal(readFileSync(filePath, "utf8"), original);
+    await store.setEnabled("demo", true);
+    assert.equal(JSON.parse(readFileSync(filePath, "utf8")).version, 1);
+    assert.equal(store.isEnabled("demo"), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("ToolkitComponentManager supports both active, single active, all disabled, and dynamic toggles", async () => {
   const dir = makeTempDir();
   const filePath = join(dir, "components.json");
@@ -162,6 +240,27 @@ test("ToolkitComponentManager supports both active, single active, all disabled,
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('queued disable/enable waits for asynchronous cleanup before reusing the provider', async () => {
+  const registry = createComponentRegistry(createFakeComponents().components);
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let count = 0;
+  const store = { isEnabled: () => true, async setEnabled() {} };
+  const manager = new ToolkitComponentManager({ plugin() {
+    count++;
+    return { async dispose() { started.resolve(); await release.promise; } };
+  } }, {}, { registry, store, logger: {} });
+  manager.mountEnabled();
+  const off = manager.setEnabled('subscriptions', false);
+  await started.promise;
+  const on = manager.setEnabled('subscriptions', true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(count, 2, 'the old provider still owns asynchronous resources');
+  release.resolve();
+  await Promise.all([off, on]);
+  assert.equal(count, 3);
 });
 
 test("ToolkitComponentManager detects legacy plugin conflict and skips duplicate mount", async () => {
@@ -260,28 +359,17 @@ test("built lib/client.js loads via window.__ModuleLoader__ and exports apply/in
   assert.equal(typeof exportsObj.apply, "function");
 });
 
-test("GeneralConfigsStore persists sidebarBottom sub-toggles atomically and defaults to false", async () => {
+test("GeneralConfigsStore ignores legacy sessionSearch preferences and preserves the gear", async () => {
   const dir = makeTempDir();
   const filePath = join(dir, "general-configs.json");
   try {
     const store1 = new GeneralConfigsStore({ filePath });
-    assert.deepEqual(store1.snapshot(), {
-      sidebarBottom: { sessionSearch: false, settingsGear: false },
-    });
-
-    await store1.update({ sidebarBottom: { sessionSearch: true, settingsGear: true } });
+    assert.deepEqual(store1.snapshot(), { sidebarBottom: { settingsGear: false } });
+    writeFileSync(filePath, JSON.stringify({ version: 1, settings: { sidebarBottom: { sessionSearch: true, settingsGear: true } } }));
     const store2 = new GeneralConfigsStore({ filePath });
-    assert.deepEqual(store2.snapshot(), {
-      sidebarBottom: { sessionSearch: true, settingsGear: true },
-    });
-
-    // A pre-split file may still carry unknown keys: they are ignored on
-    // load and dropped on the next save, never an error.
-    await store2.update({ sidebarBottom: { sessionSearch: true, settingsGear: true, extraKey: 1 } });
-    const legacy = new GeneralConfigsStore({ filePath });
-    assert.deepEqual(legacy.snapshot(), {
-      sidebarBottom: { sessionSearch: true, settingsGear: true },
-    });
+    assert.deepEqual(store2.snapshot(), { sidebarBottom: { settingsGear: true } });
+    await store2.update({ sidebarBottom: { sessionSearch: true, settingsGear: true } });
+    assert.deepEqual(JSON.parse(readFileSync(filePath)).settings, { sidebarBottom: { settingsGear: true } });
 
     const deps = {
       store: store2,
@@ -289,7 +377,7 @@ test("GeneralConfigsStore persists sidebarBottom sub-toggles atomically and defa
     };
     const res = await dispatchGeneralRpc(deps, "get", {});
     assert.equal(res.ok, true);
-    assert.equal(res.value.settings.sidebarBottom.sessionSearch, true);
+    assert.deepEqual(res.value.settings.sidebarBottom, { settingsGear: true });
 
     const upd = await dispatchGeneralRpc(deps, "update", { sidebarBottom: { settingsGear: true } });
     assert.equal(upd.ok, true);
@@ -298,52 +386,9 @@ test("GeneralConfigsStore persists sidebarBottom sub-toggles atomically and defa
     const bad = await dispatchGeneralRpc(deps, "nope", {});
     assert.equal(bad.ok, false);
 
-    const sessionQuery = {
-      calls: [],
-      async searchSessions(request) {
-        this.calls.push(request);
-        return {
-          items: [
-            { header: { id: "s1", cwd: "C:\\a" }, bestMatch: { snippet: "hit one" } },
-            { header: { id: "s2" }, bestMatch: { snippet: "hit two" } },
-          ],
-          nextCursor: "cursor-1",
-        };
-      },
-    };
-    const fts = await dispatchGeneralRpc({ ...deps, sessionQuery: () => sessionQuery }, "ftsSearch", { query: "pequena" });
-    assert.equal(fts.ok, true);
-    assert.deepEqual(fts.value.items, [
-      { sessionId: "s1", snippet: "hit one", cwd: "C:\\a" },
-      { sessionId: "s2", snippet: "hit two", cwd: null },
-    ]);
-    assert.equal(fts.value.nextCursor, "cursor-1");
-    assert.equal(sessionQuery.calls.length, 1);
-    assert.equal(sessionQuery.calls[0].query, "pequena");
-    assert.equal(sessionQuery.calls[0].limit, 10);
-    assert.deepEqual(sessionQuery.calls[0].eventFilters, [
-      { kind: "type", values: ["user/message", "assistant/message"] },
-      { kind: "surface", values: ["current"] },
-    ]);
-
-    const ftsPaged = await dispatchGeneralRpc({ ...deps, sessionQuery: () => sessionQuery }, "ftsSearch", { query: "pequena", limit: 5, cursor: "cursor-1" });
-    assert.equal(ftsPaged.ok, true);
-    assert.equal(sessionQuery.calls[1].limit, 5);
-    assert.equal(sessionQuery.calls[1].cursor, "cursor-1");
-
-    const ftsEmpty = await dispatchGeneralRpc({ ...deps, sessionQuery: () => sessionQuery }, "ftsSearch", { query: "   " });
-    assert.equal(ftsEmpty.ok, false);
-
-    const ftsBadLimit = await dispatchGeneralRpc({ ...deps, sessionQuery: () => sessionQuery }, "ftsSearch", { query: "x", limit: 101 });
-    assert.equal(ftsBadLimit.ok, false);
-
-    const ftsNoService = await dispatchGeneralRpc(deps, "ftsSearch", { query: "x" });
-    assert.equal(ftsNoService.ok, false);
-    assert.equal(ftsNoService.error.code, "general/unavailable");
-    assert.deepEqual(ftsNoService.error.details, {});
+    const legacy = await dispatchGeneralRpc(deps, "ftsSearch", { query: "termo" });
+    assert.equal(legacy.error.code, "general/not-found", "General Configs no longer processes session content");
     assert.deepEqual(bad.error.details, {});
-    assert.deepEqual(ftsEmpty.error.details, {});
-    assert.deepEqual(ftsBadLimit.error.details, {});
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -358,7 +403,47 @@ import {
 } from "../components/subscriptions/lib/providers/rate-limit.js";
 
 test("DEFAULT_COMPONENTS lists only toggleable components", () => {
-  assert.deepEqual(DEFAULT_COMPONENTS.map((c) => c.id), ["subscriptions", "thinking-provider", "session-search"]);
+  assert.deepEqual(createComponentRegistry(DEFAULT_COMPONENTS).defaults(), {
+    subscriptions: true, 'thinking-provider': true, 'session-search': false,
+    'general-configs': true, 'subagent-selection': true, 'archive-manager': false,
+  });
+});
+
+test('disabled host features never create forks, and toggles keep the same controller', async (t) => {
+  const dir = makeTempDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const statePath = join(dir, 'components.json');
+  writeFileSync(statePath, JSON.stringify(Object.fromEntries(DEFAULT_COMPONENTS.map(c => [c.id, false]))));
+  const forks = [];
+  const { apply } = await import('../lib/index.js');
+  const manager = apply({ inject() {}, effect() {}, plugin(p) { forks.push(p.name); return { dispose() {} }; }, logger: {} }, { statePath });
+  assert.deepEqual(forks, []);
+  for (const id of ['general-configs', 'subagent-selection']) {
+    await manager.setEnabled(id, true);
+    assert.equal(manager.statusOf(id).active, true);
+    await manager.setEnabled(id, false);
+  }
+  assert.deepEqual(forks, ['spig-dsh-toolkit:general-configs', 'spig-dsh-toolkit:subagent-selection']);
+});
+
+test('actual toolkit entry successfully activates under Cordis with every feature off', async (t) => {
+  const { Context } = await import('@deepseek-ai/cordis');
+  const entry = await import('../lib/index.js');
+  const dir = makeTempDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const statePath = join(dir, 'components.json');
+  writeFileSync(statePath, JSON.stringify(Object.fromEntries(DEFAULT_COMPONENTS.map(c => [c.id, false]))));
+  const root = new Context();
+  t.after(() => root.fiber.dispose());
+  const fiber = root.plugin(entry, { statePath });
+  await fiber.await();
+});
+
+test('components link to their registered client settings sections', () => {
+  const registry = createComponentRegistry(DEFAULT_COMPONENTS);
+  assert.equal(registry.get('general-configs').settingsSectionId, 'spig-toolkit');
+  assert.equal(registry.get('subagent-selection').settingsSectionId, 'spig-subagent-selection');
+  assert.equal(registry.get('archive-manager').settingsSectionId, 'spig-archive-manager');
 });
 
 test("quota waits fail fast by default: disclosed resets past 2 min end the turn", () => {

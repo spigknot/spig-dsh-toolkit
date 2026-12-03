@@ -1,0 +1,64 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>spig native sidebar</title></head>
+<body>
+<aside id="spig-shell"><div id="root"></div></aside>
+<div id="spig-result" data-result=""></div>
+<script>
+var process = { env: { NODE_ENV: 'production' } };
+var __spigMods = {};
+function require(name) {
+  if (Object.prototype.hasOwnProperty.call(__spigMods, name)) return __spigMods[name];
+  throw new Error('no module: ' + name);
+}
+window.__ModuleLoader__ = { load: function (entry) { window.__spigEntry = entry; } };
+window.__spigEarlyErrors = [];
+window.addEventListener('error', function (e) { var t = e && e.target && e.target.src ? ' src=' + e.target.src.split('/').slice(-1)[0] : ''; window.__spigEarlyErrors.push(String((e && e.message) || e) + ' @' + ((e && e.filename) || '?') + ':' + ((e && e.lineno) || '?') + t); });
+window.addEventListener('unhandledrejection', function (e) { window.__spigEarlyErrors.push('unhandled: ' + String((e && e.reason && (e.reason.stack || e.reason)) || e.reason || e)); });
+</script>
+<script>
+window.__spigBoot = (function () {
+  var FILES = {
+    'react': '%%REACT%%',
+    'scheduler': '%%SCHEDULER%%',
+    'react/jsx-runtime': '%%JSX%%',
+    'react-dom': '%%REACTDOMCORE%%',
+    'react-dom/client': '%%REACTDOM%%',
+  };
+  var ORDER = ['react', 'scheduler', 'react/jsx-runtime', 'react-dom', 'react-dom/client'];
+  function loadCJS(url) {
+    return fetch(url).then(function (r) {
+      if (!r.ok) throw new Error('fetch failed: ' + url);
+      return r.text();
+    }).then(function (code) {
+      var module = { exports: {} };
+      var fn = new Function('module', 'exports', 'require', code);
+      fn(module, module.exports, require);
+      return module.exports;
+    });
+  }
+  var chain = Promise.resolve();
+  ORDER.forEach(function (name) {
+    chain = chain.then(function () {
+      return loadCJS(FILES[name]).then(function (mod) { __spigMods[name] = mod; });
+    });
+  });
+  return chain.then(function () {
+    window.React = __spigMods['react'];
+    window.ReactDOM = __spigMods['react-dom/client'];
+  });
+})();
+</script>
+<script>
+window.__spigBoot.then(function () {
+  var scripts = ['%%BUNDLE%%', '%%PLUGIN%%', '%%HARNESS%%'];
+  (function next(i) {
+    if (i >= scripts.length) return;
+    var s = document.createElement('script');
+    s.src = scripts[i];
+    s.onload = function () { next(i + 1); };
+    s.onerror = function () { window.__spigEarlyErrors.push('script load failed: ' + scripts[i]); };
+    document.head.appendChild(s);
+  })(0);
+}).catch(function (e) { window.__spigEarlyErrors.push('boot: ' + (e && e.stack || e)); });
+</script>
+</body></html>

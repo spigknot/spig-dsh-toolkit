@@ -1,4 +1,5 @@
 import { detectLegacyConflict } from "./conflict-detector.js";
+import { getDefaultBuildIdentity } from "./build-identity.js";
 
 /**
  * Orchestrates mounting and unmounting of independent toolkit components
@@ -11,16 +12,62 @@ import { detectLegacyConflict } from "./conflict-detector.js";
  * - Individual component settings remain untouched when toggled off.
  */
 export class ToolkitComponentManager {
-  constructor(ctx, config, { registry, store, conflictDetector = detectLegacyConflict, logger } = {}) {
+  constructor(ctx, config, { registry, store, conflictDetector = detectLegacyConflict, logger, identity = getDefaultBuildIdentity() } = {}) {
     this.ctx = ctx;
     this.config = config ?? {};
     this.registry = registry;
     this.store = store;
     this.conflictDetector = conflictDetector;
     this.logger = logger ?? ctx?.logger ?? console;
+    this.identity = identity;
     this.forks = new Map();
     this.errors = new Map();
     this.conflicts = new Map();
+    this.changes = Promise.resolve();
+    this.closed = false;
+    this.revision = 0;
+    this._listeners = new Set();
+    this._lastDigest = "";
+    this._emitScheduled = false;
+    this._eventDisposers = [];
+    if (typeof this.ctx?.on === "function") {
+      for (const eventName of ["internal/service", "internal/status"]) {
+        const off = this.ctx.on(eventName, () => this._scheduleEmit());
+        if (typeof off === "function") this._eventDisposers.push(off);
+      }
+    }
+  }
+
+  subscribe(listener) {
+    if (typeof listener !== "function") return () => {};
+    this._listeners.add(listener);
+    return () => { this._listeners.delete(listener); };
+  }
+
+  _statusDigest(components) {
+    return JSON.stringify(components.map((c) => [c.id, c.enabled, c.active, c.state, c.error, Boolean(c.conflict)]));
+  }
+
+  _scheduleEmit() {
+    if (this.closed || this._emitScheduled) return;
+    this._emitScheduled = true;
+    queueMicrotask(() => {
+      this._emitScheduled = false;
+      this._emitIfChanged();
+    });
+  }
+
+  _emitIfChanged() {
+    if (this.closed) return;
+    const components = this.registry.list().map((component) => this.statusOf(component.id));
+    const digest = this._statusDigest(components);
+    if (digest === this._lastDigest) return;
+    this._lastDigest = digest;
+    this.revision += 1;
+    const snapshot = { revision: this.revision, components };
+    for (const listener of [...this._listeners]) {
+      try { listener(snapshot); } catch {}
+    }
   }
 
   /** Mount all components that are currently enabled and conflict-free. */
@@ -30,6 +77,7 @@ export class ToolkitComponentManager {
         this._mountComponent(component);
       }
     }
+    this._emitIfChanged();
   }
 
   _mountComponent(component) {
@@ -60,13 +108,13 @@ export class ToolkitComponentManager {
     }
   }
 
-  _unmountComponent(id) {
+  async _unmountComponent(id) {
     const fork = this.forks.get(id);
     if (!fork) return;
     this.forks.delete(id);
     this.errors.delete(id);
     try {
-      fork.dispose?.();
+      await fork.dispose?.();
       this.logger.info?.(`[spig-dsh-toolkit] unmounted component "${id}"`);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -75,18 +123,31 @@ export class ToolkitComponentManager {
     }
   }
 
-  async setEnabled(id, enabled) {
+  setEnabled(id, enabled) {
+    const change = this.changes.then(() => this._setEnabled(id, enabled));
+    this.changes = change.catch(() => {});
+    return change;
+  }
+
+  async _setEnabled(id, enabled) {
+    if (this.closed) throw new Error('toolkit controller disposed');
     const component = this.registry.get(id);
     if (!component) {
       throw new Error(`unknown toolkit component "${id}"`);
     }
     await this.store.setEnabled(id, enabled);
+    if (this.closed) throw new Error('toolkit controller disposed');
     if (enabled) {
       this._mountComponent(component);
+      // Join an in-flight activation, not future injections: Cordis await()
+      // settles immediately for a pending fiber that has no lifecycle work.
+      try { await this.forks.get(id)?.await?.(); }
+      catch (error) { this.errors.set(id, error instanceof Error ? error.message : String(error)); }
     } else {
-      this._unmountComponent(id);
+      await this._unmountComponent(id);
       this.conflicts.delete(id);
     }
+    this._emitIfChanged();
     return this.statusOf(id);
   }
 
@@ -94,10 +155,23 @@ export class ToolkitComponentManager {
     const component = this.registry.get(id);
     if (!component) return undefined;
     const enabled = this.store.isEnabled(id);
-    const active = this.forks.has(id);
+    const fork = this.forks.get(id);
+    // Cordis FiberState is an inlined TypeScript enum (ACTIVE = 2).
+    // A retained fiber waiting for an injection has not mounted the feature.
+    const active = !!fork && (fork.state === undefined || fork.state === 2);
     const conflict = enabled && !active
       ? (this.conflicts.get(id) ?? this.conflictDetector(this.ctx, component))
       : this.conflictDetector(this.ctx, component);
+    const error = this.errors.get(id) ?? null;
+    const state = !enabled
+      ? "disabled"
+      : conflict.hasConflict
+        ? "conflict"
+        : error !== null
+          ? "failed"
+          : active
+            ? "active"
+            : "waiting";
     return {
       id: component.id,
       title: component.title,
@@ -105,20 +179,26 @@ export class ToolkitComponentManager {
       settingsSectionId: component.settingsSectionId ?? null,
       enabled,
       active,
+      state,
       conflict: conflict.hasConflict ? conflict : null,
-      error: this.errors.get(id) ?? null,
+      error,
     };
   }
 
   status() {
     return {
+      revision: this.revision,
+      identity: this.identity ? { version: this.identity.version, buildId: this.identity.buildId } : null,
       components: this.registry.list().map((component) => this.statusOf(component.id)),
     };
   }
 
   disposeAll() {
-    for (const id of [...this.forks.keys()]) {
-      this._unmountComponent(id);
+    this.closed = true;
+    while (this._eventDisposers.length) {
+      try { this._eventDisposers.pop()(); } catch {}
     }
+    this._listeners.clear();
+    return Promise.all([this.changes, ...[...this.forks.keys()].map(id => this._unmountComponent(id))]);
   }
 }

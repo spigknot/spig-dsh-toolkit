@@ -498,5 +498,14 @@ function createSubagentSelectionClient(require, Slider) {
     return Slider ? require("react").createElement(LocalizedSection, props) : null;
   }
 
-  return { Section, mountLocales, mainSessionId, createCatalogSource, createPreferenceStore, sliderState, unavailableSelection };
+  function apply(ctx) {
+    mountLocales(ctx);
+    const t = ctx.locale.bind(namespace);
+    ctx.slots.inject("settings.section", () => ctx.slots.register({
+      name: "settings.section", id: "spig-subagent-selection", order: 86,
+      label: () => t("title"), inject: () => ({ ctx, connection: ctx.get("connection") }),
+    }, Section));
+  }
+
+  return { inject: ["slots", "connection", "locale"], apply, Section, mountLocales, mainSessionId, createCatalogSource, createPreferenceStore, sliderState, unavailableSelection };
 }

@@ -502,3 +502,35 @@ test('mode changes during model selection fail closed before the session becomes
 	await assert.rejects(fx.client.newSession({ model: 'm' }), { code: 'ACP_TRANSPORT' });
 	assert.equal(fx.client.alive, false);
 });
+
+test('loadSession rejects partial replay that omits the last committed turn and accepts full replay', async (t) => {
+	const { createHash } = await import('node:crypto');
+	const ans2Digest = createHash('sha256').update('second answer').digest('hex');
+	let mode = 'partial';
+	const fx = fake(t, withInit((request, io) => {
+		if (request.method === 'session/set_model') return io.reply(request, {});
+		if (request.method === 'session/load') {
+			update(io, 's', 'user_message_chunk', { content: { type: 'text', text: 'first question' } });
+			update(io, 's', 'agent_message_chunk', { content: { type: 'text', text: 'first answer' } });
+			if (mode === 'full') {
+				update(io, 's', 'user_message_chunk', { content: { type: 'text', text: 'second question' } });
+				update(io, 's', 'agent_message_chunk', { content: { type: 'text', text: 'second ' } });
+				update(io, 's', 'agent_message_chunk', { content: { type: 'text', text: 'answer' } });
+			}
+			return io.reply(request, defaultMode);
+		}
+		io.reply(request, {});
+	}));
+	await fx.client.initialize();
+	assert.equal(
+		await fx.client.loadSession({ sessionId: 's', model: 'm', expectedTurns: 2, expectedLastAnswerDigest: ans2Digest }),
+		false,
+		'replay of only turn 1 must be rejected when 2 turns were committed',
+	);
+	mode = 'full';
+	assert.equal(
+		await fx.client.loadSession({ sessionId: 's', model: 'm', expectedTurns: 2, expectedLastAnswerDigest: ans2Digest }),
+		true,
+		'complete replay matching turn count and last answer digest must be accepted',
+	);
+});

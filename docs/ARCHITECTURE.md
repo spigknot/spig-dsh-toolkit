@@ -6,7 +6,7 @@ O `spig-dsh-toolkit` consolida múltiplos plugins do DeepSeek Harness (DSH) em u
 
 ```
 spig-dsh-toolkit/
-├── cordis.patch.yml                # Registra o orquestrador único, desabilita `subagent-model-selection-settings` e ativa `session-query-sqlite`
+├── cordis.patch.yml                # Registra somente o orquestrador
 ├── subagent-presets.patch.yml      # Overlay gerado dos presets (`standard`, `ptc`, `cordis`) para isolar `subagents` na delegação
 ├── package.json                    # Manifesto do bundle (Host + Client + export `./subagent-routing` + locales + ícone)
 ├── icon.svg                        # Ícone do plugin
@@ -24,19 +24,19 @@ spig-dsh-toolkit/
 │   ├── components/
 │   │   ├── subscriptions.js        # Definição do componente Subscriptions
 │   │   ├── thinking-provider.js    # Definição do componente Thinking Provider
-│   │   ├── general-configs.js      # Definição do componente General Configs (host sempre montado em lib/index.js; sub-toggles false por padrão)
-│   │   ├── general-configs/        # Store atômico e RPC /api/spig-general.* (5 endpoints: get/update/compactionGet/compactionSet/ftsSearch)
+│   │   ├── general-configs.js      # Definição do componente General Configs
+│   │   ├── general-configs/        # Store atômico e RPC /api/spig-general.* (get/update/compactionGet/compactionSet)
 │   │   └── subagent-selection/     # Seleção de modelo/esforço por sessão raiz (runtime.js, store.js, rpc.js, bridge.js)
 │   └── client/
 │       ├── toolkit-client.js       # UI de Settings + Plugins detail (plugins.bundle.config) + orquestrador
 │       ├── subagent-selection-client.js # Card de seleção de subagentes em Settings → Spig Toolkit (reutiliza `Slider` in-flow)
-│       └── general-configs-client.js # UI de General Configs, Sidebar Bottom (busca/lupa/gear via slots) e Compactação
+│       ├── session-search-client.js # Ciclo de vida independente; search-global, search-driver, search-find
+│       └── general-configs-client.js # Engrenagem e compactação (sem busca)
 ├── components/                     # Runtime encapsulado dos componentes integrados
 │   ├── subscriptions/
 │   └── thinking-provider/
-├── cordis.patch.yml               # Registra o toolkit e seu índice FTS5 em um
-│                                  # grupo com `sessionQuery` isolado. Abre na
-│                                  # primeira busca, sem alterar a query do chat.
+│   Busca em sessões: registra apenas suas rotas de consulta enquanto ligado.
+│   Usa observações nativas para ler o histórico sem substituir serviços do chat.
 │
 │ Nota sobre o split 2.0: a inicialização supervisionada do Windows (wrapper
 │ 3080, Scheduled Task, runtime staged) e o botão de Restart da sidebar foram
@@ -76,13 +76,19 @@ spig-dsh-toolkit/
 ## Como funciona o isolamento por componente
 
 1. **Host (Cordis)**: Cada componente ativo é montado em seu próprio fork Cordis (`ctx.plugin(component.hostPlugin, componentConfig)`). Ao desativar um toggle, `fork.dispose()` desmonta imediatamente todos os `ctx.effect`, listeners (`ctx.on`), adapters LLM, tools e rotas RPC daquele componente.
-2. **Client (Web UI)**: O bundle `lib/client.js` expõe a seção **Settings → Spig Toolkit** com um toggle para cada componente. Cada componente com UI própria é montado/desmontado dinamicamente via `ctx.plugin(...)` / `fork.dispose()` no Client, sem precisar reiniciar o DSH.
+2. **Client (Web UI)**: O bundle `lib/client.js` expõe **Plugins → Installed → Spig Toolkit** com um toggle para cada componente. Cada componente com UI própria é montado/desmontado dinamicamente via `ctx.plugin(...)` / `fork.dispose()` no Client, sem precisar reiniciar o DSH.
 3. **Persistência**:
    - Estado dos toggles: `$DSH_HOME/plugins/spig-dsh-toolkit/components.json`.
    - Configurações do **Subscriptions**: mantidas integralmente em `$DSH_HOME/plugins/subscriptions/` (tokens OAuth, proxy, preferências de modelos e contas são preservados automaticamente). O modelo de compactação mora em `$DSH_HOME/plugins/spig-dsh-toolkit/compaction-model.json` (com importação única do legado `plugins/subscriptions/`), propriedade do General Configs.
    - Seleção de **Subagentes**: persistida por sessão raiz em `$DSH_HOME/plugins/spig-dsh-toolkit/subagent-model-selection.json` (ausência de entrada significa **Herdar do chat**).
-   - Configurações do **Thinking Provider**: lidas do namespace `thinking-effort` no serviço `settings` do Host (níveis de raciocínio, compactação, OpenCode e migração). A antiga página de UI `Model capabilities and effort` (`settings.section` `thinking-effort`) e o hook legado `entries/subagent.js` foram removidos; o seletor de subagentes passou para **Settings → Spig Toolkit**.
+   - Configurações do **Thinking Provider**: lidas do namespace `thinking-effort` no serviço `settings` do Host (níveis de raciocínio, compactação, OpenCode e migração). A antiga página de UI `Model capabilities and effort` (`settings.section` `thinking-effort`) e o hook legado `entries/subagent.js` foram removidos; o seletor de subagentes passou para **Settings → Seleção de subagentes**.
 4. **Prevenção de conflitos**: Antes de montar um componente, `detectLegacyConflict` verifica se o plugin standalone equivalente (`spig-dsh-subscriptions` ou `spig-dsh-thinking-provider`) está ativo no perfil. Em caso de conflito, o componente do Toolkit não é montado de forma duplicada e exibe um aviso claro na tela de configurações.
+
+### Lista única em Plugins → Installed
+
+O registro contém cinco IDs: `subscriptions`, `thinking-provider`, `session-search`, `general-configs` e `subagent-selection`. O host principal conserva apenas persistência, estado e RPC de controle. Com todos desligados, a ponte de presets só encaminha ao DSH; nenhum seletor, índice de busca, engrenagem ou adaptador do Toolkit precisa ficar ativo.
+
+O DSH também desenha as entradas do Loader na página Installed. Há apenas uma entrada do Toolkit, a do orquestrador; o provedor de busca não é mais uma entrada do pacote. Na página saudável, com a lista de controles disponível, uma regra local oculta apenas a linha redundante. Mudanças no formato do DSH, estados de falha ou diagnósticos deixam a seção nativa visível para recuperação. Nenhuma regra é aplicada a outro pacote.
 
 ## Como adicionar um novo componente no futuro
 
@@ -108,7 +114,7 @@ spig-dsh-toolkit/
      },
    };
    ```
-3. **Registre no `src/core/registry.js`**: importe e adicione `meuComponente` ao array `DEFAULT_COMPONENTS`.
+3. **Registre no `src/components/index.js`**: importe e adicione `meuComponente` ao array `DEFAULT_COMPONENTS`.
 4. **Se o componente tiver UI Client**: adicione sua entrada ao array `CLIENT_COMPONENTS` em `scripts/build.mjs` e execute `npm run build`.
 5. **Valide**: execute `npm run check && npm test`.
 
@@ -118,8 +124,8 @@ Detalhes de design em [docs/SUBAGENT-MODEL-DESIGN.md](SUBAGENT-MODEL-DESIGN.md).
 
 - **Host (`lib/index.js` → `src/components/subagent-selection/`)**: `installSubagentSelection` mantém o registro nativo de `subagents` intacto, expõe o serviço `spigSubagentSelection` com a fachada `bridge`, valida rota e `reasoningEffort` via `llm` (`listModels` + `resolveCallConfig`) no salvamento e antes de cada delegação, injeta `agentOptions` em `startActivation()` (`spawn`/`fork`) e fixa a mesma seleção em `agent/created` serial para o `childId` reservado (evitando que headers herdados na seed de `fork` sobrescrevam a escolha).
 - **RPC restrita ao owner (`rpc.js`)**: registra as rotas Fetch exatas `POST /api/spig-subagent.get` e `POST /api/spig-subagent.set`, re-admitindo a requisição para exigir `peer === connection.browserPeer` e `principal.kind === "owner"` (sem ferramenta model-facing e sem interceptar `/api`).
-- **Overlay de presets (`subagent-presets.patch.yml` + `scripts/subagent-presets.mjs`)**: como o DSH aplica overrides apenas em declarações completas de preset, `scripts/subagent-presets.mjs` gera o patch dos presets `standard`, `ptc` e `cordis` a partir do `@deepseek-ai/dsh-web-app` instalado (nunca editar manualmente), isolando `subagents` apenas no subgrupo `spig-subagent-routing` com `spig-dsh-toolkit/subagent-routing` (`bridge.js`), `tool-subagent`, `tool-subagent-fork` (ambos com `modelSelection: false, modelDiscovery: false`) e `workflow-ptc`. O `cordis.patch.yml` desabilita apenas `subagent-model-selection-settings`, preservando os limites nativos de profundidade e paralelismo.
-- **Client (`src/client/toolkit-client.js` + `src/client/subagent-selection-client.js`)**: o orquestrador instancia a factory do `thinking-provider` uma única vez, compartilha o componente `Slider` (`placement: "in-flow"`) e `mountSelectorLocale(ctx)` na aba **Settings → Spig Toolkit**, evita registro duplicado de locale com `sharedLocale` quando o componente opcional `thinking-provider` monta o slider no composer, e lê o catálogo vivo do chat em modo somente-leitura (`directoryFor(sessionId)` / fallback `remote.session.modelCatalog()`).
+- **Overlay de presets (`subagent-presets.patch.yml` + `scripts/subagent-presets.mjs`)**: como o DSH aplica overrides apenas em declarações completas de preset, `scripts/subagent-presets.mjs` gera o patch dos presets `standard`, `ptc` e `cordis` a partir do `@deepseek-ai/dsh-web-app` instalado (nunca editar manualmente), isolando `subagents` apenas no subgrupo `spig-subagent-routing` com `spig-dsh-toolkit/subagent-routing` (`bridge.js`), `tool-subagent`, `tool-subagent-fork` e `workflow-ptc`. A ponte delega ao serviço nativo quando o seletor não está montado.
+- **Client (`src/client/toolkit-client.js` + `src/client/subagent-selection-client.js`)**: o orquestrador instancia a factory do `thinking-provider` uma única vez, compartilha o componente `Slider` (`placement: "in-flow"`) e `mountSelectorLocale(ctx)` na aba **Settings → Seleção de subagentes**, evita registro duplicado de locale com `sharedLocale` quando o componente opcional `thinking-provider` monta o slider no composer, e lê o catálogo vivo do chat em modo somente-leitura (`directoryFor(sessionId)` / fallback `remote.session.modelCatalog()`).
 
 ## Fonte primária do componente Subscriptions + patches
 
@@ -133,9 +139,7 @@ aqui e porte os testes em `test/` junto (`npm test` protege as regressões).
 A escolha do modelo de compactação (`compaction-model.json`, roteamento
 `llm/stream` e RPC `spig-general.compactionGet/compactionSet`) pertence
 **exclusivamente ao General Configs** (`src/components/general-configs/`),
-sempre montado: o Subscriptions não armazena, roteia, expõe RPC nem renderiza
-nada de compactação (inclusive o recovery de overflow do CLI Antigravity é
-registrado pelo General Configs, dimensionado pelo modelo escolhido).
+somente enquanto ligado. A recuperação de overflow do Antigravity acompanha o provedor Subscriptions, independentemente do seletor de modelo de compactação.
 
 Divergências intencionais mantidas com comentário `TOOLKIT DIVERGENCE`:
 

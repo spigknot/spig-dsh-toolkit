@@ -2,12 +2,16 @@ import { sessionSearchComponent } from "./session-search.js";
 import { subscriptionsComponent } from "./subscriptions.js";
 import { thinkingProviderComponent } from "./thinking-provider.js";
 
-/**
- * Default toggleable components bundled with spig-dsh-toolkit.
- * General Configs is always active inside the Spig Toolkit settings section.
- */
+import { generalConfigsComponent } from './general-configs.js';
+import { subagentSelectionComponent } from './subagent-selection.js';
+import { archiveManagerComponent } from './archive-manager.js';
+
+/** Every feature is owned by a separately disposable component. */
 export const DEFAULT_COMPONENTS = [
   subscriptionsComponent,
   thinkingProviderComponent,
   sessionSearchComponent,
+  generalConfigsComponent,
+  subagentSelectionComponent,
+  archiveManagerComponent,
 ];

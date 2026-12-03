@@ -3,7 +3,7 @@
  * Bundled into `lib/client.js` by `scripts/build.mjs` alongside the isolated
  * client factories of each registered component.
  */
-function createToolkitClient(require, componentFactories) {
+function createToolkitClient(require, componentFactories, clientIdentity = null) {
   const React = require("react");
   const h = React.createElement;
   const { useState, useEffect, useCallback } = React;
@@ -15,8 +15,14 @@ function createToolkitClient(require, componentFactories) {
       nav: "Spig Toolkit",
       title: "Spig DSH Toolkit",
       subtitle: "Enable or disable individual toolkit components independently. Disabling a component unmounts its hooks and UI while preserving all saved settings.",
+      generalConfigsTitle: "General settings",
+      generalConfigsDescription: "Configure the sidebar settings button and the model used for context compaction.",
+      subagentSelectionTitle: "Subagent selection",
+      subagentSelectionDescription: "Choose the model and reasoning effort for new subagents in a session.",
       sessionSearchTitle: "Session Search",
       sessionSearchDescription: "Search message content across sessions and find text in the current conversation.",
+      archiveManagerTitle: "Archive Manager",
+      archiveManagerDescription: "Search archived conversations by project, unarchive, or hide them in a simulated trash.",
       active: "Active",
       disabled: "Disabled",
       conflict: "Conflict",
@@ -26,13 +32,21 @@ function createToolkitClient(require, componentFactories) {
       openSettings: "Open settings",
       preservedNote: "Component settings are preserved when disabled.",
       allDisabledNote: "All components are currently disabled. The toolkit remains idle with no active hooks or providers.",
+      buildMismatchWarning: "This browser tab is running a different client build than the host. Reload the tab to synchronize.",
+      buildUnknown: "unknown",
     },
     "pt-BR": {
       nav: "Spig Toolkit",
       title: "Spig DSH Toolkit",
       subtitle: "Ative ou desative cada componente independentemente. Ao desativar, os hooks, provedores e interfaces do componente são desmontados, preservando todas as configurações salvas.",
+      generalConfigsTitle: "Configurações gerais",
+      generalConfigsDescription: "Configure o botão de ajustes da barra lateral e o modelo usado para compactar o contexto.",
+      subagentSelectionTitle: "Seleção de subagentes",
+      subagentSelectionDescription: "Escolha o modelo e o nível de raciocínio para novos subagentes de uma sessão.",
       sessionSearchTitle: "Busca em sessões",
       sessionSearchDescription: "Busca no conteúdo das sessões e adiciona uma lupa na conversa atual.",
+      archiveManagerTitle: "Gerenciador de Arquivadas",
+      archiveManagerDescription: "Busque conversas arquivadas por projeto, desarquive ou oculte na lixeira simulada.",
       active: "Ativo",
       disabled: "Desativado",
       conflict: "Conflito",
@@ -42,6 +56,8 @@ function createToolkitClient(require, componentFactories) {
       openSettings: "Abrir configurações",
       preservedNote: "As configurações individuais são preservadas mesmo com o componente desativado.",
       allDisabledNote: "Todos os componentes estão desativados. O toolkit permanece ocioso sem hooks ou provedores ativos.",
+      buildMismatchWarning: "Esta aba está rodando um build de cliente diferente do host. Recarregue a aba para sincronizar.",
+      buildUnknown: "desconhecido",
     },
   };
 
@@ -122,9 +138,13 @@ function createToolkitClient(require, componentFactories) {
 
   function openSettingsSection(sectionId) {
     if (typeof document === "undefined" || !sectionId) return;
-    const navItems = document.querySelectorAll("[data-settings-section], button, [role='tab'], [role='menuitem']");
+    // This bundle slot has no openSettings callback. Only click the settings
+    // shell's own navigation; never scan buttons in the plugin panel or chat.
+    const navItems = document.querySelectorAll('[data-shortcut-modal="settings"] nav button');
     const targetLabels = {
-      "spig-general-configs": ["General Configs", "Configurações Gerais"],
+      "spig-toolkit": ["Spig Toolkit"],
+      "spig-subagent-selection": ["Subagent model and reasoning", "Modelo e raciocínio dos subagentes"],
+      "spig-archive-manager": ["Archive Manager", "Gerenciador de Arquivadas"],
       "subscriptions": ["Subscriptions", "Assinaturas"],
       "thinking-provider": ["Thinking Provider"],
     }[sectionId] ?? [sectionId];
@@ -161,13 +181,18 @@ function createToolkitClient(require, componentFactories) {
       }
     }, [controller]);
 
-    const visibleComponents = components.filter((c) => c.id !== "general-configs");
-    const titleFor = (component) => component.id === "session-search" ? t("sessionSearchTitle") : component.title;
-    const allDisabled = visibleComponents.length > 0 && visibleComponents.every((c) => !c.enabled);
+    const textFor = (component, field) => {
+      const prefix = { "session-search": "sessionSearch", "subagent-selection": "subagentSelection", "general-configs": "generalConfigs", "archive-manager": "archiveManager" }[component.id];
+      return prefix ? t(prefix + (field === "title" ? "Title" : "Description")) : component[field];
+    };
+    const allDisabled = components.length > 0 && components.every((c) => !c.enabled);
 
     return h(
       "div",
-      { style: { display: "flex", flexDirection: "column", gap: "16px", maxWidth: "760px" } },
+      { "data-spig-toolkit-components": "", style: { display: "flex", flexDirection: "column", gap: "16px", maxWidth: "760px" } },
+      // DSH also renders its loader rows beside the bundle panel. Suppress the
+      // singleton infrastructure row only; keep other bundles, errors and extra rows visible.
+      components.length > 0 && !error && h("style", null, 'section[data-plugin-config]:has([data-spig-toolkit-components]) + section[data-plugin-rows]:has(> ul > li[data-plugin-row="include:spig-dsh-toolkit"]:only-child):not(:has([data-state="failed"], [data-state="off"], [role="alert"], input[type="search"], [data-plugin-runtime-error], [data-package-meta-error])) { display: none; }'),
       h(
         "div",
         { style: { display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "12px" } },
@@ -210,12 +235,12 @@ function createToolkitClient(require, componentFactories) {
         },
         error,
       ),
-      visibleComponents.length === 0
+      components.length === 0
         ? h("div", { style: { fontSize: "13px", opacity: 0.7 } }, t("loading"))
         : h(
           "div",
           { style: { display: "flex", flexDirection: "column", gap: "12px" } },
-          visibleComponents.map((component) =>
+          components.map((component) =>
             h(
               "div",
               {
@@ -236,7 +261,7 @@ function createToolkitClient(require, componentFactories) {
                 h(
                   "div",
                   { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
-                  h("strong", { style: { fontSize: "14px" } }, titleFor(component)),
+                  h("strong", { style: { fontSize: "14px" } }, textFor(component, "title")),
                   h(StatusBadge, { component, t }),
                   component.active && component.settingsSectionId && h(
                     "button",
@@ -259,11 +284,11 @@ function createToolkitClient(require, componentFactories) {
                 h(ToggleSwitch, {
                   checked: component.enabled,
                   disabled: busyId === component.id,
-                  label: titleFor(component),
+                  label: textFor(component, "title"),
                   onChange: (next) => handleToggle(component.id, next),
                 }),
               ),
-              h("p", { style: { margin: 0, fontSize: "13px", opacity: 0.8, lineHeight: 1.45 } }, component.id === "session-search" ? t("sessionSearchDescription") : component.description),
+              h("p", { style: { margin: 0, fontSize: "13px", opacity: 0.8, lineHeight: 1.45 } }, textFor(component, "description")),
               component.conflict && h(
                 "div",
                 {
@@ -309,20 +334,66 @@ function createToolkitClient(require, componentFactories) {
         t("allDisabledNote"),
       ),
       h("div", { style: { fontSize: "12px", opacity: 0.65 } }, t("preservedNote")),
+      (() => {
+        const diag = typeof controller.getDiagnostics === "function" ? controller.getDiagnostics() : null;
+        if (!diag || (!diag.host && !diag.client)) return null;
+        const fmt = (id) => id && id.buildId ? `v${id.version ?? "?"} (${id.buildId})` : t("buildUnknown");
+        return h(
+          "div",
+          { style: { display: "flex", flexDirection: "column", gap: "6px", marginTop: "4px" } },
+          diag.parity.status === "mismatch" && h(
+            "div",
+            {
+              role: "alert",
+              style: {
+                fontSize: "12px",
+                padding: "8px 10px",
+                borderRadius: "6px",
+                background: "rgba(245,158,11,0.12)",
+                border: "1px solid rgba(245,158,11,0.35)",
+                color: "#f59e0b",
+              },
+            },
+            t("buildMismatchWarning"),
+          ),
+          h(
+            "div",
+            { style: { fontSize: "11px", opacity: 0.55, fontFamily: "monospace" } },
+            `Host: ${fmt(diag.host)} · Client: ${fmt(diag.client)} · ${diag.parity.status}`,
+          ),
+        );
+      })(),
     );
+  }
+
+  function compareClientIdentity(host, client) {
+    const hasHost = typeof host?.buildId === "string" && host.buildId.length > 0;
+    const hasClient = typeof client?.buildId === "string" && client.buildId.length > 0;
+    if (!hasHost || !hasClient) return { status: "unknown", match: false, action: "reload" };
+    if (host.buildId !== client.buildId || host.version !== client.version) {
+      return { status: "mismatch", match: false, action: "reload" };
+    }
+    return { status: "matched", match: true, action: "none" };
   }
 
   function createToolkitClientController(ctx, connection) {
     let components = [];
+    let hostIdentity = null;
+    let requestNumber = 0;
+    let acceptedNumber = 0;
+    let acceptedRevision = -1;
+    let disposed = false;
     const listeners = new Set();
     const clientForks = new Map();
-    let sharedThinkingLocale = false;
+    let selectorLocaleFork;
     const loadedModules = new Map();
     const loadComponent = (id) => {
       if (loadedModules.has(id)) return loadedModules.get(id);
       const factory = componentFactories[id];
       if (typeof factory !== "function") return undefined;
-      const mod = factory(require);
+      const mod = id === "subagent-selection"
+        ? factory(require, loadComponent("thinking-provider").Slider)
+        : factory(require);
       loadedModules.set(id, mod);
       return mod;
     };
@@ -332,20 +403,32 @@ function createToolkitClient(require, componentFactories) {
     };
 
     const syncClientForks = (list) => {
+      const active = new Set(list.filter(c => c.enabled === true && c.active === true && !c.conflict).map(c => c.id));
+      for (const [id, fork] of clientForks) {
+        if (active.has(id)) continue;
+        clientForks.delete(id);
+        fork.dispose();
+      }
+      // Both selectors use one dictionary, but neither owns the other's lifetime.
+      if (active.has("thinking-provider") || active.has("subagent-selection")) {
+        selectorLocaleFork ??= ctx.plugin({
+          name: "spig-dsh-toolkit:client:selector-locale", inject: ["locale"],
+          apply(subCtx) { loadComponent("thinking-provider").mountSelectorLocale(subCtx); },
+        });
+      } else {
+        selectorLocaleFork?.dispose();
+        selectorLocaleFork = undefined;
+      }
       for (const comp of list) {
-        const shouldMount = comp.enabled === true && comp.active === true && !comp.conflict;
-        const existing = clientForks.get(comp.id);
-        if (shouldMount && !existing) {
+        if (active.has(comp.id) && !clientForks.has(comp.id)) {
           try {
-            const mod = comp.id === "session-search"
-              ? { inject: ["connection", "locale"], apply: loadComponent("general-configs").mountSessionSearch }
-              : loadComponent(comp.id);
+            const mod = loadComponent(comp.id);
             if (mod && typeof mod.apply === "function") {
               const fork = ctx.plugin({
                 name: `spig-dsh-toolkit:client:${comp.id}`,
                 inject: mod.inject ?? [],
                 apply: (subCtx) => comp.id === "thinking-provider"
-                  ? mod.apply(subCtx, { sharedLocale: sharedThinkingLocale })
+                  ? mod.apply(subCtx, { sharedLocale: true })
                   : mod.apply(subCtx),
               });
               clientForks.set(comp.id, fork);
@@ -353,21 +436,36 @@ function createToolkitClient(require, componentFactories) {
           } catch (error) {
             console.warn("[spig-dsh-toolkit] failed to mount client component", comp.id, error);
           }
-        } else if (!shouldMount && existing) {
-          clientForks.delete(comp.id);
-          try {
-            existing.dispose?.();
-          } catch {}
         }
       }
     };
 
+    const accept = (rows, number, revision, identity) => {
+      if (disposed) return;
+      if (typeof revision === "number") {
+        if (revision < acceptedRevision) return;
+        acceptedRevision = revision;
+      }
+      if (typeof number === "number") {
+        if (number < acceptedNumber) return;
+        acceptedNumber = number;
+      }
+      if (identity && typeof identity === "object") hostIdentity = identity;
+      components = rows;
+      syncClientForks(rows);
+      notify();
+    };
+
+    const applyStatus = (snapshot) => {
+      if (!snapshot || !Array.isArray(snapshot.components)) return;
+      accept(snapshot.components, undefined, typeof snapshot.revision === "number" ? snapshot.revision : undefined, snapshot.identity);
+    };
+
     const refresh = async () => {
+      const number = ++requestNumber;
       const res = await connection.rpc.call("/api", "spig-toolkit.status", {});
       if (res && res.ok && Array.isArray(res.value?.components)) {
-        components = res.value.components;
-        syncClientForks(components);
-        notify();
+        accept(res.value.components, number, typeof res.value.revision === "number" ? res.value.revision : undefined, res.value.identity);
       } else if (res && !res.ok) {
         throw new Error(res.error?.message ?? "Failed to load toolkit status");
       }
@@ -375,30 +473,37 @@ function createToolkitClient(require, componentFactories) {
     };
 
     const setEnabled = async (id, enabled) => {
+      const number = ++requestNumber;
       const res = await connection.rpc.call("/api", "spig-toolkit.setComponent", { id, enabled });
       if (!res || !res.ok) {
         throw new Error(res?.error?.message ?? "Failed to update component");
       }
       if (Array.isArray(res.value?.status?.components)) {
-        components = res.value.status.components;
-        syncClientForks(components);
-        notify();
+        accept(res.value.status.components, number, typeof res.value.status.revision === "number" ? res.value.status.revision : undefined, res.value.status.identity);
       }
       return res.value;
     };
 
     const disposeAll = () => {
+      disposed = true;
+      listeners.clear();
       for (const fork of clientForks.values()) {
         try { fork.dispose?.(); } catch {}
       }
       clientForks.clear();
+      selectorLocaleFork?.dispose();
+      selectorLocaleFork = undefined;
     };
 
     return {
       getComponents: () => components,
-      loadComponent,
-      useSharedThinkingLocale: () => { sharedThinkingLocale = true; },
+      getDiagnostics: () => ({
+        host: hostIdentity,
+        client: clientIdentity,
+        parity: compareClientIdentity(hostIdentity, clientIdentity),
+      }),
       subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
+      applyStatus,
       refresh,
       setEnabled,
       disposeAll,
@@ -416,33 +521,41 @@ function createToolkitClient(require, componentFactories) {
 
     ctx.effect(() => () => controller.disposeAll(), "spig-dsh-toolkit: client component forks");
 
-    // Settings → Spig Toolkit is independent of the optional chat override.
-    // Instantiate the Thinking Provider factory once; the two surfaces use
-    // the same Slider function, but only the composer may select the chat model.
-    let SubagentSection;
-    const subagentFactory = componentFactories["subagent-selection"];
-    if (typeof subagentFactory === "function") {
-      try {
-        const thinking = controller.loadComponent("thinking-provider");
-        if (typeof thinking?.Slider === "function") {
-          const { Section, mountLocales } = subagentFactory(require, thinking.Slider);
-          const translate = thinking.mountSelectorLocale(ctx);
-          controller.useSharedThinkingLocale();
-          mountLocales(ctx);
-          SubagentSection = ({ useSessions }) => h(Section, { ctx, connection, useSessions, translate });
-        }
-      } catch (error) {
-        console.warn("[spig-dsh-toolkit] could not mount subagent selection", error);
-      }
-    }
-    controller.loadComponent("general-configs")?.mountInToolkit(ctx, connection, SubagentSection);
-
     // Component toggles live in Plugins -> Spig DSH Toolkit
     ctx.slots.inject("plugins.bundle.config", () => ctx.slots.register({
       name: "plugins.bundle.config",
       key: "spig-dsh-toolkit",
       inject: () => ({ controller, t }),
     }, SpigToolkitSection));
+
+    // Subscribe to host-pushed status changes (e.g., late service arrival/removal) without polling.
+    if (typeof EventSource === "function") {
+      ctx.effect(() => {
+        const source = new EventSource("/api/spig-toolkit.events");
+        let needsResync = false;
+        const onStatus = (event) => {
+          try {
+            const snapshot = JSON.parse(event.data);
+            controller.applyStatus(snapshot);
+          } catch {}
+        };
+        const onError = () => { needsResync = true; };
+        const onOpen = () => {
+          if (!needsResync) return;
+          needsResync = false;
+          controller.refresh().catch(() => {});
+        };
+        source.addEventListener("status", onStatus);
+        source.addEventListener("error", onError);
+        source.addEventListener("open", onOpen);
+        return () => {
+          source.removeEventListener("status", onStatus);
+          source.removeEventListener("error", onError);
+          source.removeEventListener("open", onOpen);
+          source.close();
+        };
+      }, "spig-dsh-toolkit: status events");
+    }
 
     // Kick off initial component sync immediately so enabled components mount on load
     controller.refresh().catch((err) => {

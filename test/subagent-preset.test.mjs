@@ -59,8 +59,8 @@ test('remaps native delegation consumers without copying or replacing their impl
   const [bridge, spawn, fork, workflow] = routing.config;
   assert.equal(bridge.name, 'spig-dsh-toolkit/subagent-routing');
   assert.equal(spawn.name, original.config.plugins[1].config[1].name);
-  assert.deepEqual(spawn.config, { provider: 'spawn', toolName: 'subagent', modelSelection: false, modelDiscovery: false, maxDepth: 2 });
-  assert.deepEqual(fork.config, { provider: 'fork', toolName: 'subagent_fork', modelSelection: false, modelDiscovery: false });
+  assert.deepEqual(spawn, original.config.plugins[1].config[1]);
+  assert.deepEqual(fork, original.config.plugins[1].config[2]);
   assert.deepEqual(workflow, original.config.plugins[1].config[3]);
 });
 
@@ -75,7 +75,7 @@ test('native runtime remains untouched when the Toolkit publishes the delegator 
   const nativeSubagents = { getProvider: () => 'native' };
   const bridge = { getProvider: () => 'toolkit' };
   root.reflect.provide('subagents', nativeSubagents);
-  root.reflect.provide('spigSubagentSelection', { bridge });
+  const enable = () => root.plugin(ctx => { ctx.reflect.provide('spigSubagentSelection', { bridge }); });
   try {
     const { apply, inject } = await import('spig-dsh-toolkit/subagent-routing').catch(error => {
       if (error.code !== 'ERR_MODULE_NOT_FOUND' || !error.message.includes('bridge.js')) throw error;
@@ -86,7 +86,14 @@ test('native runtime remains untouched when the Toolkit publishes the delegator 
     const fiber = scope.plugin({ apply, inject });
     await fiber;
     assert.equal(root.get('subagents').getProvider(), 'native');
-    assert.equal(scope.get('subagents').getProvider(), 'toolkit');
+    const stable = scope.get('subagents');
+    assert.equal(stable?.getProvider(), 'native');
+    const feature = enable();
+    await feature.await();
+    assert.equal(stable.getProvider(), 'toolkit');
+    await feature.dispose();
+    assert.equal(stable.getProvider(), 'native');
+    assert.equal(scope.get('subagents'), stable);
     await fiber.dispose();
     assert.equal(scope.get('subagents'), undefined);
   } finally {
@@ -94,9 +101,9 @@ test('native runtime remains untouched when the Toolkit publishes the delegator 
   }
 });
 
-test('profile bundle removes the official selection policy without removing the limits panel', () => {
+test('profile bundle leaves official model selection and limits intact', () => {
   const patch = parsed(readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8'));
-  assert.ok(patch.some(row => row.id === 'subagent-model-selection-settings' && row.disabled === true));
+  assert.ok(!patch.some(row => row.id === 'subagent-model-selection-settings'));
   assert.ok(!patch.some(row => row.disabled && ['subagent', 'ui-settings-subagent'].includes(row.id)));
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.ok(pkg.dsh.bundle.patch.includes('./subagent-presets.patch.yml'));

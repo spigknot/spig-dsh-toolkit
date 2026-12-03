@@ -11399,7 +11399,7 @@ function apply$2(context, options = {}) {
 			id: OVERLAY_ID,
 			order: OVERLAY_ORDER
 		}, () => (0, react.createElement)(MigrationOverlayGate, {
-			settings: observedSettings,
+			settings,
 			t: translate,
 			switches
 		})));

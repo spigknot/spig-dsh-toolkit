@@ -1,4 +1,5 @@
 import { spawn as nodeSpawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { realpath as fsRealpath, stat as fsStat } from 'node:fs/promises';
 import path from 'node:path';
 import { AGY_TEXT_LIMITS, measureAgyText } from './antigravity-budget.js';
@@ -177,9 +178,22 @@ export function createAcpClient({
 				// Any progress on the active prompt keeps its idle timeout alive.
 				if (turn?.accepting && turn.sessionId === sessionId) turn.touch();
 				const replay = replays.get(sessionId);
-				if (replay && update?.content?.type === 'text' && typeof update.content.text === 'string' && update.content.text.trim()) {
-					if (update.sessionUpdate === 'user_message_chunk') replay.user = true;
-					if (update.sessionUpdate === 'agent_message_chunk') replay.agent = true;
+				if (replay && update?.content?.type === 'text' && typeof update.content.text === 'string') {
+					if (update.sessionUpdate === 'user_message_chunk' && update.content.text.trim()) {
+						if (replay.lastRole !== 'user') replay.userTurns += 1;
+						replay.lastRole = 'user';
+					}
+					if (update.sessionUpdate === 'agent_message_chunk') {
+						if (replay.lastRole !== 'agent') {
+							if (update.content.text.trim()) {
+								replay.agentTurns += 1;
+								replay.lastRole = 'agent';
+								replay.lastAgentText = update.content.text;
+							}
+						} else {
+							replay.lastAgentText += update.content.text;
+						}
+					}
 				}
 				if (typeof sessionId === 'string' && update?.sessionUpdate === 'current_mode_update' && update.currentModeId !== 'default') {
 					stop(transportError('Antigravity ACP session left default mode'), true);
@@ -443,11 +457,11 @@ export function createAcpClient({
 			await selectModel(sessionId, model, signal);
 			return sessionId;
 		},
-		async loadSession({ sessionId, model, signal }) {
+		async loadSession({ sessionId, model, signal, expectedTurns, expectedLastAnswerDigest }) {
 			if (!alive) throw transportError('Antigravity ACP process is not initialized');
 			if (turn || replays.has(sessionId)) throw transportError('Antigravity ACP session is busy');
 			sessionIds.delete(sessionId);
-			const replay = {};
+			const replay = { userTurns: 0, agentTurns: 0, lastRole: null, lastAgentText: '' };
 			replays.set(sessionId, replay);
 			let result;
 			try {
@@ -460,7 +474,12 @@ export function createAcpClient({
 			}
 			verifyDefaultMode(result);
 			if (result.sessionId !== undefined && result.sessionId !== sessionId) throw transportError('Antigravity ACP loaded a different session id');
-			if (!replay.user || !replay.agent) return false;
+			const minTurns = Number.isInteger(expectedTurns) && expectedTurns > 0 ? expectedTurns : 1;
+			if (replay.userTurns < minTurns || replay.agentTurns < minTurns) return false;
+			if (typeof expectedLastAnswerDigest === 'string' && expectedLastAnswerDigest.length > 0) {
+				const replayedDigest = createHash('sha256').update(replay.lastAgentText.trim()).digest('hex');
+				if (replayedDigest !== expectedLastAnswerDigest) return false;
+			}
 			await selectModel(sessionId, model, signal);
 			return true;
 		},

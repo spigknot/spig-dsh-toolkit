@@ -1,7 +1,7 @@
 {
   "name": "spig-dsh-toolkit",
-  "version": "2.0.3",
-  "description": "Modular DeepSeek Harness plugin unifying Subscriptions, Thinking Provider, and General Configs (Sidebar Bottom utilities, Session Search, Compaction) with independent component toggles.",
+  "version": "2.2.16",
+  "description": "Five independently switchable components for subscriptions, thinking, session search, subagent selection, and general settings.",
   "license": "MIT",
   "type": "module",
   "engines": {

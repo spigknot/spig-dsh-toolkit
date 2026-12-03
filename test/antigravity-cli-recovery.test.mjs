@@ -130,6 +130,39 @@ test('with a large-window summarizer the whole history is summarized in one roun
 	assert.deepEqual(session.surface.nodes.slice(-2), tail);
 });
 
+test('adapter recovery keeps CLI-sized spans without General Configs and reads a newly available budget', async (t) => {
+	const { installAdapterRecovery } = await import('../components/subscriptions/lib/antigravity-cli-recovery.js');
+	const { flushLifecycleLogs } = await import('../components/subscriptions/lib/lifecycle-journal.js');
+	const { mkdtemp, rm } = await import('node:fs/promises');
+	const { tmpdir } = await import('node:os');
+	const { join } = await import('node:path');
+	const home = await mkdtemp(join(tmpdir(), 'spig-adapter-budget-'));
+	const previous = process.env.DSH_SUBSCRIPTIONS_LIFECYCLE_LOG;
+	process.env.DSH_SUBSCRIPTIONS_LIFECYCLE_LOG = join(home, 'journal.log');
+	t.after(async () => {
+		await flushLifecycleLogs();
+		if (previous === undefined) delete process.env.DSH_SUBSCRIPTIONS_LIFECYCLE_LOG;
+		else process.env.DSH_SUBSCRIPTIONS_LIFECYCLE_LOG = previous;
+		await rm(home, { recursive: true, force: true });
+	});
+	let handler, cleanup, compaction, activeBudget;
+	installAdapterRecovery({
+		on(_event, fn) { handler = fn; return () => {}; }, effect(fn) { cleanup = fn(); },
+		get(name) { return name === 'compaction' ? compaction : name === 'spigCompactionBudget' ? activeBudget : undefined; },
+	}, () => {});
+	try {
+		for (const hasBudget of [false, true, false]) {
+			activeBudget = hasBudget ? { forSummary: () => 1_500_000 } : undefined;
+			const session = fakeSession([user(big('R1')), assistant(big('A1')), user(big('R2')), assistant(big('A2')), user('NOW')]);
+			compaction = fakeCompaction(session);
+			const result = await handler({ agent: { session }, turn: 1, step: 1, provider: 'antigravity', failure: { code: AGY_PROMPT_TOO_LARGE }, signal: new AbortController().signal });
+			assert.deepEqual(result, { kind: 'retry' });
+			assert.equal(compaction.spans.length === 1, hasBudget);
+			if (!hasBudget) assert.ok(compaction.spans.every(span => span.bytes < MAX_AGY_PROMPT_BYTES));
+		}
+	} finally { cleanup(); }
+});
+
 test('the listener asks for the summarizer chunk budget of this agent', async () => {
 	const session = fakeSession([user(big('R1')), assistant(big('A1')), user(big('R2')), assistant(big('A2')), user('NOW')]);
 	const compaction = fakeCompaction(session);

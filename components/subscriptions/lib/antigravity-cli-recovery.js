@@ -24,6 +24,7 @@
  * other failure, and every other provider, goes to `next()` untouched.
  */
 import { AGY_PROMPT_OVERHEAD_BYTES, AGY_PROMPT_TOO_LARGE, AgyCliError, activeRequestStart, agyBridgeReserveBytes, isExplicitUserRequest, MAX_AGY_PROMPT_BYTES, estimateMessageBytes, noteRecoveryFailure, safeToolCuts } from './antigravity-cli-local.js';
+import { agyBudgetLog, lifecycleLog, newMountId } from './lifecycle-journal.js';
 import { armBudgetRetry, emitAgyBudget, takeBudgetOverflow } from './antigravity-budget-metrics.js';
 
 /** DSH's compaction instruction (~2.6 kB) plus labels and checkpoint framing. */
@@ -202,4 +203,20 @@ export function installAgyOverflowRecovery(ctx, { provider = 'antigravity', budg
 			return fail(error);
 		}
 	}, { prepend: true });
+}
+
+/** Same owner as the registered Antigravity adapter, not the optional summarizer. */
+export function installAdapterRecovery(ctx, onWarn) {
+	ctx.effect(() => {
+		const owner = { component: 'subscriptions', provider: 'antigravity', mountId: newMountId() };
+		const dispose = installAgyOverflowRecovery(ctx, {
+			onWarn, onBudget: agyBudgetLog,
+			chunkBudgetFor: async (_agent, signal) => ctx.get('spigCompactionBudget')?.forSummary(signal),
+		});
+		void lifecycleLog({ event: 'recovery:installed', ...owner });
+		return () => {
+			dispose();
+			void lifecycleLog({ event: 'recovery:disposed', ...owner });
+		};
+	}, 'spig-dsh-toolkit:subscriptions antigravity overflow recovery');
 }

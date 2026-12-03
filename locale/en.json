@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Spig DSH Toolkit",
-    "description": "Modular toolkit unifying Subscriptions, Thinking Provider, and General Configs with independent component toggles.",
+    "description": "Five independent components: Subscriptions, Thinking Provider, Session Search, Subagent Selection, and General Settings.",
     "detail": "docs/ARCHITECTURE.md"
   }
 }

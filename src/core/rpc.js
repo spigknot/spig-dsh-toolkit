@@ -93,6 +93,50 @@ function fetchRouteFor(endpoint, manager) {
   };
 }
 
+function eventsRouteFor(manager) {
+  const encoder = new TextEncoder();
+  return {
+    path: `/api/${TOOLKIT_RPC_PREFIX}events`,
+    methods: ["GET"],
+    requestBody: "buffered",
+    fetch: (request) => {
+      let unsubscribe = () => {};
+      const stream = new ReadableStream({
+        start(controller) {
+          let closed = false;
+          const close = () => {
+            if (closed) return;
+            closed = true;
+            unsubscribe();
+            try { controller.close(); } catch {}
+          };
+          const push = (snapshot) => {
+            if (closed) return;
+            try {
+              controller.enqueue(encoder.encode(`event: status\ndata: ${JSON.stringify(snapshot)}\n\n`));
+            } catch {
+              close();
+            }
+          };
+          unsubscribe = typeof manager.subscribe === "function" ? manager.subscribe(push) : () => {};
+          request.signal?.addEventListener?.("abort", close, { once: true });
+          push(manager.status());
+        },
+        cancel() {
+          unsubscribe();
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          "content-type": "text/event-stream; charset=utf-8",
+          "cache-control": "no-cache",
+        },
+      });
+    },
+  };
+}
+
 export function registerToolkitRpc(ctx, manager) {
   ctx.inject(["connection"], (connCtx) => {
     const connection = connCtx.get("connection");
@@ -104,5 +148,9 @@ export function registerToolkitRpc(ctx, manager) {
         `spig-dsh-toolkit: /api/${TOOLKIT_RPC_PREFIX}${endpoint} route`,
       );
     }
+    connCtx.effect(
+      () => register(eventsRouteFor(manager)),
+      `spig-dsh-toolkit: /api/${TOOLKIT_RPC_PREFIX}events route`,
+    );
   });
 }
