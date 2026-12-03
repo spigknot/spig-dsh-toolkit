@@ -1,6 +1,6 @@
 {
   "name": "spig-dsh-toolkit",
-  "version": "2.3.3",
+  "version": "2.3.4",
   "description": "Seven independently switchable components for subscriptions, thinking, session search, subagent selection, general settings, archive management, and compaction routing.",
   "license": "MIT",
   "type": "module",

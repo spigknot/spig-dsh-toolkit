@@ -287,6 +287,10 @@ test("chat line renders the session case naming the model that ran", () => {
   const skipped = [{ at: "2026-12-02T00:00:02.000Z", outcome: "session", reasonCode: "no-route", model: { provider: "p", model: "m" } }];
   assert.equal(chatLineForSession(skipped, enT()), "Compacted by p/m (default) (session model)");
   assert.equal(chatLineForSession(skipped, ptT()), "Compactação feita pelo p/m (default) (modelo da sessão)");
+  // Skip means the session already runs the selected model: no session tag.
+  const selected = [{ at: "2026-12-02T00:00:02.000Z", outcome: "session", reasonCode: "no-route", model: { provider: "p", model: "m", effort: "medium" }, failedAttempts: 0, sessionEqualsPrimary: true }];
+  assert.equal(chatLineForSession(selected, enT()), "Compacted by p/m (medium)");
+  assert.equal(chatLineForSession(selected, ptT()), "Compactação feita pelo p/m (medium)");
   // Missing model falls back to the fixed session text.
   const anonymous = [{ at: "2026-12-02T00:00:02.000Z", outcome: "session", reasonCode: "ok" }];
   assert.equal(chatLineForSession(anonymous, enT()), "Summarized with the session model");

@@ -179,6 +179,7 @@ test('cycle guard passes through as session and confirms', async () => {
 	confirm(hooks, { id: 's' }, 'compaction/summary', { shadowedSeqs: [1] });
 	assert.equal(outcomes[0].outcome, 'session');
 	assert.equal(outcomes[0].reasonCode, 'no-route');
+	assert.equal(outcomes[0].sessionEqualsPrimary, true, 'skip means the session already runs the selected model');
 });
 
 test('fallback on primary stream error; session when all fail', async () => {
@@ -378,6 +379,7 @@ test('invalid store shape is treated as no-route session, never throws', async (
 	confirm(hooks, { id: 's' }, 'compaction/summary', { shadowedSeqs: [1] });
 	assert.equal(outcomes[0].outcome, 'session');
 	assert.equal(outcomes[0].reasonCode, 'no-route');
+	assert.equal(outcomes[0].sessionEqualsPrimary, false, 'invalid store is not a primary skip');
 });
 
 test('switch compaction without route gets a sized cap, confirmed via summary', async () => {
@@ -653,7 +655,8 @@ test('selection equal to the session passes through without touching route or fa
 	let resolved = 0;
 	let nextCalls = 0;
 	const { ctx, hooks } = ctxWithHooks(lenMeter());
-	installCompactionRouting(ctx, { store });
+	const outcomes = [];
+	installCompactionRouting(ctx, { store, onOutcome: (o) => outcomes.push(o) });
 	const runtime = {
 		async resolveModelInfo() { resolved += 1; return {}; },
 		async *stream(o) { throw new Error('must not stream when nothing is rerouted'); }
@@ -662,6 +665,10 @@ test('selection equal to the session passes through without touching route or fa
 	await drain(hooks.get('llm/stream').call(runtime, options, countingNext));
 	assert.equal(resolved, 0, 'no resolve when nothing is rerouted');
 	assert.equal(nextCalls, 1, 'original options flow to next() exactly once');
+	confirm(hooks, { id: 's' }, 'compaction/summary', { shadowedSeqs: [1] });
+	assert.equal(outcomes.length, 1);
+	assert.equal(outcomes[0].outcome, 'session');
+	assert.equal(outcomes[0].sessionEqualsPrimary, true, 'skip means the session already runs the selected model');
 });
 
 test('timeouts are bounded per candidate and resolve', async () => {

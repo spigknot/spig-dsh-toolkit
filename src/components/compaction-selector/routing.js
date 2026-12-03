@@ -236,7 +236,7 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 		const entry = list.shift();
 		if (list.length === 0) confirmQueue.delete(sessionId);
 		try {
-			onOutcome({ sessionId: entry.sessionId, outcome: entry.outcome, reasonCode: entry.reasonCode, model: entry.model, failedAttempts: entry.failedAttempts ?? 0 });
+			onOutcome({ sessionId: entry.sessionId, outcome: entry.outcome, reasonCode: entry.reasonCode, model: entry.model, failedAttempts: entry.failedAttempts ?? 0, sessionEqualsPrimary: entry.sessionEqualsPrimary ?? false });
 		} catch { /* host must never break on a notice */ }
 	};
 	const dropPending = (sessionId) => {
@@ -429,7 +429,7 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 
 		/** Session-default passthrough: observed live, confirmed only by checkpoint.
 		 * A last-resort failure propagates natively so the DSH preserves history. */
-		const sessionPass = (reasonCode, failedAttempts = 0) => (async function* () {
+		const sessionPass = (reasonCode, failedAttempts = 0, sessionEqualsPrimary = false) => (async function* () {
 			if (userSignal?.aborted) throw abortError(userSignal);
 			let finishKind;
 			for await (const chunk of next()) {
@@ -439,7 +439,7 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 			}
 			if (userSignal?.aborted) throw abortError(userSignal);
 			if (finishKind !== 'stop') return;
-			queuePending({ sessionId: options.sessionId, outcome: 'session', reasonCode, model: { provider: options.provider, model: options.model, effort: options.reasoningEffort ?? 'default' }, failedAttempts });
+			queuePending({ sessionId: options.sessionId, outcome: 'session', reasonCode, model: { provider: options.provider, model: options.model, effort: options.reasoningEffort ?? 'default' }, failedAttempts, sessionEqualsPrimary });
 		})();
 
 		const config = readsConfig(store);
@@ -456,9 +456,9 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 		// so a failure must never call next() again — the native error preserves
 		// history and stops the turn. The caller's reason is preserved, and a
 		// switch window still applies its span ceiling to the session attempt.
-		const noRoute = (reasonCode, failedAttempts = 0) => {
+		const noRoute = (reasonCode, failedAttempts = 0, sessionEqualsPrimary = false) => {
 			const budgeted = switchBudgeted();
-			if (!budgeted) return sessionPass(reasonCode, failedAttempts);
+			if (!budgeted) return sessionPass(reasonCode, failedAttempts, sessionEqualsPrimary);
 			return (async function* () {
 				let span;
 				try {
@@ -469,7 +469,7 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 						yield chunk;
 					}
 					if (userSignal?.aborted) throw abortError(userSignal);
-					queuePending({ sessionId: options.sessionId, outcome: 'session', reasonCode, model: { provider: options.provider, model: options.model, effort: options.reasoningEffort ?? 'default' }, failedAttempts });
+					queuePending({ sessionId: options.sessionId, outcome: 'session', reasonCode, model: { provider: options.provider, model: options.model, effort: options.reasoningEffort ?? 'default' }, failedAttempts, sessionEqualsPrimary });
 				} catch (failure) {
 					if (failure?.code === 'user-abort' || userSignal?.aborted) throw abortError(userSignal);
 					throw failureError(failure);
@@ -481,7 +481,7 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 		if (!sessionAllows(config, options)) return noRoute('session-agy-opt-out');
 		// The session already runs the primary summarizer: rerouting would be a
 		// no-op cycle and the fallback must stay untouched.
-		if (options?.provider === config.primary.provider && options?.model === config.primary.model) return noRoute('no-route');
+		if (options?.provider === config.primary.provider && options?.model === config.primary.model) return noRoute('no-route', 0, true);
 		const ordered = [config.primary, config.fallback].filter((r) => r !== undefined);
 		const target = ordered.find((r) => shouldRouteTo(r, options));
 		if (target === undefined) return noRoute('no-route');

@@ -277,7 +277,7 @@ function createCompactionSelectorClient(require) {
       : 0;
     let line = t("chatDoneBy").replace("{route}", name).replace("{effort}", effort);
     if (fails > 0) line += `(${t("chatFallbackMark").repeat(fails)})`;
-    if (notice.outcome === "session" && fails === 0) line += t("chatSessionTag");
+    if (notice.outcome === "session" && fails === 0 && notice.sessionEqualsPrimary !== true) line += t("chatSessionTag");
     return line;
   }
 
@@ -896,7 +896,7 @@ function createCompactionSelectorClient(require) {
       {
         role: "status",
         "data-spig-compaction-notice": "1",
-        style: { fontSize: "12px", opacity: 0.75, lineHeight: 1.45 },
+        style: { fontSize: "12px", opacity: 0.75, lineHeight: 1.45, width: "100%", marginTop: "2px" },
       },
       `${t("noticeLabel")}: ${line}`,
     );
