@@ -5,7 +5,7 @@
  * `client-request/rpcId/method/payload` envelope. Notices are ephemeral,
  * per-session outcome metadata only (no prompt text).
  *
- * Chat line: `conversation.composer.dock` occupant `compaction-notice`,
+ * Chat line: `conversation.chat.turnTail` occupant `compaction-notice`,
  * injected per sessionId. It fetches `notices {sessionId}` on mount/session
  * change and re-fetches on the session's verified event source
  * (`binding.eventSource`: durable accepted `compaction/end` appends reload
@@ -903,7 +903,7 @@ function createCompactionSelectorClient(require) {
   }
 
   /**
-   * Composer-dock occupant: one discreet line per session after each
+   * Chat turn-tail occupant: one discreet line per session after each
    * compaction. Event-driven via the session's verified event source
    * (`binding.eventSource`): durable accepted `compaction/end` appends reload
    * the board, reconnect replaces reconcile it. A bounded stale-retry covers
@@ -912,7 +912,7 @@ function createCompactionSelectorClient(require) {
    * so the previous session's line never flashes. RPC failures render
    * nothing — never raw text.
    */
-  function CompactionDockNotice({ connection, sessionId, sessionsOf, t }) {
+  function CompactionChatNotice({ connection, sessionId, sessionsOf, t }) {
     const React = require("react");
     const h = React.createElement;
     const source = React.useMemo(
@@ -944,6 +944,22 @@ function createCompactionSelectorClient(require) {
     const t = ctx.locale.bind(NS);
     // Verified client runtime face (same pattern as the subscriptions dock):
     // the sessions service exposes per-session bindings lazily.
+    // The turn tail injects per-turn context; the session id is read
+    // defensively (plain id, { sessionId }, or { session: { id } }).
+    // Without a session id the line degrades to nothing, as before.
+    const sessionIdFromTurn = (...args) => {
+      for (const arg of args) {
+        if (typeof arg === "string" && arg) return arg;
+        if (arg && typeof arg === "object") {
+          for (const key of ["sessionId", "session", "id"]) {
+            const value = arg[key];
+            if (typeof value === "string" && value) return value;
+            if (value && typeof value === "object" && typeof value.id === "string" && value.id) return value.id;
+          }
+        }
+      }
+      return undefined;
+    };
     const sessionsOf = () => {
       try {
         return ctx.get("sessions");
@@ -962,13 +978,13 @@ function createCompactionSelectorClient(require) {
       const h = React.createElement;
       return h(SelectorCard, { connection: conn, t: tt, sessionId: undefined });
     }));
-    ctx.slots.inject("conversation.composer.dock", () => ctx.slots.register({
-      name: "conversation.composer.dock",
+    ctx.slots.inject("conversation.chat.turnTail", () => ctx.slots.register({
+      name: "conversation.chat.turnTail",
       id: "compaction-notice",
       order: 11,
       locale: NS,
-      inject: (sessionId) => ({ connection, sessionId, sessionsOf, t }),
-    }, CompactionDockNotice));
+      inject: (...turnArgs) => ({ connection, sessionId: sessionIdFromTurn(...turnArgs), sessionsOf, t }),
+    }, CompactionChatNotice));
   }
 
   return {
@@ -997,7 +1013,7 @@ function createCompactionSelectorClient(require) {
     createNoticeSource,
     Section: SelectorCard,
     ChatNoticeLine,
-    CompactionDockNotice,
+    CompactionChatNotice,
     mountLocales,
     mountInToolkit,
     apply(ctx) {

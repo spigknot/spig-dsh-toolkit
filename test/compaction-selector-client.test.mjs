@@ -99,7 +99,7 @@ test("new client uses the host contract and never polls", () => {
   assert.match(src, /spig-toolkit\.compaction-selector/u);
   assert.match(src, /settings\.section/u);
   assert.match(src, /spig-compaction-selector/u);
-  assert.match(src, /conversation\.composer\.dock/u);
+  assert.match(src, /conversation\.chat\.turnTail/u);
   assert.match(src, /compaction-notice/u);
   assert.match(src, /binding\?\.eventSource/u);
   assert.doesNotMatch(src, /setInterval/u, "event-driven: no timers for change detection");
@@ -564,14 +564,14 @@ test("race during the initial query coalesces without a stuck inflight", async (
 
 test("session switch never flashes the previous session line", () => {
   const factory = new Function(`${readFileSync(selectorSource, "utf8")}\nreturn createCompactionSelectorClient;`)();
-  const { ChatNoticeLine, CompactionDockNotice, chatLineForSession } = factory(requireFor(stubReact()));
+  const { ChatNoticeLine, CompactionChatNotice, chatLineForSession } = factory(requireFor(stubReact()));
   const t = enT();
   const noticesA = [{ at: "1", outcome: "primary", reasonCode: "ok", model: "p/a" }];
   assert.equal(chatLineForSession(noticesA, t), "Compacted by p/a (default)");
   // Session B mounts fresh: empty snapshot renders nothing.
   const connection = { rpc: { async call() { return { ok: true, value: { notices: [] } }; } } };
   const sessionsOf = () => undefined;
-  const nodeB = CompactionDockNotice({ connection, sessionId: "B", sessionsOf, t });
+  const nodeB = CompactionChatNotice({ connection, sessionId: "B", sessionsOf, t });
   assert.equal(textOf(nodeB), "");
   const nodeA = ChatNoticeLine({ notices: noticesA, t });
   assert.equal(textOf(nodeA), "Last compaction outcome: Compacted by p/a (default)");
@@ -605,7 +605,7 @@ test("reset plus config change plus new compaction renders the new line", async 
   source.stop();
 });
 
-test("component toggle mounts section and dock once and exposes the session binding", () => {
+test("component toggle mounts section and chat occupant once and reads the turn session", () => {
   const factory = new Function(`${readFileSync(selectorSource, "utf8")}\nreturn createCompactionSelectorClient;`)();
   const mod = factory(requireFor(stubReact()));
   const registrations = [];
@@ -622,12 +622,16 @@ test("component toggle mounts section and dock once and exposes the session bind
   mod.apply(ctx);
   assert.deepEqual(
     registrations.map((r) => [r.decl.name, r.decl.id]).sort(),
-    [["conversation.composer.dock", "compaction-notice"], ["settings.section", "spig-compaction-selector"]],
+    [["conversation.chat.turnTail", "compaction-notice"], ["settings.section", "spig-compaction-selector"]],
   );
-  const dock = registrations.find((r) => r.decl.id === "compaction-notice");
-  assert.equal(dock.decl.locale, "spig-toolkit.compaction-selector");
-  const injected = dock.decl.inject("session-1");
-  assert.equal(injected.sessionId, "session-1");
+  const chat = registrations.find((r) => r.decl.id === "compaction-notice");
+  assert.equal(chat.decl.locale, "spig-toolkit.compaction-selector");
+  // Turn inject passes the session id through (plain, { sessionId }, or { session: { id } }).
+  assert.equal(chat.decl.inject("session-1").sessionId, "session-1");
+  assert.equal(chat.decl.inject({ sessionId: "session-2" }).sessionId, "session-2");
+  assert.equal(chat.decl.inject({ session: { id: "session-3" } }).sessionId, "session-3");
+  assert.equal(chat.decl.inject().sessionId, undefined, "missing turn context degrades to no line");
+  const injected = chat.decl.inject("session-1");
   assert.equal(typeof injected.sessionsOf, "function");
   assert.equal(typeof injected.t, "function");
   assert.equal(injected.sessionsOf(), undefined);
