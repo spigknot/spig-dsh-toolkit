@@ -1,0 +1,3 @@
+# Generated bundles are byte-exact: the builder emits LF only, so the working
+# copy must keep LF on every platform (no CRLF conversion on checkout).
+lib/client.js text eol=lf

@@ -1,3 +1,4 @@
+import { compactionSelectorComponent } from "./compaction-selector.js";
 import { sessionSearchComponent } from "./session-search.js";
 import { subscriptionsComponent } from "./subscriptions.js";
 import { thinkingProviderComponent } from "./thinking-provider.js";
@@ -10,4 +11,5 @@ export const DEFAULT_COMPONENTS = [
   subscriptionsComponent,
   thinkingProviderComponent,
   sessionSearchComponent,
+  compactionSelectorComponent,
 ];

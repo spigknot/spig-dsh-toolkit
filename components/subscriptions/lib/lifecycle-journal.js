@@ -18,6 +18,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { debugLog } from './antigravity-cli-local.js';
 import { safeBudgetEvent } from './antigravity-budget-event.js';
+import { safeCompactionOutcomeEvent } from '../../../src/components/compaction-selector/outcome-event.js';
 
 const LIB_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(LIB_DIR, '..', '..', '..');
@@ -81,8 +82,25 @@ export function computeCodeFingerprint({ libDir = LIB_DIR, repoRoot = REPO_ROOT 
 		generalConfigsSha256 = hash.digest('hex').slice(0, 12);
 	} catch {}
 
-	const combined = shortSha256(`${packageVersion}:${indexSha256}:${antigravitySha256}:${generalConfigsSha256}`);
-	return { packageVersion, indexSha256, antigravitySha256, generalConfigsSha256, combined };
+	let compactionSelectorSha256 = 'missing';
+	try {
+		const hash = createHash('sha256');
+		for (const name of ['src/components/compaction-selector.js', 'src/components/compaction-selector/store.js',
+			'src/components/compaction-selector/rpc.js', 'src/components/compaction-selector/notices.js',
+			'src/components/compaction-selector/outcome-event.js', 'src/components/compaction-selector/routing.js']) {
+			try {
+				hash.update(`${name}\n`);
+				hash.update(readFileSync(join(repoRoot, name)));
+				hash.update('\n');
+			} catch {
+				hash.update(`${name}:missing\n`);
+			}
+		}
+		compactionSelectorSha256 = hash.digest('hex').slice(0, 12);
+	} catch {}
+
+	const combined = shortSha256(`${packageVersion}:${indexSha256}:${antigravitySha256}:${generalConfigsSha256}:${compactionSelectorSha256}`);
+	return { packageVersion, indexSha256, antigravitySha256, generalConfigsSha256, compactionSelectorSha256, combined };
 }
 
 // Capture once at module evaluation, not on a later log after a remount.
@@ -124,6 +142,13 @@ export function createLifecycleLogger({ logFile, maxBytes = DEFAULT_MAX_LOG_BYTE
 			if (!record) return Promise.resolve();
 			// Sample only routine payload checks, never a routing/recovery transition.
 			if (isRoutineBudgetFit(record) && Math.random() >= 0.01) return Promise.resolve();
+		}
+		const outcome = record?.event === 'compaction-outcome';
+		if (outcome) {
+			// Sink-side allowlist: only outcome/reasonCode survive, even if a
+			// caller attached model, session id, errors, or prompt-shaped data.
+			record = safeCompactionOutcomeEvent(record);
+			if (!record) return Promise.resolve();
 		}
 		const file = typeof logFile === 'function' ? logFile() : (logFile ?? defaultLogPath());
 		const entry = {

@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Spig DSH Toolkit",
-    "description": "Plugin modular que centraliza Subscriptions, Thinking Provider e General Configs com ativação independente por componente.",
+    "description": "Toolkit modular de assinaturas, raciocínio, busca de sessões, seleção de modelos de subagentes e escolha do resumidor de compactação.",
     "detail": "docs/ARCHITECTURE.md"
   }
 }

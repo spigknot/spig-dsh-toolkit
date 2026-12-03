@@ -1,0 +1,573 @@
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import test from "node:test";
+
+const selectorSource = new URL("../src/client/compaction-selector-client.js", import.meta.url);
+const generalSource = new URL("../src/client/general-configs-client.js", import.meta.url);
+
+function loadFactory() {
+  assert.ok(existsSync(selectorSource), "src/client/compaction-selector-client.js is not implemented");
+  const factory = new Function(`${readFileSync(selectorSource, "utf8")}\nreturn createCompactionSelectorClient;`)();
+  return factory(() => { throw new Error("pure client tests must not load React"); });
+}
+
+function requireFor(reactStub) {
+  return (id) => {
+    if (id === "react") return reactStub;
+    throw new Error(`unexpected require: ${id}`);
+  };
+}
+
+function stubReact() {
+  const h = (tag, props, ...children) => ({ tag, props: props ?? null, children: children.flat(Infinity) });
+  return {
+    createElement: h,
+    useState: (initial) => [initial, () => {}],
+    useEffect: () => {},
+    useMemo: (fn) => fn(),
+    useSyncExternalStore: (subscribe, getSnapshot) => getSnapshot(),
+    Fragment: "fragment",
+  };
+}
+
+function textOf(node) {
+  if (node === null || node === undefined || typeof node === "boolean") return "";
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join("");
+  if (typeof node === "object") {
+    if (typeof node.tag === "function") {
+      const child = node.tag({ ...(node.props ?? {}), children: node.children });
+      return textOf(child);
+    }
+    return textOf(node.children);
+  }
+  return "";
+}
+
+function allNodes(node, out = []) {
+  if (node === null || node === undefined || typeof node === "boolean") return out;
+  if (typeof node === "string" || typeof node === "number") return out;
+  if (Array.isArray(node)) {
+    for (const child of node) allNodes(child, out);
+    return out;
+  }
+  if (typeof node === "object") {
+    if (typeof node.tag === "function") {
+      allNodes(node.tag({ ...(node.props ?? {}), children: node.children }), out);
+      return out;
+    }
+    out.push(node);
+    allNodes(node.children, out);
+    return out;
+  }
+  return out;
+}
+
+function enT() {
+  const { LOCALES } = loadFactory();
+  return (key) => LOCALES.en[key] ?? key;
+}
+
+function ptT() {
+  const { LOCALES } = loadFactory();
+  return (key) => LOCALES["pt-BR"][key] ?? key;
+}
+
+function fakeEventSource(initial) {
+  const listeners = new Set();
+  let snapshot = initial ?? { revision: 0, entries: [], change: { kind: "replace", entries: [] } };
+  return {
+    getSnapshot: () => snapshot,
+    subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
+    emit: (change) => {
+      snapshot = { revision: snapshot.revision + 1, entries: [], change };
+      for (const fn of [...listeners]) fn();
+    },
+    listenerCount: () => listeners.size,
+  };
+}
+
+function endEntry(seq, extra = {}) {
+  return { type: "event", event: { type: "compaction/end", seq, time: 1, data: { turn: 2, ...extra } } };
+}
+
+test("new client uses the host contract and never polls", () => {
+  const src = readFileSync(selectorSource, "utf8");
+  assert.match(src, /spig-compaction\.get/u);
+  assert.match(src, /spig-compaction\.set/u);
+  assert.match(src, /spig-compaction\.notices/u);
+  assert.match(src, /spig-toolkit\.compaction-selector/u);
+  assert.match(src, /settings\.section/u);
+  assert.match(src, /spig-compaction-selector/u);
+  assert.match(src, /conversation\.composer\.dock/u);
+  assert.match(src, /compaction-notice/u);
+  assert.match(src, /binding\?\.eventSource/u);
+  assert.doesNotMatch(src, /setInterval/u, "event-driven: no timers for change detection");
+  assert.doesNotMatch(src, /faceOf/u, "no supposed projection interface");
+  assert.doesNotMatch(src, /modelSelection/u, "no supposed model-selection hook");
+  assert.doesNotMatch(src, /connection\/reset|subscribeReset/u, "event source replaces reset wiring");
+  assert.doesNotMatch(src, /spig-general\.compaction(Get|Set)/u, "old General Configs RPC must not be used");
+});
+
+test("parseSelectionView normalizes the host view without prompt text", () => {
+  const { parseSelectionView } = loadFactory();
+  assert.deepEqual(parseSelectionView(undefined), { selection: null, providers: [], efforts: [], notices: [] });
+  assert.deepEqual(parseSelectionView(null), { selection: null, providers: [], efforts: [], notices: [] });
+  const view = parseSelectionView({
+    selection: {
+      primary: { provider: "deepseek", model: "deepseek-v4", effort: "low" },
+      fallback: null,
+      scope: "all",
+      useAntigravity: false,
+    },
+    providers: [{ id: "deepseek", name: "DeepSeek", models: [{ id: "deepseek-v4", name: "V4" }] }],
+    efforts: ["default", "low"],
+    notices: [{ at: "1", outcome: "primary", reasonCode: "ok", model: { provider: "deepseek", model: "deepseek-v4" } }],
+  });
+  assert.equal(view.selection.primary.provider, "deepseek");
+  assert.equal(view.selection.primary.effort, "low");
+  assert.equal(view.providers.length, 1);
+  assert.deepEqual(view.efforts, ["default", "low"]);
+  assert.equal(view.notices.length, 1);
+  assert.equal(view.selection.fallback, undefined);
+});
+
+test("buildSetPayload maps the editor state to the host set contract", () => {
+  const { buildSetPayload } = loadFactory();
+  assert.deepEqual(buildSetPayload(null), { value: null });
+  assert.deepEqual(
+    buildSetPayload({ primary: { provider: "p", model: "m" }, scope: "antigravity", useAntigravity: true }, "s1"),
+    { value: { primary: { provider: "p", model: "m" }, scope: "antigravity", useAntigravity: true }, sessionId: "s1" },
+  );
+  assert.deepEqual(
+    buildSetPayload({ primary: { provider: "p", model: "m", effort: "high" }, scope: "all", useAntigravity: false }),
+    { value: { primary: { provider: "p", model: "m", effort: "high" }, scope: "all", useAntigravity: false } },
+  );
+  // Incomplete fallback is dropped, never saved as an empty route.
+  assert.deepEqual(
+    buildSetPayload({ primary: { provider: "p", model: "m" }, fallback: { provider: "q" }, scope: "all", useAntigravity: false }),
+    { value: { primary: { provider: "p", model: "m" }, scope: "all", useAntigravity: false } },
+  );
+});
+
+test("formatNotice renders only outcome metadata as a discreet line", () => {
+  const { formatNotice } = loadFactory();
+  assert.equal(formatNotice(undefined), "");
+  const line = formatNotice({ outcome: "fallback", reasonCode: "primary-failed", model: { provider: "p", model: "m" } });
+  assert.match(line, /fallback/u);
+  assert.match(line, /primary-failed/u);
+  assert.match(line, /p\/m/u);
+  assert.equal(
+    formatNotice({ outcome: "primary", reasonCode: "ok", model: "p/m" }),
+    "primary · ok · p/m",
+  );
+  assert.doesNotMatch(line, /acting as a compaction engine/u);
+});
+
+test("compactionEndSeq validates the durable accepted end", () => {
+  const { compactionEndSeq } = loadFactory();
+  assert.equal(compactionEndSeq(endEntry(7)), 7);
+  assert.equal(compactionEndSeq({ type: "event", event: { type: "compaction/end", seq: 3, data: {} } }), 3);
+  assert.equal(compactionEndSeq(endEntry(7, { error: { code: "x" } })), undefined);
+  assert.equal(compactionEndSeq({ type: "transient", event: { type: "assistant/live-chunk", seq: 9 } }), undefined);
+  assert.equal(compactionEndSeq({ type: "event", event: { type: "compaction/start", seq: 4 } }), undefined);
+  assert.equal(compactionEndSeq({ type: "event", event: { type: "assistant/message", seq: 5 } }), undefined);
+  assert.equal(compactionEndSeq({ type: "event", event: { type: "compaction/end" } }), undefined);
+  assert.equal(compactionEndSeq({ type: "event", event: { type: "compaction/end", seq: 1.5 } }), undefined);
+  assert.equal(compactionEndSeq(null), undefined);
+  assert.equal(compactionEndSeq("compaction/end"), undefined);
+});
+
+test("controller surfaces owner-only set rejections without crashing", async () => {
+  const { createCompactionSelectorController } = loadFactory();
+  const connection = { rpc: { async call(path, method) {
+    assert.equal(method, "spig-compaction.set");
+    return { ok: false, error: { code: "compaction/forbidden", message: "owner only" } };
+  } } };
+  const controller = createCompactionSelectorController(connection);
+  const state = await controller.save({ primary: { provider: "p", model: "m" }, scope: "all", useAntigravity: false });
+  assert.match(state.error, /owner only/u);
+});
+
+test("controller fetches get on refresh, set on save and notices on demand", async () => {
+  const { createCompactionSelectorController } = loadFactory();
+  const calls = [];
+  const view = { selection: null, providers: [], efforts: [], notices: [] };
+  const connection = {
+    rpc: {
+      async call(path, method, payload) {
+        calls.push([path, method, payload]);
+        if (method === "spig-compaction.get") return { ok: true, value: view };
+        if (method === "spig-compaction.set") return { ok: true, value: { ...view, selection: payload.value } };
+        if (method === "spig-compaction.notices") return { ok: true, value: { notices: [{ at: "1", outcome: "primary", reasonCode: "ok" }] } };
+        throw new Error(`unexpected ${method}`);
+      },
+    },
+  };
+  const controller = createCompactionSelectorController(connection);
+  assert.equal(controller.getSnapshot().ready, false);
+  let current;
+  const stop = controller.subscribe(() => { current = controller.getSnapshot(); });
+  await controller.refresh();
+  assert.deepEqual(calls[0], ["/api", "spig-compaction.get", {}]);
+  assert.deepEqual(current.view, view);
+  assert.equal(current.ready, true);
+  await controller.save({ primary: { provider: "p", model: "m" }, scope: "all", useAntigravity: false });
+  assert.equal(calls[1][1], "spig-compaction.set");
+  assert.equal(current.view.selection.primary.model, "m");
+  await controller.loadNotices("sess-1");
+  assert.deepEqual(calls[2], ["/api", "spig-compaction.notices", { sessionId: "sess-1" }]);
+  assert.equal(current.view.notices.length, 1);
+  stop();
+});
+
+test("editor keeps a failed save open and drops incomplete fallbacks", async () => {
+  const { createCompactionSelectorController, shouldCloseAfterSave, editorFieldReducer, emptyEditor } = loadFactory();
+  assert.equal(shouldCloseAfterSave({ error: "boom" }), false);
+  assert.equal(shouldCloseAfterSave({ error: undefined }), true);
+  // Effort resets when its provider/model changes; other fields are untouched.
+  const base = { ...emptyEditor(), primaryProvider: "p", primaryModel: "m", primaryEffort: "high", scope: "all" };
+  const changedProvider = editorFieldReducer(base, "primaryProvider", "q");
+  assert.deepEqual([changedProvider.primaryModel, changedProvider.primaryEffort], ["", "default"]);
+  assert.equal(changedProvider.scope, "all");
+  const changedModel = editorFieldReducer({ ...base, primaryEffort: "low" }, "primaryModel", "m2");
+  assert.equal(changedModel.primaryEffort, "default");
+  assert.equal(changedModel.primaryModel, "m2");
+  const changedScope = editorFieldReducer(base, "scope", "antigravity");
+  assert.equal(changedScope.scope, "antigravity");
+  assert.equal(changedScope.primaryEffort, "high");
+  // Clear failure keeps the stored choice and surfaces the error.
+  const failing = { rpc: { async call() { return { ok: false, error: { code: "compaction/forbidden", message: "owner only" } }; } } };
+  const controller = createCompactionSelectorController(failing);
+  const failed = await controller.save(null);
+  assert.match(failed.error, /owner only/u);
+  assert.equal(failed.view.selection, null);
+  assert.equal(shouldCloseAfterSave(failed), false);
+});
+
+test("compaction UI left General Configs (no stale section, RPC or locale)", () => {
+  const general = readFileSync(generalSource, "utf8");
+  assert.doesNotMatch(general, /function CompactionSection/u);
+  assert.doesNotMatch(general, /data-spig-general-compaction/u);
+  assert.doesNotMatch(general, /spig-general\.compaction(Get|Set)/u);
+  assert.doesNotMatch(general, /compactionTitle|compactionStatusChosen|compactionConfigure|compactionScopeAntigravity/u);
+});
+
+test("chat line renders the primary case citing the real model", () => {
+  const factory = new Function(`${readFileSync(selectorSource, "utf8")}\nreturn createCompactionSelectorClient;`)();
+  const { ChatNoticeLine } = factory(requireFor(stubReact()));
+  const t = enT();
+  const node = ChatNoticeLine({
+    notices: [{ at: "2026-12-02T00:00:00.000Z", outcome: "primary", reasonCode: "ok", model: { provider: "deepseek", model: "deepseek-v4" } }],
+    t,
+  });
+  assert.equal(textOf(node), "Summarized by deepseek/deepseek-v4 (primary)");
+});
+
+test("chat line renders the fallback case naming the reserve model", () => {
+  const factory = new Function(`${readFileSync(selectorSource, "utf8")}\nreturn createCompactionSelectorClient;`)();
+  const { ChatNoticeLine } = factory(requireFor(stubReact()));
+  const t = enT();
+  const node = ChatNoticeLine({
+    notices: [{ at: "2026-12-02T00:00:01.000Z", outcome: "fallback", reasonCode: "primary-failed", model: { provider: "codex", model: "gpt-5" } }],
+    t,
+  });
+  assert.equal(textOf(node), "Summarized by codex/gpt-5 (fallback — primary failed)");
+});
+
+test("chat line renders the session case as fixed text even with a stored choice", () => {
+  const factory = new Function(`${readFileSync(selectorSource, "utf8")}\nreturn createCompactionSelectorClient;`)();
+  const { ChatNoticeLine, chatLineForSession } = factory(requireFor(stubReact()));
+  // outcome 'session' with a primary selection present: fixed session text.
+  const notices = [{ at: "2026-12-02T00:00:02.000Z", outcome: "session", reasonCode: "ok" }];
+  assert.equal(chatLineForSession(notices, enT()), "Summarized with the session model");
+  assert.equal(chatLineForSession(notices, ptT()), "Compactado com modelo da sessão");
+  assert.equal(textOf(ChatNoticeLine({ notices, t: ptT() })), "Compactado com modelo da sessão");
+});
+
+test("chat line renders nothing without notices and filters unknown entries", () => {
+  const factory = new Function(`${readFileSync(selectorSource, "utf8")}\nreturn createCompactionSelectorClient;`)();
+  const { ChatNoticeLine, chatLineForSession } = factory(requireFor(stubReact()));
+  const t = enT();
+  assert.equal(chatLineForSession([], t), null);
+  assert.equal(textOf(ChatNoticeLine({ notices: [], t })), "");
+  // Unknown outcomes are filtered: latest valid notice still wins.
+  assert.equal(
+    chatLineForSession([
+      { at: "1", outcome: "weird" },
+      null,
+      "junk",
+      { at: "2", outcome: "primary", reasonCode: "ok", model: "p/m" },
+    ], t),
+    "Summarized by p/m (primary)",
+  );
+  // Unknown-only stream renders nothing.
+  assert.equal(chatLineForSession([{ at: "1", outcome: "weird" }], t), null);
+  // Missing model falls back to the generic line, never to the stored choice.
+  assert.equal(
+    chatLineForSession([{ at: "1", outcome: "fallback", reasonCode: "primary-failed" }], t),
+    "Summarized (fallback — primary failed)",
+  );
+  assert.equal(
+    chatLineForSession([{ at: "1", outcome: "primary", reasonCode: "ok" }], t),
+    "Summarized (primary)",
+  );
+});
+
+test("notice source fetches once without a session store and never polls", async () => {
+  const { createNoticeSource } = loadFactory();
+  let calls = 0;
+  const connection = { rpc: { async call(path, method, payload) {
+    calls++;
+    assert.deepEqual([path, method, payload], ["/api", "spig-compaction.notices", { sessionId: "s" }]);
+    return { ok: true, value: { notices: [{ at: "1", outcome: "primary", reasonCode: "ok" }] } };
+  } } };
+  const source = createNoticeSource(connection, "s", undefined, [0]);
+  const seen = [];
+  const stop = source.subscribe(() => seen.push(source.getSnapshot().notices.length));
+  source.start();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(calls, 1);
+  assert.deepEqual(source.getSnapshot().notices, [{ at: "1", outcome: "primary", reasonCode: "ok" }]);
+  stop();
+  source.stop();
+  assert.ok(seen.includes(1));
+});
+
+test("append of an accepted end reloads; rejects, live chunks and other kinds are ignored", async () => {
+  const { createNoticeSource } = loadFactory();
+  const board = [];
+  let calls = 0;
+  const connection = { rpc: { async call(path, method, payload) {
+    calls++;
+    assert.equal(method, "spig-compaction.notices");
+    assert.deepEqual(payload, { sessionId: "s" });
+    return { ok: true, value: { notices: [...board] } };
+  } } };
+  const eventSource = fakeEventSource();
+  const sessionsOf = () => ({ binding: () => ({ sessionId: "s", eventSource }) });
+  const source = createNoticeSource(connection, "s", sessionsOf, [0]);
+  source.start();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(calls, 1);
+  // Rejected end: no fetch.
+  eventSource.emit({ kind: "append", entries: [endEntry(7, { error: { code: "boom" } })] });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(calls, 1);
+  // Live chunk (transient): no fetch. Prepend and settle-assistant: no fetch.
+  eventSource.emit({ kind: "append", entries: [{ type: "transient", event: { type: "assistant/live-chunk", seq: 8, time: 1, data: {} } }] });
+  eventSource.emit({ kind: "prepend", entries: [endEntry(9)] });
+  eventSource.emit({ kind: "settle-assistant", attemptId: "a" });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(calls, 1);
+  assert.equal(eventSource.listenerCount(), 1);
+  // Accepted end: exactly one reload.
+  board.push({ at: "2026-12-02T00:00:00.000Z", outcome: "primary", reasonCode: "ok", model: { provider: "p", model: "m" } });
+  eventSource.emit({ kind: "append", entries: [endEntry(10)] });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(calls, 2);
+  assert.equal(source.getSnapshot().notices.length, 1);
+  source.stop();
+  assert.equal(eventSource.listenerCount(), 0);
+});
+
+test("duplicate appends never refetch (dedupe by seq)", async () => {
+  const { createNoticeSource } = loadFactory();
+  let calls = 0;
+  const connection = { rpc: { async call() { calls++; return { ok: true, value: { notices: [] } }; } } };
+  const eventSource = fakeEventSource();
+  const sessionsOf = () => ({ binding: () => ({ sessionId: "s", eventSource }) });
+  const source = createNoticeSource(connection, "s", sessionsOf, [0, 0]);
+  source.start();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(calls, 1);
+  eventSource.emit({ kind: "append", entries: [endEntry(11)] });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const afterFirst = calls;
+  assert.ok(afterFirst >= 2, "accepted end triggers a reload");
+  eventSource.emit({ kind: "append", entries: [endEntry(11)] });
+  eventSource.emit({ kind: "append", entries: [endEntry(10)] });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(calls, afterFirst, "same or older seq never refetches");
+  source.stop();
+});
+
+test("replace reconciles without relaunching history", async () => {
+  const { createNoticeSource } = loadFactory();
+  let calls = 0;
+  const connection = { rpc: { async call() { calls++; return { ok: true, value: { notices: [] } }; } } };
+  const eventSource = fakeEventSource();
+  const sessionsOf = () => ({ binding: () => ({ sessionId: "s", eventSource }) });
+  const source = createNoticeSource(connection, "s", sessionsOf, [0]);
+  source.start();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(calls, 1);
+  // Reconnect replace with an old accepted end inside: single reconcile fetch.
+  eventSource.emit({ kind: "replace", entries: [endEntry(3)] });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(calls, 2);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(calls, 2, "no retry storm on empty board after replace");
+  source.stop();
+});
+
+test("stale board retries only until the new outcome lands", async () => {
+  const { createNoticeSource } = loadFactory();
+  const old = { at: "2026-12-02T00:00:00.000Z", outcome: "primary", reasonCode: "ok", model: "p/old" };
+  const fresh = { at: "2026-12-02T01:00:00.000Z", outcome: "fallback", reasonCode: "primary-failed", model: "p/new" };
+  const board = [old];
+  let calls = 0;
+  const connection = { rpc: { async call() { calls++; return { ok: true, value: { notices: [...board] } }; } } };
+  const eventSource = fakeEventSource();
+  const sessionsOf = () => ({ binding: () => ({ sessionId: "s", eventSource }) });
+  const source = createNoticeSource(connection, "s", sessionsOf, [5, 5]);
+  source.start();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(calls, 1);
+  // New compaction ends; the push has not landed yet when the event fires.
+  eventSource.emit({ kind: "append", entries: [endEntry(20)] });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  board.push(fresh);
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(source.getSnapshot().notices.length, 2);
+  assert.ok(calls <= 4, `bounded retries, got ${calls} calls`);
+  const { chatLineForSession } = loadFactory();
+  const t = enT();
+  assert.equal(
+    chatLineForSession(source.getSnapshot().notices, t),
+    "Summarized by p/new (fallback — primary failed)",
+  );
+  source.stop();
+});
+
+test("race during the initial query coalesces without a stuck inflight", async () => {
+  const { createNoticeSource } = loadFactory();
+  const board = [];
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let calls = 0;
+  const connection = { rpc: { async call() { calls++; await gate; return { ok: true, value: { notices: [...board] } }; } } };
+  const eventSource = fakeEventSource();
+  const sessionsOf = () => ({ binding: () => ({ sessionId: "s", eventSource }) });
+  const source = createNoticeSource(connection, "s", sessionsOf, [0]);
+  source.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(calls, 1);
+  // Notification lands while the first fetch is still in flight.
+  board.push({ at: "2026-12-02T00:00:00.000Z", outcome: "primary", reasonCode: "ok", model: "p/m" });
+  eventSource.emit({ kind: "append", entries: [endEntry(30)] });
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(source.getSnapshot().notices.length, 1);
+  // Source is usable afterwards: no perpetually stuck inflight.
+  await source.reload();
+  assert.ok(calls >= 3, `expected a follow-up fetch, got ${calls} calls`);
+  source.stop();
+});
+
+test("session switch never flashes the previous session line", () => {
+  const factory = new Function(`${readFileSync(selectorSource, "utf8")}\nreturn createCompactionSelectorClient;`)();
+  const { ChatNoticeLine, CompactionDockNotice, chatLineForSession } = factory(requireFor(stubReact()));
+  const t = enT();
+  const noticesA = [{ at: "1", outcome: "primary", reasonCode: "ok", model: "p/a" }];
+  assert.equal(chatLineForSession(noticesA, t), "Summarized by p/a (primary)");
+  // Session B mounts fresh: empty snapshot renders nothing.
+  const connection = { rpc: { async call() { return { ok: true, value: { notices: [] } }; } } };
+  const sessionsOf = () => undefined;
+  const nodeB = CompactionDockNotice({ connection, sessionId: "B", sessionsOf, t });
+  assert.equal(textOf(nodeB), "");
+  const nodeA = ChatNoticeLine({ notices: noticesA, t });
+  assert.equal(textOf(nodeA), "Summarized by p/a (primary)");
+});
+
+test("reset plus config change plus new compaction renders the new line", async () => {
+  const { createNoticeSource, chatLineForSession } = loadFactory();
+  const t = enT();
+  const first = { at: "2026-12-02T00:00:00.000Z", outcome: "primary", reasonCode: "ok", model: "deepseek/v4" };
+  const board = [first];
+  const connection = { rpc: { async call(path, method, payload) {
+    assert.equal(method, "spig-compaction.notices");
+    assert.deepEqual(payload, { sessionId: "s" });
+    return { ok: true, value: { notices: [...board] } };
+  } } };
+  const eventSource = fakeEventSource();
+  const sessionsOf = () => ({ binding: () => ({ sessionId: "s", eventSource }) });
+  const source = createNoticeSource(connection, "s", sessionsOf, [0]);
+  source.start();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(chatLineForSession(source.getSnapshot().notices, t), "Summarized by deepseek/v4 (primary)");
+  // Configs change underneath; the line still cites the model that really ran.
+  const second = { at: "2026-12-02T01:00:00.000Z", outcome: "fallback", reasonCode: "primary-failed", model: "codex/gpt-5" };
+  board.push(second);
+  eventSource.emit({ kind: "append", entries: [endEntry(40)] });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(
+    chatLineForSession(source.getSnapshot().notices, t),
+    "Summarized by codex/gpt-5 (fallback — primary failed)",
+  );
+  source.stop();
+});
+
+test("component toggle mounts section and dock once and exposes the session binding", () => {
+  const factory = new Function(`${readFileSync(selectorSource, "utf8")}\nreturn createCompactionSelectorClient;`)();
+  const mod = factory(requireFor(stubReact()));
+  const registrations = [];
+  const ctx = {
+    get: (name) => (name === "connection" ? { rpc: { async call() { throw new Error("no rpc"); } } } : undefined),
+    effect: (fn) => { const cleanup = fn(); if (typeof cleanup === "function") cleanup(); },
+    locale: { register() {}, bind: () => ((key) => key) },
+    slots: {
+      inject: (name, fn) => (typeof fn === "function" ? fn() : undefined),
+      register: (decl, component) => { registrations.push({ decl, component }); return { dispose() {} }; },
+    },
+  };
+  mod.apply(ctx);
+  mod.apply(ctx);
+  assert.deepEqual(
+    registrations.map((r) => [r.decl.name, r.decl.id]).sort(),
+    [["conversation.composer.dock", "compaction-notice"], ["settings.section", "spig-compaction-selector"]],
+  );
+  const dock = registrations.find((r) => r.decl.id === "compaction-notice");
+  assert.equal(dock.decl.locale, "spig-toolkit.compaction-selector");
+  const injected = dock.decl.inject("session-1");
+  assert.equal(injected.sessionId, "session-1");
+  assert.equal(typeof injected.sessionsOf, "function");
+  assert.equal(typeof injected.t, "function");
+  assert.equal(injected.sessionsOf(), undefined);
+});
+
+test("settings card exposes fieldsets, roles and a blocked configure before load", () => {
+  const factory = new Function(`${readFileSync(selectorSource, "utf8")}\nreturn createCompactionSelectorClient;`)();
+  const h = (tag, props, ...children) => ({ tag, props: props ?? null, children: children.flat(Infinity) });
+  const cells = [];
+  let cursor = 0;
+  const react = {
+    createElement: h,
+    useState: (initial) => {
+      if (cursor >= cells.length) cells.push(initial);
+      const i = cursor++;
+      return [cells[i], (v) => { cells[i] = typeof v === "function" ? v(cells[i]) : v; }];
+    },
+    useEffect: () => {},
+    useMemo: (fn) => fn(),
+    useSyncExternalStore: (subscribe, getSnapshot) => getSnapshot(),
+    Fragment: "fragment",
+  };
+  const render = (props) => { cursor = 0; return factory(requireFor(react)).Section(props); };
+  const t = enT();
+  const connection = { rpc: { async call() { throw new Error("must not fetch during static render"); } } };
+  const props = { connection, t, sessionId: undefined };
+  let nodes = allNodes(render(props));
+  const statuses = nodes.filter((n) => n.props && n.props.role === "status");
+  assert.ok(statuses.length >= 1, "status line announces via role=status");
+  const configure = nodes.filter((n) => n.tag === "button" && textOf(n) === "Configure…");
+  assert.equal(configure.length, 1);
+  assert.equal(configure[0].props.disabled, true, "configure stays blocked until the first get resolves");
+  // Opening the editor reveals the two labeled groups; a failed save keeps it open.
+  configure[0].props.onClick();
+  nodes = allNodes(render(props));
+  const fieldsets = nodes.filter((n) => n.tag === "fieldset");
+  assert.equal(fieldsets.length, 2);
+  const legends = nodes.filter((n) => n.tag === "legend").map((n) => textOf(n));
+  assert.deepEqual(legends, ["Primary model", "Fallback model (optional)"]);
+});

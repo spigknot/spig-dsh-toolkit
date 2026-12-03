@@ -7,7 +7,9 @@ Plugin modular para o DeepSeek Harness (DSH) que centraliza os plugins `spig-dsh
 - **Subscriptions** (`subscriptions`): provedores por assinatura (Codex, Claude, Grok, Copilot e Google Antigravity via CLI `agy`), pools de contas, proxy HTTP e ferramentas (`image_generate`, `video_generate`, `x_search`).
 - **Thinking Provider** (`thinking-provider`): seletor de modelos e slider de raciocínio (*reasoning effort*) no composer do chat, níveis para modelos de terceiros, política de compactação e headers OpenCode (a antiga aba `Model capabilities and effort` e o roteamento legado de subagentes foram removidos).
 - **Seleção de Subagentes** (`subagent-selection`, montada em **Settings → Spig Toolkit**): escolha de modelo e nível de raciocínio por sessão raiz para novas delegações (`spawn`/`fork`), reutilizando o mesmo slider e catálogo vivo do chat (padrão inicial: **Herdar do chat**, persistido em `$DSH_HOME/plugins/spig-dsh-toolkit/subagent-model-selection.json`). Substitui a política visual oficial via `cordis.patch.yml` + `subagent-presets.patch.yml`, preservando os limites nativos de subagentes.
-- **General Configs** (`general-configs`, serviços host sempre montados; sub-toggles da barra lateral desativados por padrão): utilidades gerais no PC — **Sidebar Bottom** (engrenagem de configurações substituindo `... More`) e **Contexto / Compactação** (seletor de modelo de compactação do Spig Toolkit).
+- **Seletor de compactação** (`compaction-selector`): escolhe o modelo **principal** e, opcionalmente, um **fallback** para resumir o histórico. O modelo da própria sessão é a última alternativa. A escolha não muda o modelo do chat nem o dos subagentes.
+- **General Configs** (`general-configs`): utilidades da barra lateral e instalação da recuperação de overflow do CLI Antigravity. Não é dono do seletor de compactação.
+- **Busca de sessões** (`session-search`): busca opcional por conteúdo, com serviço de consulta isolado.
 
 > **Nota:** a inicialização supervisionada do Windows (porta 3080 sem login) e o botão de Restart da barra lateral foram movidos para o plugin `spig-dsh-supervisor`. Instale-o separadamente para essas funções.
 
