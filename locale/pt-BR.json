@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Spig DSH Toolkit",
-    "description": "Cinco componentes independentes: Subscriptions, Thinking Provider, Busca em sessões, Seleção de subagentes e Configurações gerais.",
+    "description": "Sete componentes alternáveis: Subscriptions, Thinking Provider, Busca em sessões, Seleção de subagentes, Configurações gerais, Archive Manager e Seletor de compactação.",
     "detail": "docs/ARCHITECTURE.md"
   }
 }

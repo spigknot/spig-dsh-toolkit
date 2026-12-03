@@ -274,7 +274,7 @@ test('toggles merge into the stored provider document instead of replacing it', 
 	}
 });
 
-test('compaction lives in General Configs, never in Subscriptions', () => {
+test('compaction lives in compaction-selector, never in Subscriptions or General Configs ownership', () => {
 	// Host bundle: no store, no routing, no recovery budget, no RPC.
 	assert.doesNotMatch(bundle, /compaction-model\.js/u);
 	assert.doesNotMatch(bundle, /CompactionModelStore|installCompactionRouting|summaryChunkBudget|COMPACTION_EFFORTS/u);
@@ -287,25 +287,41 @@ test('compaction lives in General Configs, never in Subscriptions', () => {
 	assert.doesNotMatch(client, /function CompactionModelSetting\(/u);
 	assert.doesNotMatch(client, /data-subscriptions-compaction-model/u);
 	assert.doesNotMatch(client, /compactionTitle|compactionStatus|compactionConfigure|compactionHint|compactionProvider|compactionModel|compactionEffort|compactionScope|compactionChoose|compactionSave|compactionLoading|compactionFailed|compactionDefault|compactionCancel|compactionSaving/u);
-	// Ownership: the General Configs host installs routing + agy recovery budget,
-	// persists under its own path (one-time legacy import), and owns the module.
+	// General Configs owns neither routing nor recovery: the toggleable
+	// selector owns the choice and sizes the adapter-owned recovery through
+	// `spigCompactionBudget`. The legacy compaction-model helper stays on disk
+	// (tested) but out of production.
 	const generalHost = readFileSync(new URL('../src/components/general-configs.js', import.meta.url), 'utf8');
-	assert.match(generalHost, /installCompactionRouting\(ctx, \{\s*store,/u);
-	assert.doesNotMatch(generalHost, /installAgyOverflowRecovery|installAdapterRecovery/u);
 	assert.match(bundle, /installAdapterRecovery\(ctx, onWarn\)/u, 'Antigravity adapter owns recovery');
-	assert.match(generalHost, /summaryChunkBudget\(\{\s*store,/u);
-	assert.match(generalHost, /plugins", "spig-dsh-toolkit", "compaction-model\.json/u);
-	assert.match(generalHost, /plugins", "subscriptions", "compaction-model\.json/u, 'legacy one-time import');
+	assert.doesNotMatch(generalHost, /installCompactionRouting|installAgyOverflowRecovery|installAdapterRecovery/u);
+	assert.doesNotMatch(generalHost, /CompactionModelStore|new ComponentStateStore|new CompactionSelectorStore|readPublishedSelection/u);
+	assert.doesNotMatch(generalHost, /compaction-model\.json/u);
+	// Ownership: the toggleable compaction-selector owns routing + store + RPC + budget sizing.
+	const selectorHost = readFileSync(new URL('../src/components/compaction-selector.js', import.meta.url), 'utf8');
+	assert.match(selectorHost, /installCompactionRouting\(ctx, \{\s*store,/u);
+	assert.match(selectorHost, /spigCompactionBudget/u);
+	assert.match(selectorHost, /registerCompactionRpc\(ctx,/u);
+	assert.doesNotMatch(selectorHost, /publishSelectionSource|installAgyOverflowRecovery/u);
+	const selectorRpc = readFileSync(new URL('../src/components/compaction-selector/rpc.js', import.meta.url), 'utf8');
+	assert.match(selectorRpc, /spig-compaction\./u);
+	for (const endpoint of ['"get"', '"set"', '"notices"']) {
+		assert.ok(selectorRpc.includes(endpoint), `selector RPC must register ${endpoint}`);
+	}
+	// Legacy spig-general compaction endpoints are gone.
 	const moduleRoot = new URL('../src/components/general-configs/', import.meta.url);
 	const moduleSource = readFileSync(new URL('compaction-model.js', moduleRoot), 'utf8');
 	assert.match(moduleSource, /export function installCompactionRouting/u);
 	assert.match(moduleSource, /does not declare reasoning effort/u);
-	// RPC + UI go through spig-general only.
 	const generalRpc = readFileSync(new URL('../src/components/general-configs/rpc.js', import.meta.url), 'utf8');
-	assert.match(generalRpc, /"compactionGet",/u);
-	assert.match(generalRpc, /"compactionSet",/u);
+	assert.doesNotMatch(generalRpc, /"compactionGet",/u);
+	assert.doesNotMatch(generalRpc, /"compactionSet",/u);
+	// Selector UI goes through spig-compaction only.
+	const selectorClient = readFileSync(new URL('../src/client/compaction-selector-client.js', import.meta.url), 'utf8');
+	assert.match(selectorClient, /spig-compaction\.get/u);
+	assert.match(selectorClient, /spig-compaction\.set/u);
+	assert.match(selectorClient, /spig-compaction\.notices/u);
 	const generalClient = readFileSync(new URL('../src/client/general-configs-client.js', import.meta.url), 'utf8');
-	assert.match(generalClient, /spig-general\.compactionGet/u);
+	assert.doesNotMatch(generalClient, /spig-general\.compactionGet/u);
 	assert.doesNotMatch(generalClient, /subscriptions\.compactionModel|subscriptions\.setCompactionModel|subMethod/u);
 });
 

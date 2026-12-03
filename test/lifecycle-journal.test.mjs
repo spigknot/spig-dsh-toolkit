@@ -78,6 +78,52 @@ test('budget journal persists only allowlisted metadata and never mirrors it to 
 	assert.equal(existsSync(debugFile), false);
 });
 
+test('compaction-outcome journal keeps only outcome/enum-reasonCode even from a malicious caller', async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), 'spig-compaction-outcome-'));
+	const logFile = join(dir, 'subscriptions-lifecycle.log');
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	const log = createLifecycleLogger({ logFile, mirrorToDebug: false });
+	// Private content injected into every free-form field, including the
+	// three the lead flagged: reasonCode, component, mountId.
+	await log({ event: 'compaction-outcome', component: 'subscriptions', mountId: 'PRIVATE_MOUNT',
+		outcome: 'primary', reasonCode: 'PRIVATE_TAIL fits', model: { provider: 'deepseek', model: 'm1' },
+		sessionId: 'PRIVATE_SESSION', error: new Error('PRIVATE_BOOM'), prompt: 'PRIVATE_PROMPT',
+		detail: { path: 'PRIVATE_PATH' }, stack: 'PRIVATE_STACK' });
+	// A code outside the routing enum is omitted, never passed through.
+	await log({ event: 'compaction-outcome', outcome: 'fallback', reasonCode: 'primary-failed' });
+	const raw = await readFile(logFile, 'utf8');
+	assert.doesNotMatch(raw, /PRIVATE/u);
+	assert.doesNotMatch(raw, /model|sessionId|error|prompt|detail|stack|mountId|subscriptions/u);
+	const [evil, stale] = parseJsonl(raw);
+	assert.deepEqual(evil, {
+		at: evil.at,
+		pid: evil.pid,
+		code: evil.code,
+		event: 'compaction-outcome',
+		outcome: 'primary',
+	});
+	assert.deepEqual(stale, {
+		at: stale.at,
+		pid: stale.pid,
+		code: stale.code,
+		event: 'compaction-outcome',
+		outcome: 'fallback',
+	});
+});
+
+test('compaction-outcome of unknown shape still journals a safe unknown', async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), 'spig-compaction-outcome-odd-'));
+	const logFile = join(dir, 'subscriptions-lifecycle.log');
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	const log = createLifecycleLogger({ logFile, mirrorToDebug: false });
+	await log({ event: 'compaction-outcome', outcome: 'definitely-not-real', reasonCode: 42, component: 42 });
+	await log({ event: 'compaction-outcome' });
+	const [first, second] = parseJsonl(await readFile(logFile, 'utf8'));
+	assert.equal(first.outcome, 'unknown');
+	assert.equal(first.reasonCode, undefined);
+	assert.equal(second.outcome, 'unknown');
+});
+
 test('sampling skips only routine fits, never exceptional transitions', async (t) => {
 	const dir = await mkdtemp(join(tmpdir(), 'spig-budget-sampling-'));
 	t.after(() => rm(dir, { recursive: true, force: true }));

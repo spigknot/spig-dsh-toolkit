@@ -5,8 +5,6 @@ export const GENERAL_RPC_PREFIX = "spig-general.";
 export const GENERAL_RPC_ENDPOINTS = [
   "get",
   "update",
-  "compactionGet",
-  "compactionSet",
 ];
 
 function readEnvelope(body) {
@@ -53,15 +51,6 @@ export async function dispatchGeneralRpc(deps, endpoint, payload) {
       case "update": {
         const settings = await deps.store.update(payload);
         return { ok: true, value: { settings } };
-      }
-      case "compactionGet": {
-        const view = await deps.compaction.getView();
-        return { ok: true, value: view };
-      }
-      case "compactionSet": {
-        const value = payload && typeof payload === "object" && "value" in payload ? payload.value : null;
-        const view = await deps.compaction.set(value);
-        return { ok: true, value: view };
       }
       default:
         return rpcError("general/not-found", `unknown endpoint "${endpoint}"`);

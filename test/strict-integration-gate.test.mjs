@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const runner = fileURLToPath(new URL('../scripts/run-tests.mjs', import.meta.url));
-const dshFiles = ['antigravity-acp', 'antigravity-cli-overflow', 'antigravity-tool-bridge', 'subagent-selection']
+const dshFiles = ['antigravity-acp', 'antigravity-acp-attachment-names', 'antigravity-cli-overflow', 'antigravity-tool-bridge', 'model-switch-compaction', 'same-model-compaction', 'subagent-selection']
 	.map(name => `test/${name}-dsh.test.mjs`);
 
 function run(args, overrides = {}) {

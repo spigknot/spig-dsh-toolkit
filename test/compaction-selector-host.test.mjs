@@ -1,0 +1,458 @@
+/** Host integration of the toggleable compaction-selector component. */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { readFileSync } from "node:fs";
+
+import {
+  COMPACTION_EFFORTS,
+  COMPACTION_SCOPES,
+  CompactionSelectorStore,
+  defaultCompactionSelectorPath,
+  migrateLegacySelection,
+  migrateOnce,
+  validateSelection,
+} from "../src/components/compaction-selector/store.js";
+import { createNoticeBoard } from "../src/components/compaction-selector/notices.js";
+import {
+  COMPACTION_RPC_ENDPOINTS,
+  COMPACTION_RPC_PREFIX,
+  dispatchCompactionRpc,
+} from "../src/components/compaction-selector/rpc.js";
+import { computeCodeFingerprint } from "../components/subscriptions/lib/lifecycle-journal.js";
+import { installCompactionRouting } from "../src/components/compaction-selector/routing.js";
+
+async function tempDir(t) {
+  const dir = await mkdtemp(join(tmpdir(), "spig-compaction-selector-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function fakeLlm({ providers = [{ id: "deepseek", name: "DeepSeek" }], models = [{ id: "m1", name: "M1" }] } = {}) {
+  return {
+    listProviders: () => providers,
+    listModels: async () => models,
+    resolveModelInfo: async (provider, model) => {
+      if (!providers.some((p) => p.id === provider)) throw new Error(`unknown provider ${provider}`);
+      return { provider, id: model, name: model };
+    },
+  };
+}
+
+test("store persists the selector shape; absent means the conversation model", async (t) => {
+  const dir = await tempDir(t);
+  const store = new CompactionSelectorStore(join(dir, "compaction-selector.json"));
+  assert.equal(store.get(), undefined);
+  const selection = { primary: { provider: "deepseek", model: "m1" }, scope: "all" };
+  await store.set(selection);
+  assert.deepEqual(new CompactionSelectorStore(join(dir, "compaction-selector.json")).get(), {
+    primary: { provider: "deepseek", model: "m1" },
+    scope: "all",
+  });
+  await store.set({
+    primary: { provider: "deepseek", model: "m1", effort: "low" },
+    fallback: { provider: "deepseek", model: "m2" },
+    scope: "antigravity",
+    useAntigravity: true,
+  });
+  assert.deepEqual(store.get(), {
+    primary: { provider: "deepseek", model: "m1", effort: "low" },
+    fallback: { provider: "deepseek", model: "m2" },
+    scope: "antigravity",
+    useAntigravity: true,
+  });
+  await store.set(null);
+  assert.equal(new CompactionSelectorStore(join(dir, "compaction-selector.json")).get(), undefined);
+});
+
+test("store refuses invalid selections", async (t) => {
+  const dir = await tempDir(t);
+  const store = new CompactionSelectorStore(join(dir, "s.json"));
+  await assert.rejects(store.set({ scope: "all" }), /primary/u);
+  await assert.rejects(store.set({ primary: { provider: " ", model: "m" }, scope: "all" }), /provider/u);
+  await assert.rejects(store.set({ primary: { provider: "p", model: "m", effort: "ultra" }, scope: "all" }), /effort/u);
+  await assert.rejects(store.set({ primary: { provider: "p", model: "m" }, scope: "everything" }), /scope/u);
+  await assert.rejects(store.set("deepseek"), /object/u);
+  assert.deepEqual(COMPACTION_SCOPES, ["all", "antigravity"]);
+  assert.ok(COMPACTION_EFFORTS.includes("default"));
+});
+
+test("legacy single-route files migrate to primary without throwing", () => {
+  assert.deepEqual(
+    migrateLegacySelection({ provider: "deepseek", model: "m1", scope: "all", effort: "low" }),
+    { primary: { provider: "deepseek", model: "m1", effort: "low" }, scope: "all" },
+  );
+  assert.deepEqual(migrateLegacySelection({ provider: "p", model: "m" }), {
+    primary: { provider: "p", model: "m" },
+    scope: "all",
+  });
+  assert.equal(migrateLegacySelection(null), undefined);
+  assert.equal(migrateLegacySelection({ nope: true }), undefined);
+  // New shape passes through untouched.
+  const shape = { primary: { provider: "p", model: "m" }, scope: "antigravity", useAntigravity: true };
+  assert.deepEqual(migrateLegacySelection(shape), shape);
+  assert.deepEqual(validateSelection(shape), shape);
+});
+
+test("notice board caps sessions and refreshes recency", () => {
+  const board = createNoticeBoard({ limit: 10, maxSessions: 2 });
+  board.push("s1", { outcome: "primary" });
+  board.push("s2", { outcome: "primary" });
+  board.push("s1", { outcome: "fallback" });
+  board.push("s3", { outcome: "primary" });
+  assert.equal(board.forSession("s2").length, 0, "stalest session evicted");
+  assert.equal(board.forSession("s1").length, 2, "recently touched session kept");
+  assert.equal(board.forSession("s3").length, 1);
+});
+test("notice board keeps allowlisted metadata per session and caps history", () => {
+  const board = createNoticeBoard({ limit: 2 });
+  board.push("s1", { outcome: "primary", reasonCode: "fits", model: { provider: "deepseek", model: "m1" }, prompt: "PRIVATE", sessionId: "s1" });
+  board.push("s1", { outcome: "fallback" });
+  board.push("s1", { outcome: "retry", reasonCode: "quota", model: "shaped-string-kept" });
+  const notices = board.forSession("s1");
+  assert.equal(notices.length, 2);
+  assert.deepEqual(Object.keys(notices[0]).sort(), ["at", "outcome"]);
+  assert.equal(notices[1].outcome, "retry");
+  assert.equal(notices[1].reasonCode, "quota");
+  assert.equal(notices[1].model, "shaped-string-kept");
+  assert.deepEqual(board.forSession("nope"), []);
+});
+
+test("RPC get/set/notices round-trips the selection and verifies routes", async (t) => {
+  assert.equal(COMPACTION_RPC_PREFIX, "spig-compaction.");
+  assert.deepEqual(COMPACTION_RPC_ENDPOINTS, ["get", "set", "notices"]);
+  const dir = await tempDir(t);
+  const deps = { store: new CompactionSelectorStore(join(dir, "s.json")), board: createNoticeBoard(), llm: fakeLlm };
+  const get = await dispatchCompactionRpc(deps, "get", {});
+  assert.equal(get.ok, true);
+  assert.equal(get.value.selection, null);
+  assert.deepEqual(get.value.providers, [{ id: "deepseek", name: "DeepSeek", models: [{ id: "m1", name: "M1" }] }]);
+  assert.ok(Array.isArray(get.value.efforts));
+
+  const set = await dispatchCompactionRpc(deps, "set", {
+    value: { primary: { provider: "deepseek", model: "m1" }, scope: "all" },
+  });
+  assert.equal(set.ok, true);
+  assert.deepEqual(set.value.selection, { primary: { provider: "deepseek", model: "m1" }, scope: "all" });
+
+  const badProvider = await dispatchCompactionRpc(deps, "set", {
+    value: { primary: { provider: "ghost", model: "m1" }, scope: "all" },
+  });
+  assert.equal(badProvider.ok, false);
+
+  const badShape = await dispatchCompactionRpc(deps, "set", { value: { scope: "all" } });
+  assert.equal(badShape.ok, false);
+
+  const empty = await dispatchCompactionRpc(deps, "set", {});
+  assert.equal(empty.ok, false, "payload without value never clears");
+  assert.equal(empty.error.code, "compaction/bad-request");
+  assert.deepEqual(deps.store.get(), { primary: { provider: "deepseek", model: "m1" }, scope: "all" });
+
+  const cleared = await dispatchCompactionRpc(deps, "set", { value: null });
+  assert.equal(cleared.ok, true);
+  assert.equal(cleared.value.selection, null);
+
+  deps.board.push("sess-1", { outcome: "primary", reasonCode: "fits", model: "deepseek/m1" });
+  const notices = await dispatchCompactionRpc(deps, "notices", { sessionId: "sess-1" });
+  assert.equal(notices.ok, true);
+  assert.equal(notices.value.notices.length, 1);
+  assert.equal(notices.value.notices[0].outcome, "primary");
+
+  const missing = await dispatchCompactionRpc(deps, "notices", {});
+  assert.equal(missing.ok, false);
+  const unknown = await dispatchCompactionRpc(deps, "nope", {});
+  assert.equal(unknown.ok, false);
+});
+
+test("descriptor owns routing/store/RPC and sizes the adapter-owned recovery", () => {
+  const source = readFileSync(new URL("../src/components/compaction-selector.js", import.meta.url), "utf8");
+  assert.match(source, /id: "compaction-selector"/u);
+  assert.match(source, /defaultEnabled: true/u);
+  assert.match(source, /installCompactionRouting\(ctx, \{\s*store, onWarn, onOutcome/u);
+  assert.match(source, /registerCompactionRpc\(ctx,/u);
+  assert.match(source, /compaction-selector-mount:begin/u);
+  assert.match(source, /compaction-outcome/u);
+  assert.match(source, /spigCompactionBudget/u, "selector sizes the adapter-owned recovery");
+  assert.doesNotMatch(source, /installAgyOverflowRecovery/u);
+  const general = readFileSync(new URL("../src/components/general-configs.js", import.meta.url), "utf8");
+  assert.doesNotMatch(general, /installAgyOverflowRecovery|installAdapterRecovery/u, "recovery is adapter-owned, not General Configs");
+  assert.doesNotMatch(general, /installCompactionRouting|spigCompactionBudget/u);
+  assert.doesNotMatch(general, /new ComponentStateStore|new CompactionSelectorStore|readFileSync/u);
+  assert.doesNotMatch(general, /general-configs\/compaction-model/u, "legacy helper is out of production");
+  // The journaled outcome carries only event/outcome/reasonCode: no session
+  // id, model, component, or mountId even though the component owns them.
+  const at = source.indexOf('event: "compaction-outcome"');
+  assert.ok(at >= 0);
+  const block = source.slice(at, at + 400);
+  assert.doesNotMatch(block, /component|mountId|model|sessionId/u);
+});
+
+test("General Configs owns neither compaction nor recovery", () => {
+  const host = readFileSync(new URL("../src/components/general-configs.js", import.meta.url), "utf8");
+  assert.doesNotMatch(host, /installCompactionRouting|CompactionModelStore|installAgyOverflowRecovery|installAdapterRecovery|spigCompactionBudget/u);
+  assert.doesNotMatch(host, /compaction-model\.json/u);
+  const rpc = readFileSync(new URL("../src/components/general-configs/rpc.js", import.meta.url), "utf8");
+  assert.doesNotMatch(rpc, /compactionGet|compactionSet|ftsSearch/u);
+  assert.match(rpc, /"get",/u);
+  assert.match(rpc, /"update",/u);
+  const searchRpc = readFileSync(new URL("../src/components/session-search/rpc.js", import.meta.url), "utf8");
+  assert.match(searchRpc, /spig-search\.scanSession/u, "session search keeps owning content search");
+  assert.match(searchRpc, /spig-search\.scanGlobal/u);
+});
+
+test("clear persists a tombstone so restarts never reimport legacy", async (t) => {
+  const dir = await tempDir(t);
+  const legacy = join(dir, "legacy.json");
+  const { writeFile } = await import("node:fs/promises");
+  await writeFile(legacy, JSON.stringify({ provider: "p", model: "m", scope: "all" }));
+  const path = join(dir, "selector.json");
+  const warnings = [];
+  assert.equal(await migrateOnce(new CompactionSelectorStore(path), {
+    toolkitPath: legacy, subscriptionsPath: join(dir, "missing.json"), onWarn: (m) => warnings.push(m),
+  }), true);
+  assert.deepEqual(new CompactionSelectorStore(path).get(), {
+    primary: { provider: "p", model: "m" },
+    scope: "all",
+  });
+  // Second mount: already migrated, legacy ignored.
+  const store = new CompactionSelectorStore(path);
+  assert.equal(store.exists(), true);
+  assert.equal(await migrateOnce(store, { toolkitPath: legacy, onWarn: (m) => warnings.push(m) }), false);
+  // Explicit clear persists a tombstone: file stays, choice gone.
+  await store.set(null);
+  assert.equal(store.exists(), true, "clear keeps a tombstone file");
+  assert.equal(new CompactionSelectorStore(path).get(), undefined);
+  assert.equal(new CompactionSelectorStore(path).exists(), true);
+  // Restart after clear: tombstone counts as migrated, legacy NOT reimported.
+  assert.equal(await migrateOnce(new CompactionSelectorStore(path), {
+    toolkitPath: legacy, onWarn: (m) => warnings.push(m),
+  }), false);
+  assert.equal(new CompactionSelectorStore(path).get(), undefined);
+  assert.deepEqual(warnings, []);
+});
+
+test("corrupted selector file fails closed without throwing or migrating", async (t) => {
+  const dir = await tempDir(t);
+  const { writeFile } = await import("node:fs/promises");
+  const path = join(dir, "selector.json");
+  await writeFile(path, "{not json", "utf8");
+  const warnings = [];
+  assert.equal(new CompactionSelectorStore(path).get(), undefined);
+  assert.equal(new CompactionSelectorStore(path).exists(), true);
+  assert.equal(await migrateOnce(new CompactionSelectorStore(path), {
+    toolkitPath: join(dir, "legacy.json"), onWarn: (m) => warnings.push(m),
+  }), false, "a present-but-corrupt file is never overwritten by migration");
+  assert.equal(new CompactionSelectorStore(path).get(), undefined);
+});
+
+test("mutable set endpoint is owner-only; reads stay open", async (t) => {
+  const dir = await tempDir(t);
+  const deps = {
+    store: new CompactionSelectorStore(join(dir, "s.json")),
+    board: createNoticeBoard(),
+    llm: fakeLlm,
+  };
+    const routes = [];
+    const ownerPeer = { principal: { kind: "owner" } };
+    const connection = {
+      browserPeer: ownerPeer,
+      fetch: { register: (route) => routes.push(route) },
+      admit: () => ({ peer: ownerPeer }),
+    };
+    const effects = [];
+    const ctx = {
+      inject: (names, cb) => cb({ get: (key) => (key === "connection" ? connection : undefined), effect: (fn) => effects.push(fn()) }),
+    };
+    const { registerCompactionRpc } = await import("../src/components/compaction-selector/rpc.js");
+    registerCompactionRpc(ctx, deps);
+    assert.equal(routes.length, 3);
+    const setRoute = routes.find((r) => r.path === "/api/spig-compaction.set");
+    const envelope = (method, payload) => ({
+      type: "client-request", rpcId: "r1", method, payload,
+    });
+    // Owner set works.
+    const ok = await setRoute.fetch(new Request("http://x/api/spig-compaction.set", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(envelope("spig-compaction.set", { value: { primary: { provider: "deepseek", model: "m1" }, scope: "all" } })),
+    }));
+    assert.equal((await ok.json()).result.ok, true);
+    // Guest set is refused without touching the store.
+    connection.admit = () => ({ peer: { principal: { kind: "guest" } } });
+    const denied = await setRoute.fetch(new Request("http://x/api/spig-compaction.set", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(envelope("spig-compaction.set", { value: null })),
+    }));
+    const deniedBody = await denied.json();
+    assert.equal(deniedBody.result.ok, false);
+    assert.equal(deniedBody.result.error.code, "compaction/forbidden");
+    assert.deepEqual(deps.store.get(), { primary: { provider: "deepseek", model: "m1" }, scope: "all" });
+    // Reads stay open for non-owners.
+    const getRoute = routes.find((r) => r.path === "/api/spig-compaction.get");
+    const got = await getRoute.fetch(new Request("http://x/api/spig-compaction.get", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(envelope("spig-compaction.get", {})),
+    }));
+    assert.equal((await got.json()).result.ok, true);
+});
+
+test("real routing confirms onOutcome only after checkpoint and disposes", async () => {
+  const hooks = new Map();
+  const removed = [];
+  const ctx = {
+    on: (name, fn) => {
+      hooks.set(name, fn);
+      return () => {
+        hooks.delete(name);
+        removed.push(name);
+      };
+    },
+    get: () => undefined,
+  };
+  const outcomes = [];
+  const store = {
+    get: () => ({ primary: { provider: "deepseek", model: "m1" }, scope: "all" }),
+  };
+  const dispose = installCompactionRouting(ctx, { store, onOutcome: (o) => outcomes.push(o) });
+  assert.deepEqual([...hooks.keys()], ["agent/pre-step", "session/event", "llm/stream"]);
+  const runtime = {
+    async resolveModelInfo(provider, model) {
+      return { provider, id: model, name: model };
+    },
+    async *stream(options) {
+      assert.equal(options.provider, "deepseek");
+      assert.equal(options.model, "m1");
+      assert.equal(options.purpose, "compaction");
+      yield { type: "text-delta", index: 0, text: "condensed summary" };
+      yield { type: "block-end", index: 0, block: { type: "text", text: "condensed summary" } };
+      yield { type: "finish", reason: { kind: "stop" } };
+    },
+  };
+  const nextMarker = () => (async function* () { yield { type: "finish", reason: { kind: "stop" }, from: "next" }; })();
+  const signal = new AbortController().signal;
+  const listener = hooks.get("llm/stream");
+  const session = { id: "sess-9" };
+  const chunks = [];
+  // Non-Antigravity conversation: in scope with no opt-in needed.
+  for await (const chunk of listener.call(runtime,
+    { provider: "codex", model: "c1", purpose: "compaction", messages: [], sessionId: "sess-9", signal, maxTokens: 4096 },
+    nextMarker)) chunks.push(chunk);
+  assert.equal(chunks.length, 3, "routed summary streams fully");
+  assert.deepEqual(outcomes, [], "bare drain never confirms an outcome");
+  hooks.get("session/event")(session, { type: "compaction/summary", data: {} });
+  assert.deepEqual(outcomes, [{
+    sessionId: "sess-9",
+    outcome: "primary",
+    reasonCode: "ok",
+    model: { provider: "deepseek", model: "m1" },
+  }]);
+  dispose();
+  assert.equal(hooks.size, 0);
+  assert.deepEqual(removed, ["llm/stream", "session/event", "agent/pre-step"]);
+});
+
+test("descriptor mount provides spigCompactionBudget and dispose stops sizing", async (t) => {
+  const home = await tempDir(t);
+  const prevHome = process.env.DSH_HOME;
+  const prevDebug = process.env.DSH_AGY_DEBUG;
+  process.env.DSH_HOME = home;
+  process.env.DSH_AGY_DEBUG = "0";
+  t.after(() => {
+    if (prevHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = prevHome;
+    if (prevDebug === undefined) delete process.env.DSH_AGY_DEBUG;
+    else process.env.DSH_AGY_DEBUG = prevDebug;
+  });
+  const { compactionSelectorComponent } = await import("../src/components/compaction-selector.js");
+  const hooks = new Map();
+  const effects = [];
+  const provided = new Map();
+  const ownerPeer = { principal: { kind: "owner" } };
+  const budgetLlm = {
+    resolveModelInfo: async () => ({ context: { contextWindow: 100_000 } }),
+  };
+  const ctx = {
+    logger: { warn: () => {}, info: () => {} },
+    get: (key) => (key === "llm" ? budgetLlm : undefined),
+    on: (name, fn) => {
+      hooks.set(name, fn);
+      return () => { hooks.delete(name); };
+    },
+    reflect: { provide: (name, service) => { provided.set(name, service); } },
+    inject: (names, cb) => cb({
+      get: (key) => (key === "connection"
+        ? { browserPeer: ownerPeer, fetch: { register: () => () => {} }, admit: () => ({ peer: ownerPeer }) }
+        : undefined),
+      effect: (fn) => {
+        const cleanup = fn();
+        if (typeof cleanup === "function") effects.push(cleanup);
+      },
+    }),
+    effect: (fn) => {
+      const cleanup = fn();
+      if (typeof cleanup === "function") effects.push(cleanup);
+    },
+  };
+  // Pre-seed a saved choice with Antigravity opt-in so the mount sizes a real budget.
+  const { mkdir, writeFile } = await import("node:fs/promises");
+  const selDir = join(home, "plugins", "spig-dsh-toolkit");
+  await mkdir(selDir, { recursive: true });
+  const saved = { primary: { provider: "deepseek", model: "m1" }, scope: "all", useAntigravity: true };
+  await writeFile(join(selDir, "compaction-selector.json"), JSON.stringify({ version: 1, selection: saved }), "utf8");
+  const dispose = compactionSelectorComponent.hostPlugin.apply(ctx, {});
+  await new Promise((resolve) => setImmediate(resolve));
+  const budget = provided.get("spigCompactionBudget");
+  assert.ok(budget, "selector publishes the recovery sizing service");
+  const signal = new AbortController().signal;
+  const bytes = await budget.forSummary(signal);
+  // Window 100000 -> share 150000 tokens*bytes, below the 179822 CLI-wire reserve.
+  assert.equal(bytes, 150_000, `sized budget fits the CLI ceiling: ${bytes}`);
+  assert.ok(hooks.has("llm/stream"), "routing listeners installed");
+  dispose();
+  assert.equal(await budget.forSummary(undefined), undefined, "unmount stops sizing: toggle off keeps the CLI ceiling");
+  assert.equal(hooks.size, 0, "routing listeners disposed");
+  const { flushLifecycleLogs } = await import("../components/subscriptions/lib/lifecycle-journal.js");
+  await flushLifecycleLogs();
+});
+
+test("real Cordis Context mounts routing and dispose removes it", async (t) => {
+  const home = await tempDir(t);
+  const prevHome = process.env.DSH_HOME;
+  const prevDebug = process.env.DSH_AGY_DEBUG;
+  process.env.DSH_HOME = home;
+  process.env.DSH_AGY_DEBUG = "0";
+  t.after(() => {
+    if (prevHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = prevHome;
+    if (prevDebug === undefined) delete process.env.DSH_AGY_DEBUG;
+    else process.env.DSH_AGY_DEBUG = prevDebug;
+  });
+  const { Context } = await import("@deepseek-ai/cordis");
+  const { compactionSelectorComponent } = await import("../src/components/compaction-selector.js");
+  const { mkdir, writeFile } = await import("node:fs/promises");
+  const selDir = join(home, "plugins", "spig-dsh-toolkit");
+  await mkdir(selDir, { recursive: true });
+  const saved = { primary: { provider: "deepseek", model: "m1" }, scope: "all" };
+  await writeFile(join(selDir, "compaction-selector.json"), JSON.stringify({ version: 1, selection: saved }), "utf8");
+  const ctx = new Context();
+  const fiber = ctx.plugin(compactionSelectorComponent.hostPlugin, {});
+  await fiber;
+  await fiber.dispose?.();
+  const { flushLifecycleLogs } = await import("../components/subscriptions/lib/lifecycle-journal.js");
+  await flushLifecycleLogs();
+});
+
+test("lifecycle fingerprint covers the selector without dropping the old fields", () => {  const fp = computeCodeFingerprint();
+  assert.match(fp.compactionSelectorSha256, /^[0-9a-f]{12}$/u);
+  assert.match(fp.combined, /^[0-9a-f]{12}$/u);
+  assert.match(fp.generalConfigsSha256, /^[0-9a-f]{12}$/u);
+  assert.deepEqual(computeCodeFingerprint(), fp);
+});
+
+test("default selector path lives next to the other toolkit stores", () => {
+  assert.ok(defaultCompactionSelectorPath((...parts) => parts.join("/")).endsWith("plugins/spig-dsh-toolkit/compaction-selector.json"));
+});

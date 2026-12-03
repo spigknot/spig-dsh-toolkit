@@ -105,6 +105,34 @@ test('fingerprint changes when either General Configs owner file changes', async
 	}
 });
 
+test('fingerprint changes when any compaction-selector owner file changes', async (t) => {
+	const repoRoot = await mkdtemp(join(tmpdir(), 'spig-fingerprint-selector-'));
+	t.after(() => rm(repoRoot, { recursive: true, force: true }));
+	const libDir = join(repoRoot, 'lib');
+	const owner = join(repoRoot, 'src', 'components', 'compaction-selector');
+	await mkdir(libDir, { recursive: true });
+	await mkdir(owner, { recursive: true });
+	await mkdir(join(repoRoot, 'src', 'components'), { recursive: true });
+	await writeFile(join(repoRoot, 'package.json'), '{"version":"1.0.0"}');
+	await writeFile(join(libDir, 'index.js'), 'index');
+	await writeFile(join(libDir, 'antigravity-route.js'), 'route');
+	const paths = [
+		join(repoRoot, 'src', 'components', 'compaction-selector.js'),
+		join(owner, 'store.js'), join(owner, 'rpc.js'), join(owner, 'notices.js'), join(owner, 'routing.js'),
+	];
+	for (const path of paths) await writeFile(path, 'initial');
+	const compute = () => computeCodeFingerprint({ libDir, repoRoot });
+	for (const path of paths) {
+		const before = compute();
+		assert.equal(before.compactionSelectorSha256, compute().compactionSelectorSha256);
+		await writeFile(path, 'mutated');
+		const after = compute();
+		assert.notEqual(after.combined, before.combined, path);
+		assert.notEqual(after.compactionSelectorSha256, before.compactionSelectorSha256, path);
+		assert.equal(after.antigravitySha256, before.antigravitySha256);
+	}
+});
+
 test('Antigravity registration owns recovery, independent of General Configs', async (t) => {
 	const { flushLifecycleLogs } = await import('../components/subscriptions/lib/lifecycle-journal.js');
 	const { generalConfigsComponent } = await import('../src/components/general-configs.js');

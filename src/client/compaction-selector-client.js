@@ -1,0 +1,963 @@
+/**
+ * Spig DSH Toolkit — Compaction Selector Client Component.
+ * Bundled into `lib/client.js` by `scripts/build.mjs` (LF-normalized, deterministic).
+ * Contract: `POST /api/spig-compaction.<get|set|notices>` with the
+ * `client-request/rpcId/method/payload` envelope. Notices are ephemeral,
+ * per-session outcome metadata only (no prompt text).
+ *
+ * Chat line: `conversation.composer.dock` occupant `compaction-notice`,
+ * injected per sessionId. It fetches `notices {sessionId}` on mount/session
+ * change and re-fetches on the session's verified event source
+ * (`binding.eventSource`: durable accepted `compaction/end` appends reload
+ * the board, reconnect replaces reconcile it). A bounded stale-retry covers
+ * the query-before-board.push race. No polling, no catalog fetch on the
+ * dock: route names come from `notice.model`, the model that really ran the
+ * summary (the stored choice may have changed since). The settings section
+ * only edits the stored choice.
+ */
+function createCompactionSelectorClient(require) {
+  const NS = "spig-toolkit.compaction-selector";
+  // Literal RPC methods (kept greppable for contract tests):
+  // `spig-compaction.get`, `spig-compaction.set`, `spig-compaction.notices`.
+  const RPC_PREFIX = "spig-compaction.";
+  const ENDPOINTS = ["get", "set", "notices"];
+  const VALID_OUTCOMES = ["primary", "fallback", "session"];
+  const RETRY_DELAYS_MS = [300, 900];
+
+  const LOCALES = {
+    en: {
+      nav: "Compaction",
+      title: "Compaction selector",
+      subtitle: "Chooses which model summarizes history. The chat model is always the last resort.",
+      statusDefault: "Same model as the conversation (DSH default).",
+      statusChosen: "{primary} · {scope}",
+      primaryLabel: "Primary model",
+      fallbackLabel: "Fallback model (optional)",
+      fallbackNone: "None",
+      providerLabel: "Provider",
+      modelLabel: "Model",
+      effortLabel: "Reasoning effort",
+      effortDefault: "Default (the model's own)",
+      scopeLabel: "Use it for",
+      scopeAll: "all conversations",
+      scopeAntigravity: "Antigravity conversations only",
+      allowAgyLabel: "Include Antigravity conversations",
+      allowAgyHint: "Off keeps Antigravity chats on the CLI ceiling.",
+      choose: "Choose…",
+      configure: "Configure…",
+      save: "Save",
+      saving: "Saving…",
+      clear: "Use the conversation model",
+      cancel: "Cancel",
+      loading: "Loading compaction selector…",
+      refresh: "Refresh",
+      noticeLabel: "Last compaction outcome",
+      errorPrefix: "Compaction selector failed",
+      chatPrimary: "Summarized by {route} (primary)",
+      chatPrimaryNoRoute: "Summarized (primary)",
+      chatFallback: "Summarized by {route} (fallback — primary failed)",
+      chatFallbackNoRoute: "Summarized (fallback — primary failed)",
+      chatSession: "Summarized with the session model",
+    },
+    "pt-BR": {
+      nav: "Compactação",
+      title: "Seletor de compactação",
+      subtitle: "Escolhe qual modelo resume o histórico. O modelo da conversa é sempre a última alternativa.",
+      statusDefault: "Mesmo modelo da conversa (padrão DSH).",
+      statusChosen: "{primary} · {scope}",
+      primaryLabel: "Modelo principal",
+      fallbackLabel: "Modelo reserva (opcional)",
+      fallbackNone: "Nenhum",
+      providerLabel: "Provedor",
+      modelLabel: "Modelo",
+      effortLabel: "Esforço de raciocínio",
+      effortDefault: "Padrão (do próprio modelo)",
+      scopeLabel: "Aplicar em",
+      scopeAll: "todas as conversas",
+      scopeAntigravity: "apenas conversas Antigravity",
+      allowAgyLabel: "Incluir conversas Antigravity",
+      allowAgyHint: "Desligado mantém conversas Antigravity no teto do CLI.",
+      choose: "Escolher…",
+      configure: "Configurar…",
+      save: "Salvar",
+      saving: "Salvando…",
+      clear: "Usar o modelo da conversa",
+      cancel: "Cancelar",
+      loading: "Carregando seletor de compactação…",
+      refresh: "Atualizar",
+      noticeLabel: "Último resultado de compactação",
+      errorPrefix: "Falha no seletor de compactação",
+      chatPrimary: "Resumido por {route} (principal)",
+      chatPrimaryNoRoute: "Resumido (principal)",
+      chatFallback: "Resumido por {route} (reserva — principal falhou)",
+      chatFallbackNoRoute: "Resumido (reserva — principal falhou)",
+      chatSession: "Compactado com modelo da sessão",
+    },
+  };
+
+  function isRoute(value) {
+    return (
+      value !== null &&
+      typeof value === "object" &&
+      !Array.isArray(value) &&
+      typeof value.provider === "string" &&
+      value.provider.trim().length > 0 &&
+      typeof value.model === "string" &&
+      value.model.trim().length > 0
+    );
+  }
+
+  function cleanRoute(value) {
+    if (value === null || value === undefined) return undefined;
+    if (!isRoute(value)) throw new Error("compaction route needs {provider, model}");
+    const out = { provider: value.provider.trim(), model: value.model.trim() };
+    const effort = value.effort ?? "default";
+    if (effort !== "default") out.effort = effort;
+    return out;
+  }
+
+  function parseSelectionView(value) {
+    if (value === null || value === undefined || typeof value !== "object" || Array.isArray(value)) {
+      return { selection: null, providers: [], efforts: [], notices: [] };
+    }
+    let selection = null;
+    const raw = value.selection;
+    if (raw !== null && raw !== undefined) {
+      if (typeof raw !== "object" || Array.isArray(raw) || !isRoute(raw.primary)) {
+        throw new Error("compaction selection needs primary {provider, model}");
+      }
+      const scope = raw.scope ?? "all";
+      if (scope !== "all" && scope !== "antigravity") throw new Error("compaction scope must be 'all' or 'antigravity'");
+      selection = {
+        primary: cleanRoute(raw.primary),
+        scope,
+        useAntigravity: raw.useAntigravity === true,
+      };
+      const fallback = raw.fallback === undefined || raw.fallback === null ? undefined : cleanRoute(raw.fallback);
+      if (fallback !== undefined) selection.fallback = fallback;
+    }
+    return {
+      selection,
+      providers: Array.isArray(value.providers) ? value.providers : [],
+      efforts: Array.isArray(value.efforts) ? value.efforts : [],
+      notices: Array.isArray(value.notices) ? value.notices : [],
+    };
+  }
+
+  function cleanFallback(value) {
+    if (value === null || value === undefined) return undefined;
+    try {
+      return cleanRoute(value);
+    } catch {
+      return undefined;
+    }
+  }
+
+  function buildSetPayload(selection, sessionId) {
+    if (selection === null || selection === undefined) {
+      return sessionId === undefined ? { value: null } : { value: null, sessionId };
+    }
+    if (typeof selection !== "object" || Array.isArray(selection) || !isRoute(selection.primary)) {
+      throw new Error("compaction selection needs primary {provider, model}");
+    }
+    const scope = selection.scope ?? "all";
+    const value = {
+      primary: cleanRoute(selection.primary),
+      scope,
+      useAntigravity: selection.useAntigravity === true,
+    };
+    const fallback = cleanFallback(selection.fallback);
+    if (fallback !== undefined) value.fallback = fallback;
+    const payload = { value };
+    if (sessionId !== undefined) payload.sessionId = sessionId;
+    return payload;
+  }
+
+  function formatNotice(notice) {
+    if (notice === null || notice === undefined || typeof notice !== "object") return "";
+    const outcome = typeof notice.outcome === "string" ? notice.outcome : "unknown";
+    const reason = typeof notice.reasonCode === "string" ? notice.reasonCode : "";
+    const model = routeNameOf(notice.model);
+    return [outcome, reason, model].filter((part) => part !== null && part !== "").join(" · ");
+  }
+
+  function formatOutcomeLine(notices) {
+    if (!Array.isArray(notices) || notices.length === 0) return "";
+    return formatNotice(notices[notices.length - 1]);
+  }
+
+  function isValidNotice(notice) {
+    return (
+      notice !== null &&
+      typeof notice === "object" &&
+      !Array.isArray(notice) &&
+      VALID_OUTCOMES.includes(notice.outcome)
+    );
+  }
+
+  function latestValidNotice(notices) {
+    if (!Array.isArray(notices)) return undefined;
+    for (let i = notices.length - 1; i >= 0; i--) {
+      if (isValidNotice(notices[i])) return notices[i];
+    }
+    return undefined;
+  }
+
+  function latestAt(notices) {
+    if (!Array.isArray(notices) || notices.length === 0) return null;
+    const last = notices[notices.length - 1];
+    return last && typeof last === "object" && typeof last.at === "string" ? last.at : null;
+  }
+
+  /**
+   * Durable, accepted `compaction/end` seq from a session-window entry.
+   * Verified shape (`dsh-api-session-controller` contract + `dsh-session`
+   * types): `{type:'event', event:{type:'compaction/end', seq, data?}}`.
+   * Rejected ends (`data.error`) never drive the line; transient live-chunks
+   * and non-compaction events are ignored. Anything else yields undefined.
+   */
+  function compactionEndSeq(entry) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry) || entry.type !== "event") return undefined;
+    const event = entry.event;
+    if (!event || typeof event !== "object" || Array.isArray(event) || event.type !== "compaction/end") return undefined;
+    if (typeof event.seq !== "number" || !Number.isSafeInteger(event.seq)) return undefined;
+    if (event.data && typeof event.data === "object" && !Array.isArray(event.data) && event.data.error) return undefined;
+    return event.seq;
+  }
+
+  /**
+   * The model that really ran the summary, from the allowlisted notice
+   * metadata. Object `{provider,model}` or plain string; anything else means
+   * the route is unknown (never the stored choice: it may have changed since
+   * the compaction ran).
+   */
+  function routeNameOf(model) {
+    if (model && typeof model === "object" && !Array.isArray(model)) {
+      if (typeof model.provider === "string" && typeof model.model === "string") {
+        return `${model.provider}/${model.model}`;
+      }
+      return null;
+    }
+    if (typeof model === "string" && model.length > 0) return model;
+    return null;
+  }
+
+  /**
+   * The discreet per-session chat line. Latest valid notice wins; unknown or
+   * malformed entries are filtered out. `session` means the conversation's
+   * own model summarized: a fixed line with no route. Without a valid notice
+   * nothing renders.
+   */
+  function chatLineForSession(notices, t) {
+    const notice = latestValidNotice(notices);
+    if (notice === undefined) return null;
+    if (notice.outcome === "session") return t("chatSession");
+    const name = routeNameOf(notice.model);
+    if (notice.outcome === "fallback") {
+      return name === null
+        ? t("chatFallbackNoRoute")
+        : t("chatFallback").replace("{route}", name);
+    }
+    return name === null
+      ? t("chatPrimaryNoRoute")
+      : t("chatPrimary").replace("{route}", name);
+  }
+
+  function shouldCloseAfterSave(saveState) {
+    return !saveState || !saveState.error;
+  }
+
+  function emptyEditor() {
+    return {
+      primaryProvider: "",
+      primaryModel: "",
+      primaryEffort: "default",
+      fallbackProvider: "",
+      fallbackModel: "",
+      fallbackEffort: "default",
+      scope: "all",
+      useAntigravity: false,
+    };
+  }
+
+  function editorFromSelection(selection) {
+    const base = emptyEditor();
+    if (!selection) return base;
+    return {
+      primaryProvider: selection.primary?.provider ?? "",
+      primaryModel: selection.primary?.model ?? "",
+      primaryEffort: selection.primary?.effort ?? "default",
+      fallbackProvider: selection.fallback?.provider ?? "",
+      fallbackModel: selection.fallback?.model ?? "",
+      fallbackEffort: selection.fallback?.effort ?? "default",
+      scope: selection.scope ?? "all",
+      useAntigravity: selection.useAntigravity === true,
+    };
+  }
+
+  /**
+   * Single editor state transition. Effort belongs to the chosen model: it
+   * resets whenever its provider or model changes, so a stale effort from
+   * another model is never saved.
+   */
+  function editorFieldReducer(prev, field, value) {
+    const next = { ...prev, [field]: value };
+    if (field === "primaryProvider") {
+      next.primaryModel = "";
+      next.primaryEffort = "default";
+    } else if (field === "primaryModel") {
+      next.primaryEffort = "default";
+    } else if (field === "fallbackProvider") {
+      next.fallbackModel = "";
+      next.fallbackEffort = "default";
+    } else if (field === "fallbackModel") {
+      next.fallbackEffort = "default";
+    }
+    return next;
+  }
+
+  function createCompactionSelectorController(connection) {
+    let state = {
+      view: { selection: null, providers: [], efforts: [], notices: [] },
+      loading: false,
+      ready: false,
+      error: undefined,
+    };
+    const listeners = new Set();
+    const notify = () => { for (const fn of listeners) fn(state); };
+
+    const callRpc = async (endpoint, payload) => {
+      const res = await connection.rpc.call("/api", `${RPC_PREFIX}${endpoint}`, payload ?? {});
+      if (!res || !res.ok) throw new Error(res?.error?.message ?? `Failed to call ${RPC_PREFIX}${endpoint}`);
+      return res.value;
+    };
+
+    const refresh = async () => {
+      state = { ...state, loading: true, error: undefined };
+      notify();
+      try {
+        const raw = await callRpc("get", {});
+        state = { view: parseSelectionView(raw), loading: false, ready: true, error: undefined };
+      } catch (err) {
+        state = { ...state, loading: false, ready: true, error: err instanceof Error ? err.message : String(err) };
+      }
+      notify();
+      return state;
+    };
+
+    const save = async (selection, sessionId) => {
+      state = { ...state, loading: true, error: undefined };
+      notify();
+      try {
+        const raw = await callRpc("set", buildSetPayload(selection, sessionId));
+        state = { view: parseSelectionView(raw), loading: false, ready: true, error: undefined };
+      } catch (err) {
+        state = { ...state, loading: false, ready: true, error: err instanceof Error ? err.message : String(err) };
+      }
+      notify();
+      return state;
+    };
+
+    const loadNotices = async (sessionId) => {
+      if (sessionId === undefined || sessionId === null || sessionId === "") return state;
+      try {
+        const raw = await callRpc("notices", { sessionId });
+        const notices = Array.isArray(raw?.notices) ? raw.notices : [];
+        state = { ...state, view: { ...state.view, notices }, error: undefined };
+      } catch (err) {
+        state = { ...state, error: err instanceof Error ? err.message : String(err) };
+      }
+      notify();
+      return state;
+    };
+
+    return {
+      getSnapshot: () => state,
+      subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
+      refresh,
+      save,
+      loadNotices,
+    };
+  }
+
+  /**
+   * Event-driven per-session notice source for the chat dock occupant.
+   * Trigger: the session's verified `binding.eventSource`
+   * (`dsh-api-session-controller` contract): an `append` change carrying a
+   * durable, accepted `compaction/end` entry refetches the board; `replace`
+   * reconciles it without relaunching history; prepend/settle-assistant and
+   * live chunks are ignored. Entries are filtered by validated seq with
+   * dedupe, never by scanning the window. One `notices` fetch on start;
+   * a bounded stale-retry covers the query-before-board.push race. No
+   * polling, no catalog fetch. Concurrent triggers coalesce via a dirty flag;
+   * stop() settles everything. Without a session store it degrades to the
+   * mount-time fetch.
+   */
+  function createNoticeSource(connection, sessionId, sessionsOf, delays = RETRY_DELAYS_MS) {
+    let state = { notices: [], loading: false, error: undefined, revision: 0 };
+    const listeners = new Set();
+    let stopped = false;
+    let inflight = false;
+    let dirty = false;
+    let latestOpts = null;
+    let sessionUnsub = null;
+    let sessionSource = null;
+    let lastRevision = null;
+    let maxSeq = null;
+    let retryTimer = null;
+    let sleepResolve = null;
+    const notify = () => { for (const fn of listeners) fn(state); };
+
+    const callNotices = async () => {
+      const res = await connection.rpc.call("/api", `${RPC_PREFIX}notices`, { sessionId });
+      if (!res || !res.ok) throw new Error(res?.error?.message ?? `Failed to call ${RPC_PREFIX}notices`);
+      const raw = res.value;
+      return Array.isArray(raw?.notices) ? raw.notices : [];
+    };
+
+    const sleep = (ms) => new Promise((resolve) => {
+      sleepResolve = resolve;
+      retryTimer = setTimeout(() => { retryTimer = null; sleepResolve = null; resolve(); }, ms);
+    });
+
+    const runOnce = async ({ retryIfStale = false, knownAt = null } = {}) => {
+      state = { ...state, loading: true, error: undefined };
+      notify();
+      try {
+        const notices = await callNotices();
+        if (stopped) return;
+        state = { notices, loading: false, error: undefined, revision: state.revision + 1 };
+        notify();
+        if (retryIfStale) {
+          for (let i = 0; i < delays.length; i++) {
+            if (stopped || latestAt(state.notices) !== knownAt) break;
+            await sleep(delays[i]);
+            if (stopped) return;
+            const again = await callNotices();
+            if (stopped) return;
+            state = { notices: again, loading: false, error: undefined, revision: state.revision + 1 };
+            notify();
+          }
+        }
+      } catch (err) {
+        if (stopped) return;
+        state = { ...state, loading: false, error: err instanceof Error ? err.message : String(err) };
+        notify();
+      }
+    };
+
+    const load = async (options = {}) => {
+      if (stopped) return state;
+      if (inflight) {
+        dirty = true;
+        latestOpts = options;
+        return state;
+      }
+      inflight = true;
+      try {
+        let opts = options;
+        for (;;) {
+          dirty = false;
+          latestOpts = null;
+          await runOnce(opts);
+          if (stopped) return state;
+          if (!dirty) break;
+          opts = latestOpts ?? { retryIfStale: false, knownAt: null };
+        }
+      } finally {
+        inflight = false;
+      }
+      return state;
+    };
+
+    const readWindow = () => {
+      try {
+        if (!sessionSource || typeof sessionSource.getSnapshot !== "function") return null;
+        const snap = sessionSource.getSnapshot();
+        if (!snap || typeof snap !== "object") return null;
+        return snap;
+      } catch {
+        return null;
+      }
+    };
+
+    const checkSessionEvent = () => {
+      if (stopped || !sessionSource) return;
+      const snap = readWindow();
+      if (!snap) return;
+      const rev = typeof snap.revision === "number" ? snap.revision : null;
+      if (rev !== null && rev === lastRevision) return;
+      lastRevision = rev;
+      const change = snap.change;
+      if (!change || typeof change !== "object") return;
+      if (change.kind === "replace") {
+        // Reconnect reconcile: refetch the board, never relaunch history.
+        void load({ retryIfStale: false, knownAt: null });
+        return;
+      }
+      // Only durable appends drive the line; prepend, settle-assistant and
+      // live chunks are ignored without touching the window entries.
+      if (change.kind !== "append") return;
+      const entries = Array.isArray(change.entries) ? change.entries : [];
+      let fresh = false;
+      for (const entry of entries) {
+        const seq = compactionEndSeq(entry);
+        if (seq === undefined) continue;
+        if (maxSeq === null || seq > maxSeq) {
+          maxSeq = seq;
+          fresh = true;
+        }
+      }
+      if (fresh) void load({ retryIfStale: true, knownAt: latestAt(state.notices) });
+    };
+
+    const detachSession = () => {
+      if (typeof sessionUnsub === "function") {
+        try {
+          sessionUnsub();
+        } catch {
+          // Detach is best-effort.
+        }
+      }
+      sessionUnsub = null;
+      sessionSource = null;
+    };
+
+    const attachSession = () => {
+      detachSession();
+      let eventSource = null;
+      try {
+        const sessions = typeof sessionsOf === "function" ? sessionsOf() : undefined;
+        const binding = typeof sessions?.binding === "function" ? sessions.binding(sessionId) : undefined;
+        // The event source is a separate face from binding.session; a
+        // borrowed binding may simply not have one.
+        eventSource = binding?.eventSource ?? null;
+      } catch {
+        eventSource = null;
+      }
+      if (
+        !eventSource ||
+        typeof eventSource.subscribe !== "function" ||
+        typeof eventSource.getSnapshot !== "function"
+      ) {
+        return false;
+      }
+      sessionSource = eventSource;
+      try {
+        sessionUnsub = eventSource.subscribe(() => checkSessionEvent());
+      } catch {
+        sessionUnsub = null;
+        sessionSource = null;
+        return false;
+      }
+      return true;
+    };
+
+    const start = () => {
+      stopped = false;
+      dirty = false;
+      latestOpts = { retryIfStale: false, knownAt: null };
+      attachSession();
+      const before = readWindow();
+      lastRevision = before && typeof before.revision === "number" ? before.revision : null;
+      void load({ retryIfStale: false, knownAt: null }).then(() => {
+        if (stopped || !sessionSource) return;
+        // Closes the fetch/subscribe gap: a compaction that landed between
+        // the fetch and the subscribe still triggers a reconciling reload.
+        checkSessionEvent();
+      });
+      return state;
+    };
+
+    const stop = () => {
+      stopped = true;
+      dirty = false;
+      latestOpts = null;
+      detachSession();
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      if (sleepResolve !== null) {
+        const resolve = sleepResolve;
+        sleepResolve = null;
+        resolve();
+      }
+    };
+
+    const reloadStale = () => load({ retryIfStale: true, knownAt: latestAt(state.notices) });
+
+    return {
+      getSnapshot: () => state,
+      subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
+      start,
+      stop,
+      reload: () => load({ retryIfStale: false, knownAt: null }),
+      reloadStale,
+    };
+  }
+
+  function routeLabel(route, providers) {
+    if (!isRoute(route)) return "";
+    const provider = (providers ?? []).find((p) => p.id === route.provider);
+    const model = provider?.models?.find((m) => m.id === route.model);
+    return `${provider?.name ?? route.provider} / ${model?.name ?? route.model}`;
+  }
+
+  function EditorRow({ t, label, value, onChange, options, disabled, emptyLabel, allowEmpty = true }) {
+    const h = require("react").createElement;
+    const empty = allowEmpty ? [h("option", { key: "__empty", value: "" }, emptyLabel ?? t("choose"))] : [];
+    return h(
+      "label",
+      { style: { display: "flex", flexDirection: "column", gap: "4px", flex: "1 1 180px" } },
+      h("span", { style: { fontSize: "12px", opacity: 0.8 } }, label),
+      h(
+        "select",
+        {
+          value,
+          disabled,
+          onChange: (e) => onChange(e.target.value),
+          style: {
+            padding: "6px 8px",
+            borderRadius: "6px",
+            border: "1px solid var(--dsh-border, rgba(148,163,184,0.3))",
+            background: "var(--dsh-surface, rgba(15,23,42,0.06))",
+            color: "inherit",
+            fontSize: "13px",
+          },
+        },
+        [...empty, ...(options ?? []).map((o) => h("option", { key: o.id, value: o.id }, o.name ?? o.id))],
+      ),
+    );
+  }
+
+  function SelectorCard({ connection, t, sessionId }) {
+    const React = require("react");
+    const h = React.createElement;
+    const { useState, useEffect, useMemo } = React;
+    const controller = useMemo(() => createCompactionSelectorController(connection), [connection]);
+    const [snapshot, setSnapshot] = useState(controller.getSnapshot());
+    const [editing, setEditing] = useState(false);
+    const [busy, setBusy] = useState(false);
+    const [editor, setEditor] = useState(emptyEditor);
+
+    useEffect(() => controller.subscribe(setSnapshot), [controller]);
+    useEffect(() => { void controller.refresh(); }, [controller]);
+    useEffect(() => {
+      if (sessionId) void controller.loadNotices(sessionId);
+    }, [controller, sessionId]);
+
+    const view = snapshot.view;
+    const current = view.selection;
+    const efforts = view.efforts.length > 0 ? view.efforts : ["default"];
+    const effortOptions = efforts.map((id) => ({ id, name: id === "default" ? t("effortDefault") : id }));
+    const status = snapshot.loading && current === null
+      ? t("loading")
+      : current === null
+        ? t("statusDefault")
+        : t("statusChosen")
+          .replace("{primary}", routeLabel(current.primary, view.providers))
+          .replace("{scope}", t(current.scope === "antigravity" ? "scopeAntigravity" : "scopeAll"));
+    const outcomeLine = formatOutcomeLine(view.notices);
+    const patch = (field) => (value) => setEditor((prev) => editorFieldReducer(prev, field, value));
+
+    const openEditor = () => {
+      setEditor(editorFromSelection(current));
+      setEditing(true);
+    };
+
+    const saveSelection = async (selection) => {
+      setBusy(true);
+      try {
+        const after = await controller.save(selection, sessionId);
+        if (shouldCloseAfterSave(after)) setEditing(false);
+      } finally {
+        setBusy(false);
+      }
+    };
+
+    const primaryModels = (view.providers.find((p) => p.id === editor.primaryProvider)?.models) ?? [];
+    const fallbackModels = (view.providers.find((p) => p.id === editor.fallbackProvider)?.models) ?? [];
+    const canConfigure = !busy && snapshot.ready;
+
+    return h(
+      "div",
+      {
+        "data-spig-compaction-selector": "1",
+        style: {
+          padding: "14px 16px",
+          borderRadius: "10px",
+          border: "1px solid var(--dsh-border, rgba(148,163,184,0.22))",
+          background: "var(--dsh-surface, rgba(15,23,42,0.04))",
+          display: "flex",
+          flexDirection: "column",
+          gap: "10px",
+        },
+      },
+      h(
+        "div",
+        { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" } },
+        h(
+          "div",
+          null,
+          h("strong", { style: { fontSize: "14px" } }, t("title")),
+          h("div", { role: "status", style: { fontSize: "12px", opacity: 0.78, marginTop: "2px" } }, status),
+        ),
+        !editing && h(
+          "button",
+          {
+            type: "button",
+            disabled: !canConfigure,
+            onClick: openEditor,
+            style: {
+              padding: "6px 12px", borderRadius: "8px",
+              border: "1px solid var(--dsh-border, rgba(148,163,184,0.3))",
+              background: "transparent", color: "inherit", fontSize: "12px",
+              cursor: canConfigure ? "pointer" : "not-allowed",
+              opacity: canConfigure ? 1 : 0.6,
+            },
+          },
+          t("configure"),
+        ),
+      ),
+      h("p", { style: { margin: 0, fontSize: "12px", opacity: 0.75, lineHeight: 1.45 } }, t("subtitle")),
+      snapshot.error && h("div", { role: "alert", style: { fontSize: "12px", color: "#ef4444" } }, `${t("errorPrefix")}: ${snapshot.error}`),
+      outcomeLine && h(
+        "div",
+        { role: "status", style: { fontSize: "12px", opacity: 0.75 } },
+        `${t("noticeLabel")}: ${outcomeLine}`,
+      ),
+      editing && h(
+        "div",
+        { style: { display: "flex", flexDirection: "column", gap: "10px", marginTop: "4px" } },
+        h(
+          "fieldset",
+          { style: { border: "none", padding: 0, margin: 0, display: "flex", flexDirection: "column", gap: "10px" } },
+          h("legend", { style: { fontSize: "12px", fontWeight: 600, padding: 0 } }, t("primaryLabel")),
+          h(
+            "div",
+            { style: { display: "flex", flexWrap: "wrap", gap: "10px" } },
+            h(EditorRow, { t, label: t("providerLabel"), value: editor.primaryProvider, disabled: busy, options: view.providers, onChange: patch("primaryProvider") }),
+            h(EditorRow, { t, label: t("modelLabel"), value: editor.primaryModel, disabled: busy, options: primaryModels, onChange: patch("primaryModel") }),
+            h(EditorRow, { t, label: t("effortLabel"), value: editor.primaryEffort, disabled: busy, options: effortOptions, allowEmpty: false, onChange: patch("primaryEffort") }),
+          ),
+        ),
+        h(
+          "fieldset",
+          { style: { border: "none", padding: 0, margin: 0, display: "flex", flexDirection: "column", gap: "10px" } },
+          h("legend", { style: { fontSize: "12px", fontWeight: 600, padding: 0 } }, t("fallbackLabel")),
+          h(
+            "div",
+            { style: { display: "flex", flexWrap: "wrap", gap: "10px" } },
+            h(EditorRow, { t, label: t("providerLabel"), value: editor.fallbackProvider, disabled: busy, options: view.providers, emptyLabel: t("fallbackNone"), onChange: patch("fallbackProvider") }),
+            h(EditorRow, { t, label: t("modelLabel"), value: editor.fallbackModel, disabled: busy || !editor.fallbackProvider, options: fallbackModels, onChange: patch("fallbackModel") }),
+            h(EditorRow, { t, label: t("effortLabel"), value: editor.fallbackEffort, disabled: busy || !editor.fallbackProvider, options: effortOptions, allowEmpty: false, onChange: patch("fallbackEffort") }),
+          ),
+        ),
+        h(
+          "div",
+          { style: { display: "flex", flexWrap: "wrap", gap: "10px" } },
+          h(EditorRow, {
+            t,
+            label: t("scopeLabel"),
+            value: editor.scope,
+            disabled: busy,
+            options: [{ id: "all", name: t("scopeAll") }, { id: "antigravity", name: t("scopeAntigravity") }],
+            allowEmpty: false,
+            onChange: patch("scope"),
+          }),
+        ),
+        h(
+          "label",
+          { style: { display: "flex", alignItems: "center", gap: "8px", fontSize: "12px" } },
+          h("input", { type: "checkbox", checked: editor.useAntigravity, disabled: busy, onChange: (e) => patch("useAntigravity")(e.target.checked) }),
+          h("span", null, t("allowAgyLabel")),
+        ),
+        h("div", { style: { fontSize: "11px", opacity: 0.7 } }, t("allowAgyHint")),
+        h(
+          "div",
+          { style: { display: "flex", gap: "8px", flexWrap: "wrap" } },
+          h(
+            "button",
+            {
+              type: "button",
+              disabled: busy || !editor.primaryProvider || !editor.primaryModel,
+              onClick: () => saveSelection({
+                primary: {
+                  provider: editor.primaryProvider,
+                  model: editor.primaryModel,
+                  ...(editor.primaryEffort !== "default" ? { effort: editor.primaryEffort } : {}),
+                },
+                ...(editor.fallbackProvider && editor.fallbackModel ? {
+                  fallback: {
+                    provider: editor.fallbackProvider,
+                    model: editor.fallbackModel,
+                    ...(editor.fallbackEffort !== "default" ? { effort: editor.fallbackEffort } : {}),
+                  },
+                } : {}),
+                scope: editor.scope,
+                useAntigravity: editor.useAntigravity,
+              }),
+              style: {
+                padding: "6px 12px", borderRadius: "8px", border: "none",
+                background: "var(--dsh-accent, #38bdf8)", color: "#0f172a",
+                fontWeight: 600, fontSize: "12px",
+                cursor: busy || !editor.primaryProvider || !editor.primaryModel ? "not-allowed" : "pointer",
+                opacity: busy || !editor.primaryProvider || !editor.primaryModel ? 0.6 : 1,
+              },
+            },
+            busy ? t("saving") : t("save"),
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              disabled: busy || !snapshot.ready,
+              onClick: () => saveSelection(null),
+              style: {
+                padding: "6px 12px", borderRadius: "8px",
+                border: "1px solid var(--dsh-border, rgba(148,163,184,0.3))",
+                background: "transparent", color: "inherit", fontSize: "12px",
+                cursor: busy || !snapshot.ready ? "not-allowed" : "pointer",
+                opacity: busy || !snapshot.ready ? 0.6 : 1,
+              },
+            },
+            t("clear"),
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              disabled: busy,
+              onClick: () => setEditing(false),
+              style: {
+                padding: "6px 12px", borderRadius: "8px",
+                border: "1px solid var(--dsh-border, rgba(148,163,184,0.3))",
+                background: "transparent", color: "inherit", fontSize: "12px", cursor: "pointer",
+              },
+            },
+            t("cancel"),
+          ),
+        ),
+      ),
+    );
+  }
+
+  function ChatNoticeLine({ notices, t }) {
+    const h = require("react").createElement;
+    const line = chatLineForSession(notices, t);
+    if (line === null) return null;
+    return h(
+      "div",
+      {
+        role: "status",
+        "data-spig-compaction-notice": "1",
+        style: { fontSize: "12px", opacity: 0.75, lineHeight: 1.45 },
+      },
+      line,
+    );
+  }
+
+  /**
+   * Composer-dock occupant: one discreet line per session after each
+   * compaction. Event-driven via the session's verified event source
+   * (`binding.eventSource`): durable accepted `compaction/end` appends reload
+   * the board, reconnect replaces reconcile it. A bounded stale-retry covers
+   * the query-before-board.push race. No polling, no catalog fetch: route
+   * names come from `notice.model`. Session switches remount per sessionId,
+   * so the previous session's line never flashes. RPC failures render
+   * nothing — never raw text.
+   */
+  function CompactionDockNotice({ connection, sessionId, sessionsOf, t }) {
+    const React = require("react");
+    const h = React.createElement;
+    const source = React.useMemo(
+      () => createNoticeSource(connection, sessionId, sessionsOf),
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [connection, sessionId, sessionsOf],
+    );
+    const snapshot = React.useSyncExternalStore(source.subscribe, source.getSnapshot);
+
+    React.useEffect(() => {
+      source.start();
+      return () => source.stop();
+    }, [source]);
+
+    if (snapshot.error) return null;
+    return h(ChatNoticeLine, { notices: snapshot.notices, t });
+  }
+
+  function mountLocales(ctx) {
+    ctx.effect(() => ctx.locale.register(NS, LOCALES), "spig-dsh-toolkit: compaction selector locale");
+  }
+
+  const mountedContexts = new WeakSet();
+
+  function mountInToolkit(ctx, connection) {
+    if (mountedContexts.has(ctx)) return;
+    mountedContexts.add(ctx);
+    mountLocales(ctx);
+    const t = ctx.locale.bind(NS);
+    // Verified client runtime face (same pattern as the subscriptions dock):
+    // the sessions service exposes per-session bindings lazily.
+    const sessionsOf = () => {
+      try {
+        return ctx.get("sessions");
+      } catch {
+        return undefined;
+      }
+    };
+    ctx.slots.inject("settings.section", () => ctx.slots.register({
+      name: "settings.section",
+      id: "spig-compaction-selector",
+      order: 86,
+      label: () => t("nav"),
+      inject: () => ({ connection, t }),
+    }, function CompactionSelectorPage({ connection: conn, t: tt }) {
+      const React = require("react");
+      const h = React.createElement;
+      return h(SelectorCard, { connection: conn, t: tt, sessionId: undefined });
+    }));
+    ctx.slots.inject("conversation.composer.dock", () => ctx.slots.register({
+      name: "conversation.composer.dock",
+      id: "compaction-notice",
+      order: 11,
+      locale: NS,
+      inject: (sessionId) => ({ connection, sessionId, sessionsOf, t }),
+    }, CompactionDockNotice));
+  }
+
+  return {
+    name: "spig-dsh-toolkit:client:compaction-selector",
+    inject: ["slots", "connection", "locale"],
+    NS,
+    RPC_PREFIX,
+    ENDPOINTS,
+    LOCALES,
+    RETRY_DELAYS_MS,
+    VALID_OUTCOMES,
+    parseSelectionView,
+    buildSetPayload,
+    formatNotice,
+    formatOutcomeLine,
+    chatLineForSession,
+    latestValidNotice,
+    latestAt,
+    routeNameOf,
+    compactionEndSeq,
+    shouldCloseAfterSave,
+    emptyEditor,
+    editorFromSelection,
+    editorFieldReducer,
+    createCompactionSelectorController,
+    createNoticeSource,
+    Section: SelectorCard,
+    ChatNoticeLine,
+    CompactionDockNotice,
+    mountLocales,
+    mountInToolkit,
+    apply(ctx) {
+      mountInToolkit(ctx, ctx.get("connection"));
+    },
+  };
+}

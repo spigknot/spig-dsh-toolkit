@@ -16,7 +16,9 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
       title: "Spig DSH Toolkit",
       subtitle: "Enable or disable individual toolkit components independently. Disabling a component unmounts its hooks and UI while preserving all saved settings.",
       generalConfigsTitle: "General settings",
-      generalConfigsDescription: "Configure the sidebar settings button and the model used for context compaction.",
+      generalConfigsDescription: "Configure the sidebar settings button and general utilities.",
+      compactionSelectorTitle: "Compaction selector",
+      compactionSelectorDescription: "Choose the model that summarizes history when a conversation is compacted, with an optional fallback.",
       subagentSelectionTitle: "Subagent selection",
       subagentSelectionDescription: "Choose the model and reasoning effort for new subagents in a session.",
       sessionSearchTitle: "Session Search",
@@ -40,7 +42,9 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
       title: "Spig DSH Toolkit",
       subtitle: "Ative ou desative cada componente independentemente. Ao desativar, os hooks, provedores e interfaces do componente são desmontados, preservando todas as configurações salvas.",
       generalConfigsTitle: "Configurações gerais",
-      generalConfigsDescription: "Configure o botão de ajustes da barra lateral e o modelo usado para compactar o contexto.",
+      generalConfigsDescription: "Configure o botão de ajustes da barra lateral e utilidades gerais.",
+      compactionSelectorTitle: "Seletor de compactação",
+      compactionSelectorDescription: "Escolha o modelo que resume o histórico ao compactar uma conversa, com fallback opcional.",
       subagentSelectionTitle: "Seleção de subagentes",
       subagentSelectionDescription: "Escolha o modelo e o nível de raciocínio para novos subagentes de uma sessão.",
       sessionSearchTitle: "Busca em sessões",
@@ -182,7 +186,7 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
     }, [controller]);
 
     const textFor = (component, field) => {
-      const prefix = { "session-search": "sessionSearch", "subagent-selection": "subagentSelection", "general-configs": "generalConfigs", "archive-manager": "archiveManager" }[component.id];
+      const prefix = { "session-search": "sessionSearch", "subagent-selection": "subagentSelection", "general-configs": "generalConfigs", "archive-manager": "archiveManager", "compaction-selector": "compactionSelector" }[component.id];
       return prefix ? t(prefix + (field === "title" ? "Title" : "Description")) : component[field];
     };
     const allDisabled = components.length > 0 && components.every((c) => !c.enabled);
@@ -387,12 +391,18 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
     const clientForks = new Map();
     let selectorLocaleFork;
     const loadedModules = new Map();
+    let lastThinkingActive;
     const loadComponent = (id) => {
       if (loadedModules.has(id)) return loadedModules.get(id);
       const factory = componentFactories[id];
       if (typeof factory !== "function") return undefined;
+      // The subagent section renders the Thinking slider only while the
+      // Thinking provider is active; otherwise it falls back to the native
+      // model picker (which needs no Thinking service).
+      const thinkingActive = components.some((c) => c.id === "thinking-provider" && c.enabled === true && c.active === true && !c.conflict);
+      const nativePicker = id === "subagent-selection" ? loadComponent("native-model-picker") : undefined;
       const mod = id === "subagent-selection"
-        ? factory(require, loadComponent("thinking-provider").Slider)
+        ? factory(require, thinkingActive ? loadComponent("thinking-provider").Slider : undefined, nativePicker?.ModelSelect, nativePicker)
         : factory(require);
       loadedModules.set(id, mod);
       return mod;
@@ -404,6 +414,16 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
 
     const syncClientForks = (list) => {
       const active = new Set(list.filter(c => c.enabled === true && c.active === true && !c.conflict).map(c => c.id));
+      // The subagent renderer depends on Thinking being active: a Thinking
+      // toggle flips the cached factory args, so drop the fork and the cached
+      // module to remount the section with the other picker.
+      const thinkingNow = active.has("thinking-provider");
+      if (lastThinkingActive !== undefined && thinkingNow !== lastThinkingActive) {
+        clientForks.get("subagent-selection")?.dispose?.();
+        clientForks.delete("subagent-selection");
+        loadedModules.delete("subagent-selection");
+      }
+      lastThinkingActive = thinkingNow;
       for (const [id, fork] of clientForks) {
         if (active.has(id)) continue;
         clientForks.delete(id);

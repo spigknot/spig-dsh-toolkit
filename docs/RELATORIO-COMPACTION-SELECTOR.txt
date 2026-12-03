@@ -1,0 +1,26 @@
+RODADA DE ESPECIALISTA — SELETOR DE COMPACTAÇÃO
+Estado: EM VALIDAÇÃO. Não usar este rascunho como aceite de rollout.
+
+A. Escopo e base
+Worktree desta rodada: E:/spig-dsh-toolkit/compaction-selector. Branch feat/compaction-selector, derivada de 03f51ca (inclui seletor nativo de subagentes). Main e perfil ativo não são destinos de implantação. DSH instalado é usado somente como runtime de integração offline.
+
+B. Achado e decisão
+General Configs instalava simultaneamente o recovery CLI e o roteamento do resumidor. O novo componente separa a preferência de resumo da sobrevivência do adapter. A escolha é do usuário, não é o provedor da conversa. Um erro em uma tentativa externa não autoriza misturar seu texto a outro resumo. Cancelar a operação inteira não autoriza tentar outro provedor.
+
+C. Persistência e ciclo de vida
+Store novo: $DSH_HOME/plugins/spig-dsh-toolkit/compaction-selector.json. Legados lidos em ordem: Toolkit, depois Subscriptions. O estado limpo persiste como selection:null para impedir reimportação no próximo início. General Configs lê a referência do componente montado; não grava preferência. RPC spig-compaction.get/set/notices. Testes de referência: test/compaction-selector-host.test.mjs; montagem real e dispose em Cordis, migração, reset, reinício e autorização de gravação.
+
+D. Roteamento e evidência de não regressão
+A validar no gate final: ordem principal/fallback/sessão, falhas antes/depois de texto parcial, cancelamento, tempo limite, esforço, maxTokens, redução com moldura e manutenção dos 900 fatos em compactação sem troca. O DSH conserva a autoridade para aceitar o checkpoint; se a última rota também falhar, a falha nativa não deve ser ocultada.
+
+E. Antigravity e unidades
+Os tetos de transporte são independentes da janela do modelo: ACP 150000 e stream-json CLI 180000 bytes UTF-8. Rodar os replays da nova versão com emissor local antes de afirmar sucesso da recuperação. Não tomar a passagem isolada dos testes da base como evidência para o seletor novo.
+
+F. Aviso e privacidade
+Linha discreta na sessão: não confundir o modelo configurado atualmente com o efetivamente usado. A revisão da primeira implementação encontrou indicação prematura de sucesso e confusão entre resultado da sessão e resultado do principal. O cliente foi corrigido para reagir ao append durável de compaction/end sem erro e ler o resultado da própria sessão. Para principal e fallback, exibe notice.model, não a preferência corrente; para sessão, exibe a linha específica. O lote dedicado do cliente reportou 23/23, incluindo corrida de atualização, troca de sessão e leitura após mudança de configuração. Não houve inspeção visual do componente instalado. O aceite independente deve verificar a cadeia inteira, desde o checkpoint até o texto na conversa. Não publicar logs brutos de sessão.
+
+G. Gates e rastreabilidade
+Pendente: registrar gate estrito pós-integração, contagens e commit. Baseline detectou divergência no bundle gerado por finais de linha da worktree no Windows. Exigir checagem byte a byte do cliente final.
+
+H. Limites e operação
+Sem implantação, chamada a modelo remoto ou modificação do DSH instalado. Testes offline com ASAR e adapters controlados não comprovam disponibilidade dos serviços externos, qualidade semântica de resumos arbitrários nem inspeção visual do perfil real. Espaço livre inicial E: 922613243904 bytes. Atualizar medições finais antes de publicar.
