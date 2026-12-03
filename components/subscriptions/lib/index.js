@@ -6688,11 +6688,15 @@ var CodexAdapter = class extends LlmAdapter {
 	async *streamCore(options, account) {
 		const watchdog = idleWatchdog(options.signal, this.options.streamIdleTimeoutMs);
 		try {
-			let session = await this.options.tokens.session(account);
-			let response = await this.request(options, session, watchdog.signal);
+			// Bind credentials and tier entitlement to the same local account, including the 401 retry.
+			const key = account ?? await this.options.tokens.defaultAccount();
+			if (key === void 0) throw new LlmError("No Codex account is signed in", "MISSING_CREDENTIAL");
+			let session = await this.options.tokens.session(key);
+			let response = await this.request(options, session, watchdog.signal, key);
 			if (response.status === 401) {
-				session = await this.options.tokens.session(account, true);
-				response = await this.request(options, session, watchdog.signal);
+				watchdog.signal.throwIfAborted();
+				session = await this.options.tokens.session(key, true);
+				response = await this.request(options, session, watchdog.signal, key);
 			}
 			if (!response.ok) throw await httpLlmError(response, "codex API", {
 				rateLimitReset: codexRateLimitReset,
@@ -6708,9 +6712,9 @@ var CodexAdapter = class extends LlmAdapter {
 			watchdog.stop();
 		}
 	}
-	async request(options, session, signal) {
+	async request(options, session, signal, account) {
 		const messages = await resolveImages(projectCodexMessages(options.messages), this.options.resolveAttachments?.(), signal);
-		const fast = this.options.speedFor !== void 0 && await this.options.speedFor(options.sessionId, options.model);
+		const fast = this.options.speedFor !== void 0 && await this.options.speedFor(options.sessionId, options.model, account);
 		const body = codexRequestBody(options, toResponsesInput(messages, options.system), fast);
 		return proxiedFetch(CODEX_API_URL, {
 			method: "POST",
@@ -13226,6 +13230,7 @@ function apply(ctx, config) {
 			}))
 		});
 		memberAdapters.set(provider, route.poolMember());
+		if (provider === "codex") return registerAdapterWithJournal(ctx, { provider, adapter: route });
 		return ctx.llm.registerAdapter([provider], route);
 	};
 	for (const provider of providers) switch (provider) {
@@ -13282,7 +13287,7 @@ function apply(ctx, config) {
 				pool: () => poolAdapter,
 				// The final gate: no request carries the fast tier unless Settings allows it,
 				// whatever a session, a saved model speed or a subagent preference says.
-				speedFor: (sessionId, model) => preferences.codexFastAllowed() && sessionId !== void 0 && selectedSpeed(sessionId, model) === "fast" && adapter.supportsFastTier(model)
+				speedFor: (sessionId, model, account) => preferences.codexFastAllowed() && sessionId !== void 0 && selectedSpeed(sessionId, model) === "fast" && adapter.supportsFastTier(model, account)
 			});
 			codexAdapter = adapter;
 			adapters.set("codex", adapter);

@@ -252,7 +252,7 @@ test('the long-prompt guard defaults on and the Codex fast tier defaults off', (
 
 test('every path to the Codex fast tier passes the Settings gate', () => {
 	// The request itself: nothing else can put service_tier: priority on the wire.
-	assert.match(bundle, /speedFor: \(sessionId, model\) => preferences\.codexFastAllowed\(\) &&/u);
+	assert.match(bundle, /speedFor: \(sessionId, model, account\) => preferences\.codexFastAllowed\(\) &&[^\n]*adapter\.supportsFastTier\(model, account\)/u);
 	// The composer state: no fast-capable model is offered while disabled.
 	assert.match(bundle, /async speed\(sessionId, model\) \{\s*(?:\/\/[^\n]*\n\s*)?if \(!preferences\.codexFastAllowed\(\)\) return \{\s*tier: "standard",\s*fastModels: \[\]/u);
 	// Saving a fast choice is refused while disabled.

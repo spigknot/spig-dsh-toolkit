@@ -163,7 +163,7 @@ export interface CodexAdapterOptions {
      * whether this session's current choice sends the model on the fast tier;
      * absent means every request stays on standard routing.
      */
-    speedFor?: (sessionId: string | undefined, model: string) => Promise<boolean> | boolean;
+    speedFor?: (sessionId: string | undefined, model: string, account: string) => Promise<boolean> | boolean;
 }
 /** Text marking a repaired tool output as an unknown outcome; the model must verify before retrying. */
 export declare const CODEX_UNKNOWN_TOOL_OUTCOME = "The tool call has no recorded result. Its outcome is unknown; verify external state before retrying any operation that may have side effects.";
