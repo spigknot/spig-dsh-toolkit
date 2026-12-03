@@ -69,7 +69,23 @@ function createHarness(home, initialOwn = {}) {
   };
 }
 
-const settle = () => new Promise((r) => setTimeout(r, 40));
+/**
+ * Wait until `predicate` holds, or fail the test.
+ *
+ * The migration runs an async pass that reads documents from disk, so a fixed
+ * sleep raced the work under load: 40 ms was enough on an idle machine and too
+ * short when the suite ran in parallel, which made this file fail
+ * intermittently. Polling the observable state is deterministic — the test
+ * proceeds the moment the pass lands, however long that takes.
+ */
+async function waitFor(predicate, label, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (predicate()) return;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
 
 test('accepting offer A after source changed to B saves nothing from B, preserves backup, and arms new offer B', async (t) => {
   const home = await mkdtemp(join(tmpdir(), 'spig-mig-offer-'));
@@ -82,7 +98,7 @@ test('accepting offer A after source changed to B saves nothing from B, preserve
   t.after(() => h.dispose());
 
   apply(h.ctx);
-  await settle();
+  await waitFor(() => h.sections['thinking-effort'].user.legacyMigration?.pending === true, 'offer A to be armed');
 
   const offerA = h.sections['thinking-effort'].user.legacyMigration;
   assert.equal(offerA?.pending, true, 'offer A should be armed');
@@ -96,7 +112,10 @@ test('accepting offer A after source changed to B saves nothing from B, preserve
   // User accepts A (decision = migrate while signature is still sigA).
   h.sections['thinking-effort'].user.legacyMigration.decision = 'migrate';
   await h.emitUpdate('thinking-effort');
-  await settle();
+  await waitFor(
+    () => h.sections['thinking-effort'].user.legacyMigration?.signature !== sigA,
+    'offer B to replace offer A',
+  );
 
   const own = h.sections['thinking-effort'].user;
   assert.equal(own.subagentEffort, undefined, 'nothing from B must be saved when A was accepted');
@@ -117,7 +136,7 @@ test('accepting offer A without source changes applies A once', async (t) => {
   t.after(() => h.dispose());
 
   apply(h.ctx);
-  await settle();
+  await waitFor(() => h.sections['thinking-effort'].user.legacyMigration?.pending === true, 'offer A to be armed');
 
   const offerA = h.sections['thinking-effort'].user.legacyMigration;
   assert.equal(offerA?.pending, true);
@@ -125,7 +144,10 @@ test('accepting offer A without source changes applies A once', async (t) => {
 
   h.sections['thinking-effort'].user.legacyMigration.decision = 'migrate';
   await h.emitUpdate('thinking-effort');
-  await settle();
+  await waitFor(
+    () => h.sections['thinking-effort'].user.legacyMigration?.lastResult === 'applied',
+    'offer A to be applied',
+  );
 
   const own = h.sections['thinking-effort'].user;
   assert.equal(own.subagentEffort, 'low', 'offer A should be applied');
