@@ -373,23 +373,108 @@ test("append of an accepted end reloads; rejects, live chunks and other kinds ar
 
 test("duplicate appends never refetch (dedupe by seq)", async () => {
   const { createNoticeSource } = loadFactory();
+  // Deterministic virtual clock: retry sleeps never touch the wall clock.
+  // `delays` values are only tags for pending retry slots; every wait below
+  // is a microtask/setImmediate flush or a waitFor on counters, never a
+  // fixed 20/30ms sleep, so a residual retry cannot slip past a capture.
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const pending = new Map();
+  let timerSeq = 1;
+  globalThis.setTimeout = (cb, ms, ...args) => {
+    const id = timerSeq++;
+    pending.set(id, { ms, run: () => cb(...args) });
+    return id;
+  };
+  globalThis.clearTimeout = (id) => { pending.delete(id); };
+  let restored = false;
+  const restoreTimers = () => {
+    if (restored) return;
+    restored = true;
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  };
+  const flush = async (rounds = 40) => {
+    for (let i = 0; i < rounds; i++) {
+      await Promise.resolve();
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+  const waitFor = async (pred, message) => {
+    for (let i = 0; i < 500; i++) {
+      if (pred()) return;
+      await Promise.resolve();
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    throw new Error(message);
+  };
+  const fireOne = () => {
+    const entry = pending.entries().next();
+    assert.ok(!entry.done, "expected a pending retry timer");
+    const [id, timer] = entry.value;
+    pending.delete(id);
+    timer.run();
+  };
   let calls = 0;
   const connection = { rpc: { async call() { calls++; return { ok: true, value: { notices: [] } }; } } };
   const eventSource = fakeEventSource();
   const sessionsOf = () => ({ binding: () => ({ sessionId: "s", eventSource }) });
-  const source = createNoticeSource(connection, "s", sessionsOf, [0, 0]);
-  source.start();
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.equal(calls, 1);
-  eventSource.emit({ kind: "append", entries: [endEntry(11)] });
-  await new Promise((resolve) => setTimeout(resolve, 30));
-  const afterFirst = calls;
-  assert.ok(afterFirst >= 2, "accepted end triggers a reload");
-  eventSource.emit({ kind: "append", entries: [endEntry(11)] });
-  eventSource.emit({ kind: "append", entries: [endEntry(10)] });
-  await new Promise((resolve) => setTimeout(resolve, 30));
-  assert.equal(calls, afterFirst, "same or older seq never refetches");
-  source.stop();
+  const source = createNoticeSource(connection, "s", sessionsOf, [7, 11]);
+  try {
+    // (a) start issues exactly one initial fetch and parks no retry.
+    source.start();
+    await waitFor(() => calls === 1, "start must issue exactly one notices fetch");
+    await flush();
+    assert.equal(calls, 1);
+    assert.equal(pending.size, 0, "start without a session event schedules no retry");
+    // (b) first fresh seq fetches once and parks a retry (stale empty board).
+    eventSource.emit({ kind: "append", entries: [endEntry(11)] });
+    await waitFor(() => calls === 2 && pending.size === 1, "first fresh seq must fetch once and park a retry");
+    assert.equal(calls, 2);
+    assert.equal(pending.size, 1);
+    // (c) duplicates DURING the pending retry add no RPC and no timer.
+    eventSource.emit({ kind: "append", entries: [endEntry(11)] });
+    eventSource.emit({ kind: "append", entries: [endEntry(10)] });
+    await flush();
+    assert.equal(calls, 2, "duplicates during the pending retry must not fetch");
+    assert.equal(pending.size, 1, "duplicates must not schedule an extra retry");
+    // (d) drain the two retries of that same notice; the count stabilizes.
+    fireOne();
+    await waitFor(() => calls === 3 && pending.size === 1, "first retry must fetch once and park the second retry");
+    fireOne();
+    await waitFor(() => calls === 4 && pending.size === 0, "second retry must fetch once and drain");
+    await flush();
+    assert.equal(calls, 4);
+    assert.equal(pending.size, 0);
+    // (e) duplicates after the drain still fetch nothing.
+    eventSource.emit({ kind: "append", entries: [endEntry(11)] });
+    eventSource.emit({ kind: "append", entries: [endEntry(10)] });
+    await flush();
+    assert.equal(calls, 4, "same or older seq after drain never refetches");
+    assert.equal(pending.size, 0);
+    // (f) the next fresh seq starts exactly one new round (1 fetch + 2 retries).
+    eventSource.emit({ kind: "append", entries: [endEntry(12)] });
+    await waitFor(() => calls === 5 && pending.size === 1, "new seq must start exactly one fresh round");
+    fireOne();
+    await waitFor(() => calls === 6 && pending.size === 1, "fresh round first retry must fetch once");
+    fireOne();
+    await waitFor(() => calls === 7 && pending.size === 0, "fresh round second retry must fetch once and drain");
+    await flush();
+    assert.equal(calls, 7);
+    assert.equal(calls - 4, 3, "fresh round adds exactly 1 fetch plus 2 retries");
+    assert.equal(pending.size, 0);
+    // (g) stop detaches and leaves no timer behind; later appends are inert.
+    source.stop();
+    assert.equal(eventSource.listenerCount(), 0, "stop detaches the session listener");
+    assert.equal(pending.size, 0, "stop leaves no pending retry timer");
+    const frozen = calls;
+    eventSource.emit({ kind: "append", entries: [endEntry(13)] });
+    await flush();
+    assert.equal(calls, frozen, "no fetch after stop");
+  } finally {
+    try { source.stop(); } catch {}
+    restoreTimers();
+  }
 });
 
 test("replace reconciles without relaunching history", async () => {

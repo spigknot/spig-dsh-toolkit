@@ -324,7 +324,11 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 		}
 		if (userSignal?.aborted) throw { code: 'user-abort' };
 		if (finishKind === undefined) throw { code: 'partial' };
-		if (finishKind === 'aborted') throw { code: 'user-abort' };
+		// A provider-local `finish:aborted` is an attempt outcome, not a turn
+		// cancellation: with a live user signal the router discards the buffered
+		// prefix and tries the next candidate. Only an aborted user signal
+		// propagates as `user-abort` (no further route, no outcome).
+		if (finishKind === 'aborted') throw { code: 'finish-aborted' };
 		if (finishKind === 'error') throw { code: 'finish-error', cause: finishFailure };
 		if (finishKind !== 'stop') throw { code: `finish-${finishKind}` };
 		const outputText = deltaParts.length > 0 ? deltaParts.join('') : tailParts.join('');

@@ -706,3 +706,107 @@ test('summaryChunkBudget skips unmeasurable primary for fallback', async () => {
 	// Fallback window share (300k) still capped by the session CLI wire.
 	assert.equal(await summaryChunkBudget({ store, llm, signal: new AbortController().signal }), AGY_RESERVE_BUDGET_BYTES);
 });
+
+test('PROOF-A: local finish:aborted with live signal discards prefix and uses fallback once', async () => {
+	const store = { get: () => ({ primary: { provider: 'p1', model: 'm1' }, fallback: { provider: 'p2', model: 'm2' }, scope: 'all' }) };
+	const { ctx, hooks } = ctxWithHooks(lenMeter());
+	const outcomes = [];
+	installCompactionRouting(ctx, { store, onOutcome: (o) => outcomes.push(o) });
+	const calls = [];
+	const runtime = {
+		async resolveModelInfo(p, m) { return { provider: p, id: m }; },
+		async *stream(options) {
+			calls.push(options.provider);
+			if (options.provider === 'p1') {
+				yield { type: 'text-delta', index: 0, text: 'primary-prefix-must-not-leak' };
+				yield { type: 'finish', reason: { kind: 'aborted' } };
+				return;
+			}
+			yield { type: 'block-end', index: 0, block: { type: 'text', text: 'fallback ok' } };
+			yield { type: 'finish', reason: { kind: 'stop' } };
+		}
+	};
+	const seen = await drain(hooks.get('llm/stream').call(runtime, { provider: 'codex', model: 'g', purpose: 'compaction', messages: [], sessionId: 's-proof-a', signal: new AbortController().signal }, nextMarker));
+	assert.deepEqual(calls, ['p1', 'p2'], 'local abort must fall through to the fallback exactly once');
+	assert.ok(!seen.some((c) => JSON.stringify(c).includes('primary-prefix-must-not-leak')), 'aborted prefix must be discarded');
+	assert.equal(outcomes.length, 0, 'no outcome before the checkpoint confirms');
+	confirm(hooks, { id: 's-proof-a' }, 'compaction/summary', { shadowedSeqs: [1] });
+	assert.equal(outcomes.length, 1, 'single outcome only after checkpoint');
+	assert.equal(outcomes[0].outcome, 'fallback');
+	assert.equal(outcomes[0].reasonCode, 'ok');
+});
+
+test('PROOF-B: both candidates finish:aborted locally with live signal → session once', async () => {
+	const store = { get: () => ({ primary: { provider: 'p1', model: 'm1' }, fallback: { provider: 'p2', model: 'm2' }, scope: 'all' }) };
+	const { ctx, hooks } = ctxWithHooks(lenMeter());
+	const outcomes = [];
+	installCompactionRouting(ctx, { store, onOutcome: (o) => outcomes.push(o) });
+	const calls = [];
+	const runtime = {
+		async resolveModelInfo(p, m) { calls.push(p); return { provider: p, id: m }; },
+		async *stream(options) {
+			yield { type: 'text-delta', index: 0, text: `prefix-from-${options.provider}-must-not-leak` };
+			yield { type: 'finish', reason: { kind: 'aborted' } };
+		}
+	};
+	const seen = await drain(hooks.get('llm/stream').call(runtime, { provider: 'codex', model: 'g', purpose: 'compaction', messages: [], sessionId: 's-proof-b', signal: new AbortController().signal }, () => nextMarker()));
+	assert.deepEqual(calls, ['p1', 'p2'], 'both routed candidates are attempted once each');
+	assert.ok(!seen.some((c) => JSON.stringify(c).includes('must-not-leak')), 'aborted prefixes must be discarded');
+	assert.equal(seen[1].from, 'next', 'the last resort serves the session summarizer');
+	assert.equal(outcomes.length, 0, 'no outcome before the checkpoint confirms');
+	confirm(hooks, { id: 's-proof-b' }, 'compaction/summary', { shadowedSeqs: [1] });
+	assert.equal(outcomes.length, 1, 'single outcome only after checkpoint');
+	assert.equal(outcomes[0].outcome, 'session');
+	assert.equal(outcomes[0].reasonCode, 'fallback-failed');
+});
+
+test('PROOF-C: user cancel mid-attempt → no further route, no outcome', async () => {
+	const store = { get: () => ({ primary: { provider: 'p1', model: 'm1' }, fallback: { provider: 'p2', model: 'm2' }, scope: 'all' }) };
+	const { ctx, hooks } = ctxWithHooks(lenMeter());
+	const outcomes = [];
+	installCompactionRouting(ctx, { store, onOutcome: (o) => outcomes.push(o) });
+	const controller = new AbortController();
+	const calls = [];
+	const runtime = {
+		async resolveModelInfo(p, m) { calls.push(`resolve:${p}`); return { provider: p, id: m }; },
+		async *stream(options) {
+			calls.push(`stream:${options.provider}`);
+			yield { type: 'text-delta', index: 0, text: 'prefix-before-cancel' };
+			controller.abort(new Error('user stopped it'));
+			yield { type: 'finish', reason: { kind: 'aborted' } };
+		}
+	};
+	await assert.rejects(
+		drain(hooks.get('llm/stream').call(runtime, { provider: 'codex', model: 'g', purpose: 'compaction', messages: [], sessionId: 's-proof-c', signal: controller.signal }, nextMarker)),
+		/user stopped it/u
+	);
+	assert.ok(!calls.some((c) => c === 'stream:p2' || c === 'resolve:p2'), 'user cancel must not reach the next candidate');
+	assert.equal(outcomes.length, 0);
+	confirm(hooks, { id: 's-proof-c' }, 'compaction/summary', { shadowedSeqs: [1] });
+	assert.equal(outcomes.length, 0, 'cancelled attempts confirm nothing');
+});
+
+test('effort: single undeclared-effort candidate skipped, valid fallback tried', async () => {
+	const store = { get: () => ({ primary: { provider: 'p1', model: 'm1', effort: 'high' }, fallback: { provider: 'p2', model: 'm2' }, scope: 'all' }) };
+	const warnings = [];
+	const { ctx, hooks } = ctxWithHooks(lenMeter());
+	const outcomes = [];
+	installCompactionRouting(ctx, { store, onWarn: (m) => warnings.push(m), onOutcome: (o) => outcomes.push(o) });
+	const runtime = {
+		calls: [],
+		async resolveModelInfo(p, m) { return { provider: p, id: m, reasoning: { efforts: [{ id: 'low' }] } }; },
+		async *stream(options) {
+			this.calls.push(options);
+			yield { type: 'block-end', index: 0, block: { type: 'text', text: 'fallback ok' } };
+			yield { type: 'finish', reason: { kind: 'stop' } };
+		}
+	};
+	await drain(hooks.get('llm/stream').call(runtime, { provider: 'codex', model: 'g', purpose: 'compaction', messages: [], sessionId: 's-effort', signal: new AbortController().signal }, nextMarker));
+	assert.equal(runtime.calls.length, 1, 'only the valid fallback reaches the wire');
+	assert.equal(runtime.calls[0].provider, 'p2', 'undeclared primary effort must skip, not send');
+	assert.match(warnings.join(' '), /does not declare reasoning effort/u);
+	assert.equal(outcomes.length, 0, 'no outcome before the checkpoint confirms');
+	confirm(hooks, { id: 's-effort' }, 'compaction/summary', { shadowedSeqs: [1] });
+	assert.equal(outcomes.length, 1, 'single outcome only after checkpoint');
+	assert.equal(outcomes[0].outcome, 'fallback');
+});
