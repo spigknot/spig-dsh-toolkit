@@ -42,7 +42,7 @@ async function rpcFixture(t) {
 test("fallback RPC is owner-only, validates before committing to the same root, and never overwrites primary", async t => {
   const { call, agents, llm } = await rpcFixture(t);
   const update = { sessionId: "child", selection: backup, role: "fallback" };
-  const snapshot = (selection, fallback) => ({ ok: true, value: { rootSessionId: "root", supported: true, selection, fallback } });
+  const snapshot = (selection, fallback, global = null, globalFallback = null) => ({ ok: true, value: { rootSessionId: "root", supported: true, selection, fallback, global, globalFallback } });
   assert.equal((await call("set", update, { "x-api": "true" })).error.code, "spig-subagent/forbidden");
   assert.deepEqual(await call("set", update), snapshot(null, backup));
   assert.deepEqual(await call("set", { sessionId: "root", selection: main }), snapshot(main, backup));
@@ -98,4 +98,38 @@ test("reads legacy BOM without migration and roundtrips independent roles across
   assert.deepEqual(final.getFallback("a"), backup);
   assert.deepEqual(final.get("b"), backup);
   assert.equal(final.getFallback("b"), null);
+});
+
+test("global profile default store and RPC roundtrip, stay owner-only, and omit cleared keys", async (t) => {
+  const file = await fixture(t);
+  const store = new SubagentSelectionStore(file);
+  assert.equal(store.getGlobal(), null);
+  assert.equal(store.getGlobalFallback(), null);
+  await store.setGlobal(main);
+  await store.setGlobalFallback(backup);
+  await utimes(file, 2000, 2000);
+  await store.setGlobal({ ...main });
+  await store.setGlobalFallback({ ...backup });
+  assert.equal((await stat(file)).mtimeMs, 2000000);
+  const restored = new SubagentSelectionStore(file);
+  const detached = restored.getGlobal();
+  detached.model = "dirty";
+  assert.deepEqual(restored.getGlobal(), main);
+  assert.deepEqual(restored.getGlobalFallback(), backup);
+  await assert.rejects(restored.setGlobal({ ...main, extra: true }), /provider and model/);
+  await assert.rejects(restored.setGlobalFallback(null, AbortSignal.abort()), { name: "AbortError" });
+  await restored.setGlobal(null);
+  await restored.setGlobalFallback(null);
+  assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { version: 1, sessions: [] });
+
+  const { call } = await rpcFixture(t);
+  assert.equal((await call("set", { scope: "global", selection: main }, { "x-api": "true" })).error.code, "spig-subagent/forbidden");
+  assert.equal((await call("get", { scope: "global", sessionId: "root" })).error.code, "spig-subagent/bad-request");
+  assert.equal((await call("set", { scope: "other", sessionId: "root", selection: main })).error.code, "spig-subagent/bad-request");
+  assert.equal((await call("set", { scope: "global", selection: { ...main, model: "missing" } })).error.code, "spig-subagent/model-unavailable");
+  assert.deepEqual(await call("set", { scope: "global", selection: main }), { ok: true, value: { selection: null, fallback: null, global: main, globalFallback: null, supported: true } });
+  assert.deepEqual(await call("set", { scope: "global", role: "fallback", selection: backup }), { ok: true, value: { selection: null, fallback: null, global: main, globalFallback: backup, supported: true } });
+  assert.deepEqual(await call("get", { scope: "global" }), { ok: true, value: { selection: null, fallback: null, global: main, globalFallback: backup, supported: true } });
+  assert.deepEqual(await call("get", { sessionId: "other" }), { ok: true, value: { rootSessionId: "other", selection: null, fallback: null, global: main, globalFallback: backup, supported: true } });
+  assert.deepEqual(await call("set", { scope: "global", selection: null }), { ok: true, value: { selection: null, fallback: null, global: null, globalFallback: backup, supported: true } });
 });

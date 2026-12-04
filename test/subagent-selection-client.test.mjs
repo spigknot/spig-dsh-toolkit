@@ -304,3 +304,38 @@ test('fallback writes, resets and root/session navigation preserve independent p
   await child.set(null,'fallback'); await a.reload();
   assert.equal(a.getSnapshot().fallback,null); assert.deepEqual(a.getSnapshot().selection,childRoute);
 });
+
+test('global default writes propagate across all sessions and work with no open session', async () => {
+  const data = new Map();
+  let global = null, globalFallback = null;
+  const calls = [];
+  const store = client().createPreferenceStore({ rpc: { async call(_, method, payload) {
+    calls.push({ method, payload });
+    if (payload.scope === 'global') {
+      if (method.endsWith('.set')) {
+        if (payload.role === 'fallback') globalFallback = payload.selection;
+        else global = payload.selection;
+      }
+      return ok({ selection: null, fallback: null, global, globalFallback, supported: true });
+    }
+    const row = data.get(payload.sessionId) ?? { selection: null, fallback: null, rootSessionId: payload.sessionId, supported: true };
+    if (method.endsWith('.set')) row[payload.role ?? 'selection'] = payload.selection;
+    data.set(payload.sessionId, row);
+    return ok({ ...row, global, globalFallback });
+  } } });
+  const a = store.forSession('a'), b = store.forSession('b'), g = store.forGlobal();
+  await Promise.all([a.reload(), b.reload(), g.reload()]);
+  assert.equal(await g.set(mainRoute, 'primary', 'global'), true);
+  assert.equal(await a.set(childRoute, 'fallback', 'global'), true);
+  for (const view of [a, b, g]) {
+    assert.deepEqual(view.getSnapshot().global, mainRoute);
+    assert.deepEqual(view.getSnapshot().globalFallback, childRoute);
+  }
+  assert.equal(await a.set(childRoute, 'primary', 'session'), true);
+  assert.deepEqual(a.getSnapshot().selection, childRoute);
+  assert.equal(b.getSnapshot().selection, null);
+  assert.deepEqual(b.getSnapshot().global, mainRoute);
+  assert.equal(await g.set(null, 'primary', 'global'), true);
+  assert.equal(a.getSnapshot().global, null);
+  assert.deepEqual(a.getSnapshot().selection, childRoute);
+});
