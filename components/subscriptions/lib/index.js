@@ -1523,6 +1523,7 @@ const SUBSCRIPTIONS_AUTH_ENDPOINTS = [
 	"setAgyFix",
 	"setAgyPromptGuard",
 	"setAgyToolBridge",
+	"setCodexRotation",
 	"setCodexFast",
 	"status",
 	"statusAccounts",
@@ -1865,6 +1866,12 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
 			setAgyToolBridge(enabled);
 			return ok({ ok: true, agyToolBridge: enabled });
 		}
+		case "setCodexRotation": {
+			if (!providerSettings) throw new BadRequest("provider settings are unavailable");
+			const enabled = readToggleValue(payload, "value");
+			await providerSettings.patch("codex", { rotationAllowed: enabled });
+			return ok({ ok: true, rotationAllowed: enabled });
+		}
 		case "setCodexFast": {
 			if (!providerSettings) throw new BadRequest("provider settings are unavailable");
 			const enabled = readToggleValue(payload, "value");
@@ -1884,7 +1891,10 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
 					...status,
 					...displayName ? { displayName } : {},
 					...visibleModels === void 0 ? {} : { visibleModels },
-					...provider === "codex" ? { fastAllowed: providerSettings?.codexFastAllowed?.() === true } : {},
+					...provider === "codex" ? {
+						fastAllowed: providerSettings?.codexFastAllowed?.() === true,
+						rotationAllowed: providerSettings?.codexRotationAllowed?.() === true
+					} : {},
 					...provider === "antigravity" ? { agyTransport: agyTransport(), agyPromptGuard: agyPromptGuard(), agyToolBridge: agyToolBridge() } : {}
 				}];
 			})) });
@@ -7820,7 +7830,7 @@ var ImageAccountPool = class {
 			await tokens.session();
 			throw new LlmError("image_generate: no image account is logged in", "MISSING_CREDENTIAL");
 		}
-		const pooling = this.options.enabled !== false;
+		const pooling = this.options.enabled !== false && (this.options.isEnabled?.(provider) ?? true);
 		const members = (pooling ? accounts : accounts.slice(0, 1)).map((entry) => entry.key);
 		const sticky = pooling && owner !== void 0 ? this.sticky.get(owner)?.get(provider) : void 0;
 		const ordered = sticky !== void 0 && members.includes(sticky) ? [sticky, ...members.filter((key) => key !== sticky)] : members;
@@ -12364,6 +12374,11 @@ function validatePreferences(provider, input) {
 		if (typeof raw.fastAllowed !== "boolean") throw new Error("fastAllowed must be a boolean");
 		result.fastAllowed = raw.fastAllowed;
 	}
+	if (raw.rotationAllowed !== void 0) {
+		if (provider !== "codex") throw new Error("rotationAllowed is currently supported only for Codex");
+		if (typeof raw.rotationAllowed !== "boolean") throw new Error("rotationAllowed must be a boolean");
+		result.rotationAllowed = raw.rotationAllowed;
+	}
 	if (raw.agyAccountLabel !== void 0) {
 		if (provider !== "antigravity") throw new Error("agyAccountLabel is currently supported only for Antigravity");
 		if (typeof raw.agyAccountLabel !== "string") throw new Error("agyAccountLabel must be a string");
@@ -12475,6 +12490,13 @@ var ProviderSettingsStore = class {
 	 */
 	codexFastAllowed() {
 		return this.current.providers.codex?.fastAllowed === true;
+	}
+	/**
+	 * Whether Codex rotates across multiple accounts (pool failover & quota-aware switching).
+	 * Off by default: when quota runs out on the active account, the session stops normally.
+	 */
+	codexRotationAllowed() {
+		return this.current.providers.codex?.rotationAllowed === true;
 	}
 	/**
 	 * The account label shown for the Antigravity route.
@@ -13180,6 +13202,7 @@ function apply(ctx, config) {
 	let poolAdapter;
 	const imagePool = new ImageAccountPool({
 		enabled: config.pool?.enabled !== false && (config.pool?.autoAccounts ?? config.pool?.autoFamilies ?? true),
+		isEnabled: (provider) => provider !== "codex" || preferences.codexRotationAllowed(),
 		onWarn
 	});
 	const catalogChanged = () => {
@@ -13219,7 +13242,7 @@ function apply(ctx, config) {
 			provider,
 			adapter,
 			settings: preferences,
-			pool: () => poolAdapter,
+			pool: () => provider === "codex" && !preferences.codexRotationAllowed() ? void 0 : poolAdapter,
 			accounts: async () => (await accountTokens.get(provider)?.list() ?? []).map(({ key, session }) => ({
 				key,
 				label: accountOf(provider, session) ?? key
@@ -13279,7 +13302,7 @@ function apply(ctx, config) {
 				contextWindowOf: (model) => preferences.contextWindow(model),
 				defaultContextWindow: () => preferences.get("codex").contextWindow,
 				defaultMaxTokens: () => preferences.get("codex").defaultMaxTokens,
-				pool: () => poolAdapter,
+				pool: () => preferences.codexRotationAllowed() ? poolAdapter : void 0,
 				// The final gate: no request carries the fast tier unless Settings allows it,
 				// whatever a session, a saved model speed or a subagent preference says.
 				speedFor: (sessionId, model) => preferences.codexFastAllowed() && sessionId !== void 0 && selectedSpeed(sessionId, model) === "fast" && adapter.supportsFastTier(model)
@@ -13633,6 +13656,7 @@ function apply(ctx, config) {
 		displayName: (provider) => preferences.get(provider).displayName,
 		visibleModels: (provider) => preferences.get(provider).visibleModels,
 		codexFastAllowed: () => preferences.codexFastAllowed(),
+		codexRotationAllowed: () => preferences.codexRotationAllowed(),
 		/** Merge one toggle into the stored provider document (`set` replaces it whole). */
 		async patch(provider, partial) {
 			await this.set(provider, {

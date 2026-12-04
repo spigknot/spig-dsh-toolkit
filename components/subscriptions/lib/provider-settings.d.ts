@@ -51,6 +51,8 @@ export interface ProviderPreferences {
     agyToolBridge?: boolean;
     /** Codex only: allow the fast tier (`service_tier: priority`). Absent means off. */
     fastAllowed?: boolean;
+    /** Codex only: allow automatic account rotation across pooled accounts. Absent means off. */
+    rotationAllowed?: boolean;
 }
 export declare function validatePreferences(provider: ProviderId, input: unknown): ProviderPreferences;
 /** Durable user preferences, independent of expiring discovery caches. */
@@ -77,6 +79,8 @@ export declare class ProviderSettingsStore {
     agyToolBridge(): boolean;
     /** Codex fast tier; off unless the user turned it on in Settings. */
     codexFastAllowed(): boolean;
+    /** Codex account rotation; off unless the user turned it on in Settings. */
+    codexRotationAllowed(): boolean;
     /** Creation-time policy survives restarts and never changes an existing session. */
     toolEnabled(provider: ProviderId, tool: SubscriptionTool, createdAt?: number): boolean;
     set(provider: ProviderId, input: unknown): Promise<void>;

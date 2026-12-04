@@ -269,9 +269,60 @@ test('toggles merge into the stored provider document instead of replacing it', 
 	// the display name and visible models on the first toggle.
 	assert.doesNotMatch(bundle, /\.\.\.providerSettings\.get\(/u);
 	assert.match(bundle, /async patch\(provider, partial\) \{\s*await this\.set\(provider, \{\s*\.\.\.preferences\.get\(provider\),\s*\.\.\.partial/u);
-	for (const endpoint of ['setAgyFix', 'setAgyPromptGuard', 'setAgyToolBridge', 'setCodexFast']) {
+	for (const endpoint of ['setAgyFix', 'setAgyPromptGuard', 'setAgyToolBridge', 'setCodexRotation', 'setCodexFast']) {
 		assert.match(bundle, new RegExp(`"${endpoint}",`, 'u'), `${endpoint} must be a registered endpoint`);
 	}
+});
+
+test('Codex account rotation defaults off, validates Codex-only boolean, and gates pooling', async (t) => {
+	const body = bundledClassBody();
+	assert.match(body, /codexRotationAllowed\(\)\s*\{[^}]*rotationAllowed === true/u, 'absent rotationAllowed must mean off');
+	const StandaloneStore = loadStore(readFileSync(new URL('provider-settings.js', root), 'utf8')
+		.replace(/^import .*;\r?$/gmu, '').replace(/^export /gmu, ''));
+	for (const [label, Store] of [['bundle', BundleStore], ['standalone', StandaloneStore]]) await t.test(label, async (t) => {
+		const dir = mkdtempSync(join(tmpdir(), 'codex-rotation-'));
+		t.after(() => rmSync(dir, { recursive: true, force: true }));
+		const file = join(dir, 'provider-settings.json');
+		const store = new Store(file);
+		assert.throws(() => store.set('claude', { rotationAllowed: true }), /only for Codex/u);
+		assert.throws(() => store.set('codex', { rotationAllowed: 'yes' }), /must be a boolean/u);
+		assert.equal(store.codexRotationAllowed(), false, 'default must be off');
+		await store.set('codex', { rotationAllowed: true });
+		assert.equal(store.codexRotationAllowed(), true);
+		assert.equal(new Store(file).codexRotationAllowed(), true, 'persists across reload');
+		await store.set('codex', { rotationAllowed: false });
+		assert.equal(store.codexRotationAllowed(), false);
+	});
+	// Host routes gate Codex pooling on codexRotationAllowed().
+	assert.match(bundle, /pool: \(\) => provider === "codex" && !preferences\.codexRotationAllowed\(\) \? void 0 : poolAdapter/u);
+	assert.match(bundle, /pool: \(\) => preferences\.codexRotationAllowed\(\) \? poolAdapter : void 0/u);
+	assert.match(bundle, /isEnabled: \(provider\) => provider !== "codex" \|\| preferences\.codexRotationAllowed\(\)/u);
+	assert.match(bundle, /case "setCodexRotation": \{[\s\S]*?providerSettings\.patch\("codex", \{ rotationAllowed: enabled \}\)/u);
+	assert.match(bundle, /rotationAllowed: providerSettings\?\.codexRotationAllowed\?\.\(\) === true/u);
+});
+
+test('Codex rotation toggle renders above fast mode, defaults off, and survives model-editor saves', () => {
+	const client = readFileSync(new URL('client.js', root), 'utf8');
+	assert.match(client, /callSubscriptionsAuth\(rpc, "setCodexRotation", \{ value: enabled \}\)/u);
+	const codexIdx = client.indexOf('id === "codex" &&');
+	assert.notEqual(codexIdx, -1, 'Codex settings block must exist');
+	const codexSlice = client.slice(codexIdx, codexIdx + 900);
+	const rotationPos = codexSlice.indexOf('labelKey: "codexRotationLabel"');
+	const fastPos = codexSlice.indexOf('labelKey: "codexFastLabel"');
+	assert.ok(rotationPos !== -1 && fastPos !== -1, 'both rotation and fast switches must render in the Codex card');
+	assert.ok(rotationPos < fastPos, 'rotation toggle must be rendered above fast mode toggle');
+	assert.match(codexSlice, /on: status\?\.rotationAllowed === true/u);
+	const labels = Array.from(client.matchAll(/codexRotationLabel: "([^"\n]+)"/gu));
+	const hints = Array.from(client.matchAll(/codexRotationHint: "([^"\n]+)"/gu));
+	assert.equal(labels.length, 2, 'en and zh rotation labels');
+	assert.equal(hints.length, 2, 'en and zh rotation hints');
+	const source = client.slice(client.indexOf('function mergeLatestAccounts('), client.indexOf('function mergeAccountChanges('));
+	const merge = new Function(`${source}\nreturn mergeLatestAccounts;`)();
+	assert.deepEqual(merge({ visibleModels: ['gpt-5'], rotationAllowed: false, fastAllowed: false }, { rotationAllowed: true, fastAllowed: true }), {
+		visibleModels: ['gpt-5'],
+		rotationAllowed: true,
+		fastAllowed: true,
+	});
 });
 
 test('compaction lives in compaction-selector, never in Subscriptions or General Configs ownership', () => {

@@ -148,6 +148,13 @@ export function validatePreferences(provider, input) {
             throw new Error('fastAllowed must be a boolean');
         result.fastAllowed = raw.fastAllowed;
     }
+    if (raw.rotationAllowed !== undefined) {
+        if (provider !== 'codex')
+            throw new Error('rotationAllowed is currently supported only for Codex');
+        if (typeof raw.rotationAllowed !== 'boolean')
+            throw new Error('rotationAllowed must be a boolean');
+        result.rotationAllowed = raw.rotationAllowed;
+    }
     if (raw.subagentSpeeds !== undefined) {
         if (provider !== 'codex')
             throw new Error('subagent speeds are currently supported only for Codex');
@@ -251,6 +258,10 @@ export class ProviderSettingsStore {
     /** Codex fast tier; off unless the user turned it on in Settings. */
     codexFastAllowed() {
         return this.current.providers.codex?.fastAllowed === true;
+    }
+    /** Codex account rotation; off unless the user turned it on in Settings. */
+    codexRotationAllowed() {
+        return this.current.providers.codex?.rotationAllowed === true;
     }
     /** Creation-time policy survives restarts and never changes an existing session. */
     toolEnabled(provider, tool, createdAt = Date.now()) {
