@@ -16,7 +16,7 @@
  * summary (the stored choice may have changed since). The settings section
  * only edits the stored choice.
  */
-function createCompactionSelectorClient(require) {
+function createCompactionSelectorClient(require, Slider, ModelSelect, { SettingsPicker, modelPickerCss } = {}) {
   const NS = "spig-toolkit.compaction-selector";
   // Literal RPC methods (kept greppable for contract tests):
   // `spig-compaction.get`, `spig-compaction.set`, `spig-compaction.notices`.
@@ -38,7 +38,7 @@ function createCompactionSelectorClient(require) {
       statusChosen: "{primary} · {scope}",
       primaryLabel: "Primary model",
       fallbackLabel: "Fallback model (optional)",
-      fallbackNone: "None",
+      clearFallback: "Clear fallback",
       providerLabel: "Provider",
       modelLabel: "Model",
       effortLabel: "Reasoning effort",
@@ -73,7 +73,7 @@ function createCompactionSelectorClient(require) {
       statusChosen: "{primary} · {scope}",
       primaryLabel: "Modelo principal",
       fallbackLabel: "Modelo reserva (opcional)",
-      fallbackNone: "Nenhum",
+      clearFallback: "Limpar reserva",
       providerLabel: "Provedor",
       modelLabel: "Modelo",
       effortLabel: "Esforço de raciocínio",
@@ -138,7 +138,7 @@ function createCompactionSelectorClient(require) {
       selection = {
         primary: cleanRoute(raw.primary),
         scope,
-        useAntigravity: raw.useAntigravity === true,
+        ...(typeof raw.useAntigravity === "boolean" ? { useAntigravity: raw.useAntigravity } : {}),
       };
       const fallback = raw.fallback === undefined || raw.fallback === null ? undefined : cleanRoute(raw.fallback);
       if (fallback !== undefined) selection.fallback = fallback;
@@ -171,7 +171,7 @@ function createCompactionSelectorClient(require) {
     const value = {
       primary: cleanRoute(selection.primary),
       scope,
-      useAntigravity: selection.useAntigravity === true,
+      ...(typeof selection.useAntigravity === "boolean" ? { useAntigravity: selection.useAntigravity } : {}),
     };
     const fallback = cleanFallback(selection.fallback);
     if (fallback !== undefined) value.fallback = fallback;
@@ -309,7 +309,7 @@ function createCompactionSelectorClient(require) {
       fallbackModel: selection.fallback?.model ?? "",
       fallbackEffort: selection.fallback?.effort ?? "default",
       scope: selection.scope ?? "all",
-      useAntigravity: selection.useAntigravity === true,
+      useAntigravity: selection.useAntigravity,
     };
   }
 
@@ -334,7 +334,15 @@ function createCompactionSelectorClient(require) {
     return next;
   }
 
-  function createCompactionSelectorController(connection) {
+  function createCompactionSelectorController(connection, ctx) {
+    let catalogGroups;
+    async function readCatalog() {
+      try {
+        const result = await ctx?.get("remote.session")?.modelCatalog?.();
+        if (result?.ok && Array.isArray(result.value?.groups)) return result.value.groups;
+      } catch { /* Legacy deployments still expose provider names through the preference RPC. */ }
+    }
+    const withCatalog = raw => ({ ...parseSelectionView(raw), ...(catalogGroups ? { providers: catalogGroups } : {}) });
     let state = {
       view: { selection: null, providers: [], efforts: [], notices: [] },
       loading: false,
@@ -354,21 +362,24 @@ function createCompactionSelectorClient(require) {
       state = { ...state, loading: true, error: undefined };
       notify();
       try {
-        const raw = await callRpc("get", {});
-        state = { view: parseSelectionView(raw), loading: false, ready: true, error: undefined };
+        catalogGroups = await readCatalog();
+        const raw = await callRpc("get", catalogGroups ? { includeCatalog: false } : {});
+        if (!raw || !("selection" in raw)) throw new Error("Invalid compaction preference response");
+        state = { view: withCatalog(raw), loading: false, ready: true, error: undefined };
       } catch (err) {
-        state = { ...state, loading: false, ready: true, error: err instanceof Error ? err.message : String(err) };
+        state = { ...state, loading: false, ready: false, error: err instanceof Error ? err.message : String(err) };
       }
       notify();
       return state;
     };
 
     const save = async (selection, sessionId) => {
+      if (!state.ready || state.loading) return state;
       state = { ...state, loading: true, error: undefined };
       notify();
       try {
-        const raw = await callRpc("set", buildSetPayload(selection, sessionId));
-        state = { view: parseSelectionView(raw), loading: false, ready: true, error: undefined };
+        const raw = await callRpc("set", { ...buildSetPayload(selection, sessionId), ...(catalogGroups ? { includeCatalog: false } : {}) });
+        state = { view: withCatalog(raw), loading: false, ready: true, error: undefined };
       } catch (err) {
         state = { ...state, loading: false, ready: true, error: err instanceof Error ? err.message : String(err) };
       }
@@ -673,13 +684,13 @@ function createCompactionSelectorClient(require) {
     );
   }
 
-  function SelectorCard({ connection, t, sessionId }) {
+  function SelectorCard({ ctx, connection, t, sessionId }) {
     const React = require("react");
     const h = React.createElement;
     const { useState, useEffect, useMemo } = React;
-    const controller = useMemo(() => createCompactionSelectorController(connection), [connection]);
+    const controller = useMemo(() => createCompactionSelectorController(connection, ctx), [connection, ctx]);
     const [snapshot, setSnapshot] = useState(controller.getSnapshot());
-    const [editing, setEditing] = useState(false);
+
     const [busy, setBusy] = useState(false);
     const [editor, setEditor] = useState(emptyEditor);
 
@@ -691,8 +702,7 @@ function createCompactionSelectorClient(require) {
 
     const view = snapshot.view;
     const current = view.selection;
-    const efforts = view.efforts.length > 0 ? view.efforts : ["default"];
-    const effortOptions = efforts.map((id) => ({ id, name: id === "default" ? t("effortDefault") : id }));
+
     const status = snapshot.loading && current === null
       ? t("loading")
       : current === null
@@ -703,25 +713,37 @@ function createCompactionSelectorClient(require) {
     const outcomeLine = formatOutcomeLine(view.notices);
     const patch = (field) => (value) => setEditor((prev) => editorFieldReducer(prev, field, value));
 
-    const openEditor = () => {
+    useEffect(() => {
       setEditor(editorFromSelection(current));
-      setEditing(true);
-    };
+    }, [current]);
 
     const saveSelection = async (selection) => {
       setBusy(true);
       try {
-        const after = await controller.save(selection, sessionId);
-        if (shouldCloseAfterSave(after)) setEditing(false);
+        await controller.save(selection, sessionId);
       } finally {
         setBusy(false);
       }
     };
 
-    const primaryModels = (view.providers.find((p) => p.id === editor.primaryProvider)?.models) ?? [];
-    const fallbackModels = (view.providers.find((p) => p.id === editor.fallbackProvider)?.models) ?? [];
-    const canConfigure = !busy && snapshot.ready;
-
+    const canConfigure = !busy && !snapshot.loading && snapshot.ready;
+    function roleField(role) {
+      const provider = editor[role + "Provider"], model = editor[role + "Model"], effort = editor[role + "Effort"];
+      const current = provider && model ? { provider, model, ...(effort !== "default" ? { reasoningEffort: effort } : {}) } : null;
+      const directoryState = { current, pending: null, groups: view.providers, failures: [], status: snapshot.loading ? "loading" : "ready", error: null };
+      const directory = { subscribe: () => () => {}, getSnapshot: () => directoryState };
+      const set = (selection) => {
+        if (!canConfigure) return false;
+        setEditor(prev => ({ ...prev, [role + "Provider"]: selection?.provider ?? "", [role + "Model"]: selection?.model ?? "", [role + "Effort"]: selection?.reasoningEffort ?? "default" }));
+        return true;
+      };
+      return h("fieldset", { key: role, style: { margin: 0, minWidth: 0 } },
+        h("legend", null, t(role === "primary" ? "primaryLabel" : "fallbackLabel")),
+        SettingsPicker && h(SettingsPicker, { ctx, directory, set, locked: !canConfigure || view.providers.length === 0,
+          useThinking: Boolean(Slider), load: () => {}, translate: ctx?.locale.bind("settings.thinkingEffort") }),
+        role === "fallback" && current && h("button", { type: "button", disabled: !canConfigure, onClick: () => set(null) }, t("clearFallback")),
+      );
+    }
     return h(
       "div",
       {
@@ -745,23 +767,8 @@ function createCompactionSelectorClient(require) {
           h("strong", { style: { fontSize: "14px" } }, t("title")),
           h("div", { role: "status", style: { fontSize: "12px", opacity: 0.78, marginTop: "2px" } }, status),
         ),
-        !editing && h(
-          "button",
-          {
-            type: "button",
-            disabled: !canConfigure,
-            onClick: openEditor,
-            style: {
-              padding: "6px 12px", borderRadius: "8px",
-              border: "1px solid var(--dsh-border, rgba(148,163,184,0.3))",
-              background: "transparent", color: "inherit", fontSize: "12px",
-              cursor: canConfigure ? "pointer" : "not-allowed",
-              opacity: canConfigure ? 1 : 0.6,
-            },
-          },
-          t("configure"),
-        ),
       ),
+      !Slider && modelPickerCss && h("style", null, modelPickerCss),
       h("p", { style: { margin: 0, fontSize: "12px", opacity: 0.75, lineHeight: 1.45 } }, t("subtitle")),
       snapshot.error && h("div", { role: "alert", style: { fontSize: "12px", color: "#ef4444" } }, `${t("errorPrefix")}: ${snapshot.error}`),
       outcomeLine && h(
@@ -769,33 +776,10 @@ function createCompactionSelectorClient(require) {
         { role: "status", style: { fontSize: "12px", opacity: 0.75 } },
         `${t("noticeLabel")}: ${outcomeLine}`,
       ),
-      editing && h(
+      h(
         "div",
         { style: { display: "flex", flexDirection: "column", gap: "10px", marginTop: "4px" } },
-        h(
-          "fieldset",
-          { style: { border: "none", padding: 0, margin: 0, display: "flex", flexDirection: "column", gap: "10px" } },
-          h("legend", { style: { fontSize: "12px", fontWeight: 600, padding: 0 } }, t("primaryLabel")),
-          h(
-            "div",
-            { style: { display: "flex", flexWrap: "wrap", gap: "10px" } },
-            h(EditorRow, { t, label: t("providerLabel"), value: editor.primaryProvider, disabled: busy, options: view.providers, onChange: patch("primaryProvider") }),
-            h(EditorRow, { t, label: t("modelLabel"), value: editor.primaryModel, disabled: busy, options: primaryModels, onChange: patch("primaryModel") }),
-            h(EditorRow, { t, label: t("effortLabel"), value: editor.primaryEffort, disabled: busy, options: effortOptions, allowEmpty: false, onChange: patch("primaryEffort") }),
-          ),
-        ),
-        h(
-          "fieldset",
-          { style: { border: "none", padding: 0, margin: 0, display: "flex", flexDirection: "column", gap: "10px" } },
-          h("legend", { style: { fontSize: "12px", fontWeight: 600, padding: 0 } }, t("fallbackLabel")),
-          h(
-            "div",
-            { style: { display: "flex", flexWrap: "wrap", gap: "10px" } },
-            h(EditorRow, { t, label: t("providerLabel"), value: editor.fallbackProvider, disabled: busy, options: view.providers, emptyLabel: t("fallbackNone"), onChange: patch("fallbackProvider") }),
-            h(EditorRow, { t, label: t("modelLabel"), value: editor.fallbackModel, disabled: busy || !editor.fallbackProvider, options: fallbackModels, onChange: patch("fallbackModel") }),
-            h(EditorRow, { t, label: t("effortLabel"), value: editor.fallbackEffort, disabled: busy || !editor.fallbackProvider, options: effortOptions, allowEmpty: false, onChange: patch("fallbackEffort") }),
-          ),
-        ),
+        roleField("primary"), roleField("fallback"),
         h(
           "div",
           { style: { display: "flex", flexWrap: "wrap", gap: "10px" } },
@@ -803,7 +787,7 @@ function createCompactionSelectorClient(require) {
             t,
             label: t("scopeLabel"),
             value: editor.scope,
-            disabled: busy,
+            disabled: !canConfigure,
             options: [{ id: "all", name: t("scopeAll") }, { id: "antigravity", name: t("scopeAntigravity") }],
             allowEmpty: false,
             onChange: patch("scope"),
@@ -812,7 +796,7 @@ function createCompactionSelectorClient(require) {
         h(
           "label",
           { style: { display: "flex", alignItems: "center", gap: "8px", fontSize: "12px" } },
-          h("input", { type: "checkbox", checked: editor.useAntigravity, disabled: busy, onChange: (e) => patch("useAntigravity")(e.target.checked) }),
+          h("input", { type: "checkbox", checked: editor.useAntigravity === true, disabled: !canConfigure, onChange: (e) => patch("useAntigravity")(e.target.checked) }),
           h("span", null, t("allowAgyLabel")),
         ),
         h("div", { style: { fontSize: "11px", opacity: 0.7 } }, t("allowAgyHint")),
@@ -823,7 +807,7 @@ function createCompactionSelectorClient(require) {
             "button",
             {
               type: "button",
-              disabled: busy || !editor.primaryProvider || !editor.primaryModel,
+              disabled: !canConfigure || !editor.primaryProvider || !editor.primaryModel,
               onClick: () => saveSelection({
                 primary: {
                   provider: editor.primaryProvider,
@@ -870,8 +854,8 @@ function createCompactionSelectorClient(require) {
             "button",
             {
               type: "button",
-              disabled: busy,
-              onClick: () => setEditing(false),
+              disabled: !canConfigure,
+              onClick: () => setEditor(editorFromSelection(current)),
               style: {
                 padding: "6px 12px", borderRadius: "8px",
                 border: "1px solid var(--dsh-border, rgba(148,163,184,0.3))",
@@ -976,7 +960,7 @@ function createCompactionSelectorClient(require) {
     }, function CompactionSelectorPage({ connection: conn, t: tt }) {
       const React = require("react");
       const h = React.createElement;
-      return h(SelectorCard, { connection: conn, t: tt, sessionId: undefined });
+      return h(SelectorCard, { ctx, connection: conn, t: tt, sessionId: undefined });
     }));
     ctx.slots.inject("conversation.chat.turnTail", () => ctx.slots.register({
       name: "conversation.chat.turnTail",

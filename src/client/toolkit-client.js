@@ -400,10 +400,11 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
       // Thinking provider is active; otherwise it falls back to the native
       // model picker (which needs no Thinking service).
       const thinkingActive = components.some((c) => c.id === "thinking-provider" && c.enabled === true && c.active === true && !c.conflict);
-      const nativePicker = id === "subagent-selection" ? loadComponent("native-model-picker") : undefined;
-      const mod = id === "subagent-selection"
-        ? factory(require, thinkingActive ? loadComponent("thinking-provider").Slider : undefined, nativePicker?.ModelSelect, nativePicker)
-        : factory(require);
+      const needsPicker = id === "subagent-selection" || id === "compaction-selector";
+      const nativePicker = needsPicker ? loadComponent("native-model-picker") : undefined;
+      const Slider = needsPicker && thinkingActive ? loadComponent("thinking-provider").Slider : undefined;
+      const shared = needsPicker ? componentFactories["settings-picker"]?.(require, Slider, nativePicker?.ModelSelect) : undefined;
+      const mod = needsPicker ? factory(require, Slider, nativePicker?.ModelSelect, { ...nativePicker, ...shared }) : factory(require);
       loadedModules.set(id, mod);
       return mod;
     };
@@ -419,9 +420,11 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
       // module to remount the section with the other picker.
       const thinkingNow = active.has("thinking-provider");
       if (lastThinkingActive !== undefined && thinkingNow !== lastThinkingActive) {
-        clientForks.get("subagent-selection")?.dispose?.();
-        clientForks.delete("subagent-selection");
-        loadedModules.delete("subagent-selection");
+        for (const id of ["subagent-selection", "compaction-selector"]) {
+          clientForks.get(id)?.dispose?.();
+          clientForks.delete(id);
+          loadedModules.delete(id);
+        }
       }
       lastThinkingActive = thinkingNow;
       for (const [id, fork] of clientForks) {
@@ -430,10 +433,13 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
         fork.dispose();
       }
       // Both selectors use one dictionary, but neither owns the other's lifetime.
-      if (active.has("thinking-provider") || active.has("subagent-selection")) {
+      if (active.has("subagent-selection") || active.has("compaction-selector")) {
         selectorLocaleFork ??= ctx.plugin({
           name: "spig-dsh-toolkit:client:selector-locale", inject: ["locale"],
-          apply(subCtx) { loadComponent("thinking-provider").mountSelectorLocale(subCtx); },
+          apply(subCtx) {
+            const locales = loadComponent("native-model-picker")?.modelPickerLocales;
+            if (locales) subCtx.effect(() => subCtx.locale.register("spig-toolkit.subagent-native-model", locales), "spig-dsh-toolkit: settings native picker locale");
+          },
         });
       } else {
         selectorLocaleFork?.dispose();
@@ -448,7 +454,7 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
                 name: `spig-dsh-toolkit:client:${comp.id}`,
                 inject: mod.inject ?? [],
                 apply: (subCtx) => comp.id === "thinking-provider"
-                  ? mod.apply(subCtx, { sharedLocale: true })
+                  ? (mod.mountSelectorLocale(subCtx), mod.apply(subCtx, { sharedLocale: true }))
                   : mod.apply(subCtx),
               });
               clientForks.set(comp.id, fork);

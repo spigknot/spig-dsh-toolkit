@@ -3,12 +3,13 @@
  * `/api/spig-compaction.<endpoint>`.
  *
  * Contract (agreed with the client agent):
- * - `get {}` -> `{ selection, providers, efforts }`
- * - `set { value | null, sessionId? }` -> same view as `get`
+ * - `get { includeCatalog? }` -> `{ selection, providers, efforts }`
+ * - `set { value | null, sessionId?, includeCatalog? }` -> same view as `get`
+ * `includeCatalog: false` skips legacy provider discovery; the client owns its rich catalog.
  * - `notices { sessionId }` -> `{ notices }` (ephemeral, allowlisted only)
  * Envelope: `{ type: 'client-request', rpcId, method, payload }` via POST.
  */
-import { COMPACTION_EFFORTS } from "./store.js";
+import { COMPACTION_EFFORTS, validateSelection } from "./store.js";
 
 export const COMPACTION_RPC_PREFIX = "spig-compaction.";
 export const COMPACTION_RPC_ENDPOINTS = ["get", "set", "notices"];
@@ -78,28 +79,34 @@ async function providersView(llm) {
   return providers;
 }
 
-async function buildView(deps) {
+async function buildView(deps, payload) {
   const llm = deps.llm?.() ?? deps.ctx?.get?.("llm") ?? deps.ctx?.llm;
   return {
     selection: deps.store.get() ?? null,
-    providers: await providersView(llm),
+    providers: payload?.includeCatalog === false ? [] : await providersView(llm),
     efforts: [...COMPACTION_EFFORTS],
   };
 }
 
 async function verifyRoute(llm, route, what) {
-  if (!llm || typeof llm.listProviders !== "function") return;
+  if (!llm || typeof llm.listProviders !== "function") {
+    if (route.effort !== undefined) throw new Error(`${what} reasoning capability is unavailable`);
+    return;
+  }
   if (!llm.listProviders().some((provider) => provider.id === route.provider)) {
     throw new Error(`${what} provider ${String(route.provider)} is not registered`);
   }
-  await llm.resolveModelInfo(String(route.provider), String(route.model ?? ""));
+  const info = await withTimeout(() => llm.resolveModelInfo(route.provider, route.model), DISCOVERY_TIMEOUT_MS);
+  if (route.effort !== undefined && !info?.reasoning?.efforts?.some(entry => entry.id === route.effort)) {
+    throw new Error(`${what} model does not declare the requested reasoning effort`);
+  }
 }
 
 export async function dispatchCompactionRpc(deps, endpoint, payload) {
   try {
     switch (endpoint) {
       case "get": {
-        return { ok: true, value: await buildView(deps) };
+        return { ok: true, value: await buildView(deps, payload) };
       }
       case "set": {
         // Only an explicit `{ value: null }` clears back to the conversation
@@ -107,16 +114,21 @@ export async function dispatchCompactionRpc(deps, endpoint, payload) {
         if (!payload || typeof payload !== "object" || !("value" in payload)) {
           return rpcError("compaction/bad-request", "set requires { value: selection | null }");
         }
-        const value = payload.value;
+        if (payload.value === undefined) return rpcError("compaction/bad-request", "set requires a selection or null");
+        const value = validateSelection(payload.value) ?? null;
         if (value !== null) {
           const llm = deps.llm?.() ?? deps.ctx?.get?.("llm") ?? deps.ctx?.llm;
-          if (value?.primary !== undefined) await verifyRoute(llm, value.primary, "primary");
-          if (value?.fallback !== undefined && value.fallback !== null) {
-            await verifyRoute(llm, value.fallback, "fallback");
+          const previous = deps.store.get();
+          for (const slot of ["primary", "fallback"]) {
+            const route = value[slot];
+            const old = previous?.[slot];
+            // A scope/other-slot edit is not a fresh selection of an offline route.
+            if (!route || (route.provider === old?.provider && route.model === old.model && route.effort === old.effort)) continue;
+            await verifyRoute(llm, route, slot);
           }
         }
         await deps.store.set(value);
-        return { ok: true, value: await buildView(deps) };
+        return { ok: true, value: await buildView(deps, payload) };
       }
       case "notices": {
         const sessionId = payload && typeof payload === "object" ? payload.sessionId : undefined;

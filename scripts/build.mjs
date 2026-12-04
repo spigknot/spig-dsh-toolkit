@@ -52,6 +52,12 @@ const CLIENT_COMPONENTS = [
     factoryFn: "createNativeModelPicker",
   },
   {
+    id: "settings-picker",
+    path: join(root, "src", "client", "settings-picker.js"),
+    kind: "inline-factory",
+    factoryFn: "createSettingsPicker",
+  },
+  {
     id: "subagent-selection",
     path: join(root, "src", "client", "subagent-selection-client.js"),
     kind: "inline-factory",

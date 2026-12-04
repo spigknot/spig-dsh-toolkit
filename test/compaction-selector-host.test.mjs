@@ -67,12 +67,24 @@ test("store persists the selector shape; absent means the conversation model", a
   assert.equal(new CompactionSelectorStore(join(dir, "compaction-selector.json")).get(), undefined);
 });
 
+test("store round-trips bounded adapter effort ids without aliasing", async (t) => {
+  const path = join(await tempDir(t), "selector.json");
+  const store = new CompactionSelectorStore(path);
+  for (const effort of ["none", "minimal", "ultra", "adaptive-v2"]) {
+    const selection = { primary: { provider: "p", model: "m", effort }, scope: "all" };
+    await store.set(selection);
+    assert.deepEqual(new CompactionSelectorStore(path).get(), selection);
+  }
+});
+
 test("store refuses invalid selections", async (t) => {
   const dir = await tempDir(t);
   const store = new CompactionSelectorStore(join(dir, "s.json"));
   await assert.rejects(store.set({ scope: "all" }), /primary/u);
   await assert.rejects(store.set({ primary: { provider: " ", model: "m" }, scope: "all" }), /provider/u);
-  await assert.rejects(store.set({ primary: { provider: "p", model: "m", effort: "ultra" }, scope: "all" }), /effort/u);
+  for (const effort of ["", "high\nPRIVATE", "high/secret", "x".repeat(256), {}]) {
+    await assert.rejects(store.set({ primary: { provider: "p", model: "m", effort }, scope: "all" }), /effort/u);
+  }
   await assert.rejects(store.set({ primary: { provider: "p", model: "m" }, scope: "everything" }), /scope/u);
   await assert.rejects(store.set("deepseek"), /object/u);
   assert.deepEqual(COMPACTION_SCOPES, ["all", "antigravity"]);
@@ -118,6 +130,59 @@ test("notice board keeps allowlisted metadata per session and caps history", () 
   assert.equal(notices[1].reasonCode, "quota");
   assert.equal(notices[1].model, "shaped-string-kept");
   assert.deepEqual(board.forSession("nope"), []);
+});
+
+test("ephemeral notice preserves only safe effort and bounded fallback metadata", () => {
+  const board = createNoticeBoard();
+  board.push("s", { outcome: "session", model: { provider: "p", model: "m", effort: "adaptive-v2", secret: "PRIVATE" }, failedAttempts: 2, sessionEqualsPrimary: false });
+  board.push("s", { outcome: "session", model: { provider: "p", model: "m", effort: "BAD\nPRIVATE" }, failedAttempts: 9999, sessionEqualsPrimary: "PRIVATE" });
+  const [{ at: a, ...ok }, { at: b, ...bad }] = board.forSession("s");
+  assert.deepEqual(ok, { outcome: "session", model: { provider: "p", model: "m", effort: "adaptive-v2" }, failedAttempts: 2, sessionEqualsPrimary: false });
+  assert.deepEqual(bad, { outcome: "session", model: { provider: "p", model: "m" } });
+});
+
+test("RPC validates explicit effort against the exact adapter, not legacy hints", async (t) => {
+  const store = new CompactionSelectorStore(join(await tempDir(t), "selector.json"));
+  const calls = [];
+  const llm = { ...fakeLlm(), async resolveModelInfo(provider, model) {
+    calls.push(model);
+    return { provider, id: model, reasoning: { efforts: (model === "m1" ? ["ultra"] : ["adaptive-v2"]).map(id => ({ id })) } };
+  } };
+  const deps = { store, llm: () => llm };
+  const selection = { primary: { provider: "deepseek", model: "m1", effort: "ultra" }, fallback: { provider: "deepseek", model: "m2", effort: "adaptive-v2" }, scope: "all" };
+  await dispatchCompactionRpc(deps, "get", {});
+  assert.deepEqual(calls, [], "get never enriches every listed model");
+  assert.equal((await dispatchCompactionRpc(deps, "set", { value: selection })).ok, true);
+  assert.deepEqual(calls, ["m1", "m2"]);
+  const invalid = { ...selection, fallback: { ...selection.fallback, effort: "ultra" } };
+  assert.equal((await dispatchCompactionRpc(deps, "set", { value: invalid })).ok, false);
+  assert.equal((await dispatchCompactionRpc({ store }, "set", { value: invalid })).ok, false);
+  assert.deepEqual(store.get(), selection, "rejected edits preserve previous config");
+});
+
+test("RPC preserves unchanged offline routes when editing scope or the other slot", async (t) => {
+  const store = new CompactionSelectorStore(join(await tempDir(t), "s.json"));
+  const primary = { provider: "offline", model: "m1", effort: "off" };
+  await store.set({ primary, scope: "all" });
+  const deps = { store, llm: fakeLlm };
+  const changed = { primary, scope: "antigravity", fallback: { provider: "deepseek", model: "m1" } };
+  assert.equal((await dispatchCompactionRpc(deps, "set", { value: changed })).ok, true);
+  assert.deepEqual(store.get(), changed);
+  assert.equal((await dispatchCompactionRpc(deps, "set", { value: { ...changed, primary: { ...primary, effort: "none" } } })).ok, false);
+  assert.deepEqual(store.get(), changed);
+});
+
+test("RPC can read and save without scanning the catalog used by the composer", async (t) => {
+  const store = new CompactionSelectorStore(join(await tempDir(t), "s.json"));
+  let scans = 0;
+  const llm = { ...fakeLlm(), async listModels() { scans++; return [{ id: "m1", name: "M" }]; } };
+  const deps = { store, llm: () => llm };
+  for (const [endpoint, payload] of [["get", {}], ["set", { value: { primary: { provider: "deepseek", model: "m1" } } }]]) {
+    const view = await dispatchCompactionRpc(deps, endpoint, { ...payload, includeCatalog: false });
+    assert.equal(view.ok, true);
+    assert.deepEqual(view.value.providers, []);
+  }
+  assert.equal(scans, 0);
 });
 
 test("RPC get/set/notices round-trips the selection and verifies routes", async (t) => {

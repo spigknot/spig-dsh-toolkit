@@ -27,6 +27,19 @@ export function normalizeSelection(value) {
   };
 }
 
+function parseRows(entries) {
+  if (!Array.isArray(entries)) throw new Error("Invalid subagent selection records.");
+  const rows = new Map();
+  for (const entry of entries) {
+    if (!Array.isArray(entry) || entry.length !== 2 || !nonBlank(entry[0])
+      || rows.has(entry[0]) || entry[1] === null) {
+      throw new Error("Invalid subagent selection record.");
+    }
+    rows.set(entry[0], normalizeSelection(entry[1]));
+  }
+  return rows;
+}
+
 /** Single Host owner for durable, per-root selections. Only committed values are observable. */
 export class SubagentSelectionStore {
   #rows;
@@ -42,43 +55,47 @@ export class SubagentSelectionStore {
     try {
       text = readFileSync(this.filePath, "utf8");
     } catch (error) {
-      if (error.code === "ENOENT") return new Map();
+      if (error.code === "ENOENT") return { sessions: new Map(), fallbacks: new Map() };
       throw error;
     }
-    const document = JSON.parse(text);
+    const document = JSON.parse(text.replace(/^\uFEFF/, ""));
     if (document?.version !== VERSION || !Array.isArray(document.sessions)) {
       throw new Error("Unsupported subagent selection document.");
     }
-    const rows = new Map();
-    for (const entry of document.sessions) {
-      if (!Array.isArray(entry) || entry.length !== 2 || !nonBlank(entry[0])
-        || rows.has(entry[0]) || entry[1] === null) {
-        throw new Error("Invalid subagent selection record.");
-      }
-      rows.set(entry[0], normalizeSelection(entry[1]));
-    }
-    return rows;
+    return {
+      sessions: parseRows(document.sessions),
+      fallbacks: parseRows(document.fallbacks === undefined ? [] : document.fallbacks),
+    };
   }
 
-  get(sessionId) {
-    const recorded = this.#rows.get(sessionId);
+  #get(table, sessionId) {
+    const recorded = this.#rows[table].get(sessionId);
     return recorded === undefined ? null : { ...recorded };
   }
 
-  async set(sessionId, value, signal) {
+  get(sessionId) { return this.#get("sessions", sessionId); }
+  getFallback(sessionId) { return this.#get("fallbacks", sessionId); }
+  set(sessionId, value, signal) { return this.#set("sessions", sessionId, value, signal); }
+  setFallback(sessionId, value, signal) { return this.#set("fallbacks", sessionId, value, signal); }
+
+  async #set(table, sessionId, value, signal) {
     if (!nonBlank(sessionId)) throw new TypeError("Expected a Session id.");
     const selection = normalizeSelection(value);
     const run = this.#writes.then(async () => {
       signal?.throwIfAborted();
-      const rows = new Map(this.#rows);
+      const previous = this.#rows[table].get(sessionId);
+      if (selection && previous?.provider === selection.provider && previous.model === selection.model
+        && previous.reasoningEffort === selection.reasoningEffort) return { ...previous };
+      const updated = new Map(this.#rows[table]);
       if (selection === null) {
-        if (!rows.delete(sessionId)) return null;
+        if (!updated.delete(sessionId)) return null;
       } else {
-        rows.set(sessionId, selection);
+        updated.set(sessionId, selection);
       }
+      const rows = { ...this.#rows, [table]: updated };
       await this.#persist(rows, signal);
       this.#rows = rows;
-      return this.get(sessionId);
+      return this.#get(table, sessionId);
     });
     this.#writes = run.catch(() => undefined);
     return run;
@@ -88,7 +105,9 @@ export class SubagentSelectionStore {
     await mkdir(dirname(this.filePath), { recursive: true });
     const temp = `${this.filePath}.${randomUUID()}.tmp`;
     try {
-      await writeFile(temp, JSON.stringify({ version: VERSION, sessions: [...rows] }) + "\n", { mode: 0o600, flag: "wx" });
+      const document = { version: VERSION, sessions: [...rows.sessions] };
+      if (rows.fallbacks.size) document.fallbacks = [...rows.fallbacks];
+      await writeFile(temp, JSON.stringify(document) + "\n", { mode: 0o600, flag: "wx" });
       signal?.throwIfAborted();
       await rename(temp, this.filePath);
     } catch (error) {

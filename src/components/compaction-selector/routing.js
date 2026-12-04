@@ -1,9 +1,9 @@
+import { declaresReasoningEffort, linkedController, awaitWithAbort, RESOLVE_TIMEOUT_MS } from '../route-attempt.js';
 import { isSwitchSummaryMessages, markSwitchSummaryMessages, switchSummaryHint } from '../../../components/subscriptions/lib/compaction-switch-wire.js';
 import { AGY_PROMPT_OVERHEAD_BYTES, MAX_AGY_PROMPT_BYTES, estimateMessageBytes } from '../../../components/subscriptions/lib/antigravity-cli-local.js';
-import { COMPACTION_EFFORTS } from './store.js';
+import { isCompactionEffortId } from './store.js';
 
-/** Per-candidate resolve deadline: hanging discovery never stalls the turn. */
-export const RESOLVE_TIMEOUT_MS = 8000;
+export { RESOLVE_TIMEOUT_MS } from '../route-attempt.js';
 /** Per-candidate summary stream deadline: a stuck summarizer falls through. */
 export const STREAM_TIMEOUT_MS = 120_000;
 /** Bound for one buffered summary attempt, counting every chunk byte. */
@@ -81,7 +81,7 @@ function normalizeRoute(value) {
 	if (value === null || value === undefined) return undefined;
 	if (!isRoute(value)) throw new Error('compaction route needs {provider, model}');
 	const effort = value.effort ?? 'default';
-	if (!COMPACTION_EFFORTS.includes(effort)) throw new Error(`compaction effort must be one of ${COMPACTION_EFFORTS.join(', ')}`);
+	if (!isCompactionEffortId(effort)) throw new Error('compaction route needs a valid effort id');
 	return { provider: value.provider.trim(), model: value.model.trim(), effort };
 }
 
@@ -126,65 +126,6 @@ function sessionAllows(config, options) {
 function abortError(userSignal) {
 	const reason = userSignal?.reason ?? new Error('aborted');
 	return reason instanceof Error ? reason : new Error(String(reason ?? 'aborted'));
-}
-
-function linkedController(userSignal, ms) {
-	const linked = new AbortController();
-	const timer = setTimeout(() => {
-		try { linked.abort(new Error('timeout')); } catch { /* never throws */ }
-	}, ms);
-	const onUserAbort = () => {
-		clearTimeout(timer);
-		try { linked.abort(userSignal?.reason); } catch { /* never throws */ }
-	};
-	if (userSignal?.aborted) {
-		clearTimeout(timer);
-		try { linked.abort(userSignal.reason); } catch { /* never throws */ }
-	} else {
-		userSignal?.addEventListener?.('abort', onUserAbort, { once: true });
-	}
-	return {
-		signal: linked.signal,
-		dispose: () => {
-			clearTimeout(timer);
-			userSignal?.removeEventListener?.('abort', onUserAbort);
-		}
-	};
-}
-
-/** Await a promise while honoring abort: a provider that ignores the signal can
- * neither hang the turn nor leak an unhandled rejection. */
-async function awaitWithAbort(promise, abortSignal, userSignal) {
-	if (userSignal?.aborted) throw { code: 'user-abort' };
-	if (!abortSignal) return promise;
-	if (abortSignal.aborted) {
-		if (userSignal?.aborted) throw { code: 'user-abort' };
-		throw { code: 'timeout' };
-	}
-	let onAbort;
-	const guard = new Promise((_, reject) => {
-		onAbort = () => {
-			if (userSignal?.aborted) reject({ code: 'user-abort' });
-			else reject({ code: 'timeout' });
-		};
-		abortSignal.addEventListener('abort', onAbort, { once: true });
-	});
-	const tracked = Promise.resolve(promise).then(
-		(value) => ({ settled: 'value', value }),
-		(error) => ({ settled: 'error', error })
-	);
-	tracked.then(() => {}, () => {});
-	try {
-		const raced = await Promise.race([tracked, guard.then(() => ({ settled: 'abort' }))]);
-		if (raced?.settled === 'abort') {
-			if (userSignal?.aborted) throw { code: 'user-abort' };
-			throw { code: 'timeout' };
-		}
-		if (raced.settled === 'error') throw raced.error;
-		return raced.value;
-	} finally {
-		abortSignal.removeEventListener('abort', onAbort);
-	}
 }
 
 function chunkBytes(chunk) {
@@ -359,10 +300,6 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 	async function prepareCandidate(runtime, route, options, rest, userSignal, what, switched) {
 		if (!isRoute(route)) return { skip: 'invalid-route' };
 		const effort = route.effort ?? 'default';
-		if (effort !== 'default' && !COMPACTION_EFFORTS.includes(effort)) {
-			onWarn(`compaction model ${route.provider}/${route.model} has invalid effort "${effort}"; skipping candidate`);
-			return { skip: 'invalid-effort' };
-		}
 		let info;
 		try {
 			info = await resolveCandidate(runtime, route.provider, route.model, userSignal);
@@ -374,12 +311,9 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 		if (userSignal?.aborted) throw { code: 'user-abort' };
 		const requested = effort === 'default' ? undefined : effort;
 		let chosen = requested;
-		if (chosen !== undefined && info?.reasoning !== undefined) {
-			const declared = (info.reasoning.efforts ?? []).map((entry) => entry.id);
-			if (!declared.includes(chosen)) {
-				onWarn(`compaction model ${route.provider}/${route.model} does not declare reasoning effort "${chosen}"; retrying with the default effort before falling back`);
-				chosen = undefined;
-			}
+		if (chosen !== undefined && !declaresReasoningEffort(info, chosen)) {
+			onWarn(`compaction model ${route.provider}/${route.model} does not declare reasoning effort "${chosen}"; retrying with the default effort before falling back`);
+			chosen = undefined;
 		}
 		let maxTokens = options.maxTokens;
 		if (info?.defaultMaxTokens !== undefined) {

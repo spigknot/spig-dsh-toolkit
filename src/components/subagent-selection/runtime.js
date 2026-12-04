@@ -1,3 +1,4 @@
+import { declaresReasoningEffort, linkedController, awaitWithAbort, RESOLVE_TIMEOUT_MS } from '../route-attempt.js';
 import { randomUUID } from "node:crypto";
 import { dshHomePath } from "@deepseek-ai/dsh-home-paths";
 import { SubagentSelectionStore } from "./store.js";
@@ -29,7 +30,7 @@ async function advertisedModels(llm, provider, signal) {
   }
 }
 
-async function validateRoute(llm, selection, signal) {
+async function validateRoute(llm, selection, signal, prepare = false) {
   signal.throwIfAborted();
   try {
     const models = await advertisedModels(llm, selection.provider, signal);
@@ -37,8 +38,19 @@ async function validateRoute(llm, selection, signal) {
     if (!models.some((model) => model.id === selection.model)) {
       throw new SubagentSelectionError("model-unavailable", "The selected subagent model is no longer advertised. Choose another model or inherit from the chat.");
     }
-    await llm.resolveCallConfig(selection, signal);
+    // Admission probes the native preparation path without opening a stream. The
+    // child still owns its own prepared call, frozen header, tools and attribution.
+    let effective = selection;
+    if (prepare) {
+      await llm.prepareCall(selection, signal, (controls, info) => {
+        if (controls.reasoningEffort === undefined || declaresReasoningEffort(info, controls.reasoningEffort)) return controls;
+        const { reasoningEffort: _obsolete, ...remaining } = controls;
+        effective = { provider: selection.provider, model: selection.model };
+        return remaining;
+      });
+    } else await llm.resolveCallConfig(selection, signal);
     signal.throwIfAborted();
+    return effective;
   } catch (error) {
     signal.throwIfAborted();
     if (error instanceof SubagentSelectionError) throw error;
@@ -50,7 +62,7 @@ async function validateRoute(llm, selection, signal) {
 /** Publish the Host-owned dependencies consumed by the isolated preset façade. */
 export function installSubagentSelection(ctx, { store = new SubagentSelectionStore(
   dshHomePath("plugins", "spig-dsh-toolkit", "subagent-model-selection.json"),
-) } = {}) {
+), admissionTimeoutMs = RESOLVE_TIMEOUT_MS } = {}) {
   // Capture the actual shared receiver in this unisolated Host Context.
   const native = ctx.get("subagents");
   const llm = ctx.get("llm");
@@ -79,17 +91,34 @@ export function installSubagentSelection(ctx, { store = new SubagentSelectionSto
       const provider = native.getProvider(spec.provider);
       if (!provider?.prepareContinuable) return native.startActivation(spec);
       const root = native.rootOf(spec.parent);
-      const selection = store.get(root.id);
-      if (selection === null) return native.startActivation(spec);
+      const primary = store.get(root.id);
+      if (primary === null) return native.startActivation(spec);
       if (["provider", "model", "reasoningEffort"].some((field) => spec.agentOptions?.[field] !== undefined)) {
         throw new SubagentSelectionError("route-conflict", "This session has a user-selected subagent model. Omit model and provider overrides from the delegation.");
       }
       const signal = AbortSignal.any([spec.signal, lifetime.signal]);
-      await validateRoute(llm, selection, signal);
+      const fallback = store.getFallback?.(root.id);
+      let selection;
+      const candidates = [primary];
+      if (fallback && (fallback.provider !== primary.provider || fallback.model !== primary.model
+        || fallback.reasoningEffort !== primary.reasoningEffort)) candidates.push(fallback);
+      for (const candidate of candidates) {
+        const attempt = linkedController(signal, admissionTimeoutMs);
+        try {
+          selection = await awaitWithAbort(validateRoute(llm, candidate, attempt.signal, true), attempt.signal, signal);
+          break;
+        } catch (error) {
+          signal.throwIfAborted();
+          if (!attempt.signal.aborted && !(error instanceof SubagentSelectionError)) throw error;
+        } finally {
+          attempt.dispose();
+        }
+      }
       signal.throwIfAborted();
       if (native.getProvider(spec.provider) !== provider) {
         throw new SubagentSelectionError("provider-changed", "The delegation provider changed during model validation. Retry the delegation.");
       }
+      if (!selection) return native.startActivation({ ...spec, signal });
       const childId = spec.childId ?? randomUUID();
       if (pending.has(childId)) {
         throw new SubagentSelectionError("duplicate-child", "This subagent id already has a pending activation.");
@@ -118,11 +147,11 @@ export function installSubagentSelection(ctx, { store = new SubagentSelectionSto
     const view = (sessionId) => {
       const root = rootFor(sessionId);
       const rootSessionId = root?.id ?? sessionId;
-      return { rootSessionId, selection: store.get(rootSessionId), supported: supports(root) };
+      return { rootSessionId, selection: store.get(rootSessionId), fallback: store.getFallback(rootSessionId), supported: supports(root) };
     };
     registerSubagentSelectionRpc(ctx, connection, {
       view,
-      async change(sessionId, selection, requestSignal) {
+      async change(sessionId, selection, requestSignal, role) {
         const signal = AbortSignal.any([requestSignal, lifetime.signal]);
         signal.throwIfAborted();
         const root = rootFor(sessionId);
@@ -131,7 +160,9 @@ export function installSubagentSelection(ctx, { store = new SubagentSelectionSto
         if (rootFor(sessionId) !== root || !supports(root)) {
           throw new SubagentSelectionError("session-changed", "The active session changed during validation. Reopen its settings and try again.");
         }
-        return { rootSessionId: root.id, selection: await store.set(root.id, selection, signal), supported: true };
+        if (role === "fallback") await store.setFallback(root.id, selection, signal);
+        else await store.set(root.id, selection, signal);
+        return { rootSessionId: root.id, selection: store.get(root.id), fallback: store.getFallback(root.id), supported: true };
       },
     });
   }

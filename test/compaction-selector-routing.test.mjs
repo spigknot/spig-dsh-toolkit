@@ -295,6 +295,19 @@ test('declared effort is passed; default omitted', async () => {
 	assert.equal(r2.calls[0].reasoningEffort, 'low');
 });
 
+test('adapter effort id survives routing only while declared by the exact model', async () => {
+	for (const declared of [true, false]) {
+		const effort = 'adaptive-v2';
+		const store = { get: () => ({ primary: { provider: 'p', model: 'm', effort }, scope: 'all' }) };
+		const { ctx, hooks } = ctxWithHooks(meterOf());
+		installCompactionRouting(ctx, { store });
+		const runtime = fakeRuntime(declared ? { reasoning: { efforts: [{ id: effort }] } } : {});
+		await drain(hooks.get('llm/stream').call(runtime, { provider: 'chat', model: 'g', purpose: 'compaction', messages: [], sessionId: 's' }, nextMarker));
+		assert.equal(runtime.calls.length, 1);
+		assert.equal(runtime.calls[0].reasoningEffort, declared ? effort : undefined);
+	}
+});
+
 test('maxTokens never exceeds target declaration; invalid declaration skips', async () => {
 	const store = { get: () => ({ primary: { provider: 'deepseek', model: 'd' }, scope: 'all' }) };
 	const { ctx, hooks } = ctxWithHooks(meterOf());

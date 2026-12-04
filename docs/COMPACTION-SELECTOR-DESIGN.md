@@ -12,6 +12,10 @@ A preferência do resumidor e o registro de recuperação do `agy` compartilhava
 | Recuperação de overflow CLI | Registro do adapter (Subscriptions), dimensionado pelo seletor via `spigCompactionBudget`; consulta a preferência efetiva sem gravá-la |
 | Admissão final do texto UTF-8 e preservação do pedido ativo | Transportes de Subscriptions, sem mudança de teto |
 
+## Acesso à preferência
+
+Em **Configurações → Compactação**, os seletores principal e reserva ficam visíveis diretamente. A camada de apresentação é compartilhada com Seleção de subagentes (Thinking Provider ou composer nativo); o RPC, o arquivo de persistência, o escopo e a cadeia de recuperação do resumidor continuam independentes.
+
 ## Decisões de projeto e critérios de prova
 
 - Principal e fallback são preferências de **compactação**, não modelos de chat ou de subagente. Só há ativação de rota externa quando existe principal. A última alternativa é a chamada nativa original.

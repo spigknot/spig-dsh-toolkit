@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 
 const STORE_VERSION = 1;
 
-/** Effort ids the DSH routes accept on a summary call. */
+/** Legacy RPC hints. Exact capabilities belong to the selected adapter, not this list. */
 export const COMPACTION_EFFORTS = Object.freeze([
   "default",
   "off",
@@ -15,6 +15,11 @@ export const COMPACTION_EFFORTS = Object.freeze([
   "xhigh",
   "max",
 ]);
+
+// Stored and displayed IDs must remain bounded tokens; RPC checks capability separately.
+export function isCompactionEffortId(value) {
+  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/u.test(value);
+}
 
 export const COMPACTION_SCOPES = Object.freeze(["all", "antigravity"]);
 
@@ -69,8 +74,8 @@ function validateRoute(value, what) {
   if (!provider) throw new Error(`compaction selection ${what} needs a provider`);
   if (!model) throw new Error(`compaction selection ${what} needs a model id`);
   const effort = value.effort ?? "default";
-  if (!COMPACTION_EFFORTS.includes(effort)) {
-    throw new Error(`compaction selection ${what} effort must be one of ${COMPACTION_EFFORTS.join(", ")}`);
+  if (!isCompactionEffortId(effort)) {
+    throw new Error(`compaction selection ${what} needs a valid effort id`);
   }
   return effort === "default" ? { provider, model } : { provider, model, effort };
 }

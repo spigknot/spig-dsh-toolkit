@@ -14,7 +14,8 @@ function validPayload(endpoint, payload) {
     || !payload.sessionId.trim() || payload.sessionId.includes("\0")) return false;
   if (endpoint === GET) return Object.keys(payload).every((key) => key === "sessionId");
   return Object.hasOwn(payload, "selection")
-    && Object.keys(payload).every((key) => key === "sessionId" || key === "selection");
+    && (!Object.hasOwn(payload, "role") || payload.role === "fallback")
+    && Object.keys(payload).every((key) => key === "sessionId" || key === "selection" || key === "role");
 }
 
 function reply(rpcId, result) {
@@ -55,7 +56,7 @@ export function registerSubagentSelectionRpc(ctx, connection, { view, change }) 
         const { signal } = request;
         try {
           signal.throwIfAborted();
-          const value = endpoint === GET ? view(payload.sessionId) : await change(payload.sessionId, selection, signal);
+          const value = endpoint === GET ? view(payload.sessionId) : await change(payload.sessionId, selection, signal, payload.role);
           return reply(rpcId, { ok: true, value });
         } catch (error) {
           if (signal.aborted) return reply(rpcId, failure("cancelled", "Subagent model selection was cancelled."));

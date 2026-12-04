@@ -8,7 +8,7 @@ function factory(file, name) {
 }
 const react = { createElement: (type, props, ...children) => ({type, props, children}), useState: value => [value, () => {}], useCallback: fn => fn, useEffect() {} };
 const active = id => ({id, title: id, description: '', enabled: true, active: true});
-function harness(ids = [], pending = {}) {
+function harness(ids = [], pending = {}, overrides = {}) {
   const slots = new Map(), locales = new Set(), calls = [], resources = [];
   let components = ids.map(active);
   const connection = {rpc: { async call(_, method) {
@@ -38,6 +38,7 @@ function harness(ids = [], pending = {}) {
     'thinking-provider': () => ({ Slider() {}, mountSelectorLocale(ctx) {ctx.effect(() => locale.register('selector')); return locale.bind('selector');}, apply(ctx, {sharedLocale}) {
       assert.ok(sharedLocale); ctx.effect(() => { resources.push('composer'); return () => resources.pop(); });
     }}),
+    ...overrides,
   }).apply(root);
   const list = slots.get('spig-dsh-toolkit');
   const {controller} = list.options.inject();
@@ -141,7 +142,7 @@ test('optional settings and selector locales follow active components independen
   assert.deepEqual([...h.locales], ['settings.spigToolkit']);
   await h.status(active('subagent-selection'));
   assert.ok(h.slots.has('spig-subagent-selection'));
-  assert.ok(h.locales.has('selector'));
+  assert.ok(!h.locales.has('selector'));
   assert.ok(!h.slots.has('spig-toolkit'));
   await h.status(active('thinking-provider'), active('subagent-selection'), active('general-configs'));
   assert.deepEqual(h.resources, ['composer']);
@@ -217,4 +218,14 @@ test('spontaneous host status events mount and unmount UI without refresh(), ign
 
   h.dispose();
   assert.equal(sources[0].closed, true, 'disposing client closes EventSource');
+});
+
+test('disabled Thinking factory is not loaded for native settings pickers', async () => {
+  let loads=0;
+  const h=harness([],{}, {'thinking-provider':()=>{loads++;throw new Error('optional module unavailable');}});
+  await h.status(active('subagent-selection'),active('general-configs'));
+  assert.equal(loads,0);
+  assert.ok(h.slots.has('spig-subagent-selection'));
+  assert.ok(h.slots.has('spig-toolkit'));
+  h.dispose();
 });

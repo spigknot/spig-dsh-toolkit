@@ -69,6 +69,12 @@ async function installFixture(t, extra = {}) {
   };
   const llm = {
     listModels: async (provider) => extra.listModels ? extra.listModels(provider) : models.get(provider) ?? [],
+    prepareCall: async (config, signal, configure) => {
+      const { provider, model, ...controls } = config;
+      const info = { reasoning: { efforts: (extra.efforts ?? ['xhigh', 'low']).map(id => ({ id })) } };
+      const concrete = configure ? { provider, model, ...configure(controls, info) } : config;
+      return extra.prepare ? extra.prepare(concrete, signal) : llm.resolveCallConfig(concrete, signal);
+    },
     resolveCallConfig: async (config, signal) => {
       preflights.push(config);
       if (extra.preflight) return extra.preflight(config, signal);
@@ -106,7 +112,7 @@ async function installFixture(t, extra = {}) {
   });
   await services.await();
   t.after(() => services.dispose());
-  host = ctx.plugin((hostCtx) => { installSubagentSelection(hostCtx, { store }); });
+  host = ctx.plugin((hostCtx) => { installSubagentSelection(hostCtx, { store, admissionTimeoutMs: extra.admissionTimeoutMs }); });
   await host.await();
   t.after(() => host.dispose());
   const service = host.ctx.get("spigSubagentSelection");
@@ -142,6 +148,110 @@ test("pins a human route for spawn and fork before their first step without chan
   assert.deepEqual(preflights, [deep, deep]);
 });
 
+test("an unavailable primary admits only the secondary route, including its own effort", async (t) => {
+  const { store, root, child, bridge, calls, models, selections } = await installFixture(t);
+  store.get = id => id === root.id ? deep : null;
+  const secondary = { ...normal, reasoningEffort: "low" };
+  store.getFallback = id => id === root.id ? secondary : null;
+  models.delete(deep.provider);
+  await bridge.startActivation(request("fork", child));
+  assert.deepEqual(calls.map(s => s.agentOptions), [secondary]);
+  assert.deepEqual(selections.map(s => s.selection), [secondary]);
+});
+
+test("exhausted distinct pins let the native backend inherit without admitting multiple children", async (t) => {
+  const checked = [];
+  const { store, root, bridge, calls, selections } = await installFixture(t, {
+    listModels(provider) { checked.push(provider); return []; },
+  });
+  store.get = () => deep;
+  store.getFallback = () => normal;
+  const input = request("spawn", root, { childId: "workflow-child", delivery: "caller", agentOptions: { maxTokens: 512 } });
+  await bridge.startActivation(input);
+  assert.deepEqual(checked, [deep.provider, normal.provider]);
+  assert.deepEqual(calls.map(s => s.agentOptions), [{ maxTokens: 512 }]);
+  assert.equal(calls[0].childId, input.childId);
+  assert.deepEqual(selections, []);
+});
+
+test("identical pins run one preflight; the native session is not prevalidated again", async (t) => {
+  const checked = [];
+  const { store, root, bridge, calls } = await installFixture(t, {
+    listModels(provider) { checked.push(provider); return []; },
+  });
+  store.get = () => deep;
+  store.getFallback = () => ({ ...deep });
+  await bridge.startActivation(request('fork', root));
+  assert.deepEqual(checked, [deep.provider]);
+  assert.deepEqual(calls.map(s => s.agentOptions), [undefined]);
+});
+
+test("user cancellation of a stuck preparation neither falls through nor admits a late child", { timeout: 1500 }, async (t) => {
+  const pending = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const seen = [];
+  const { store, root, bridge, calls } = await installFixture(t, { prepare(route) {
+    seen.push(route); started.resolve(); return pending.promise;
+  } });
+  store.get = () => deep;
+  store.getFallback = () => normal;
+  const cancel = new AbortController();
+  const run = bridge.startActivation(request('spawn', root, { signal: cancel.signal }));
+  await started.promise;
+  cancel.abort(new Error('caller stopped'));
+  await assert.rejects(run, /caller stopped/);
+  pending.resolve({ config: deep });
+  assert.deepEqual(seen, [deep]);
+  assert.deepEqual(calls, []);
+});
+
+test("a stuck candidate's deadline admits the fallback even when the adapter ignores cancellation", { timeout: 1500 }, async (t) => {
+  const { store, root, bridge, calls } = await installFixture(t, { admissionTimeoutMs: 15, prepare(config) {
+    if (config.provider === deep.provider) return new Promise(() => {});
+    return { config };
+  } });
+  store.get = () => deep;
+  store.getFallback = () => normal;
+  await bridge.startActivation(request("spawn", root, {signal: AbortSignal.timeout(500)}));
+  assert.deepEqual(calls.map(s => s.agentOptions.model), [normal.model]);
+});
+
+test("an unadvertised pinned effort uses the current default on that model before trying another", async (t) => {
+  const { store, root, bridge, selections, preflights } = await installFixture(t, { efforts: ['medium'] });
+  store.get = () => deep;
+  store.getFallback = () => normal;
+  await bridge.startActivation(request('spawn', root));
+  const expected = { provider: deep.provider, model: deep.model };
+  assert.deepEqual(preflights, [expected]);
+  assert.deepEqual(selections.map(s => s.selection), [expected]);
+});
+
+test("the same model at a distinct effort is an independent fallback", async (t) => {
+  const secondary = { ...deep, reasoningEffort: 'low' };
+  const { store, root, bridge, calls, preflights } = await installFixture(t, { preflight(config) {
+    if (config.reasoningEffort === deep.reasoningEffort) throw new Error('effort no longer offered');
+  } });
+  store.get = () => deep;
+  store.getFallback = () => secondary;
+  await bridge.startActivation(request('fork', root));
+  assert.deepEqual(preflights, [deep, secondary]);
+  assert.deepEqual(calls.map(s => s.agentOptions), [secondary]);
+});
+
+test("an advertised model whose native call preparation fails never starts the child on that route", async (t) => {
+  const attempts = [];
+  const { store, root, bridge, calls } = await installFixture(t, { prepare(config) {
+    attempts.push(config);
+    if (config.provider === deep.provider) throw new Error('adapter offline');
+    return { config };
+  } });
+  store.get = () => deep;
+  store.getFallback = () => normal;
+  await bridge.startActivation(request("spawn", root));
+  assert.deepEqual(attempts, [deep, normal]);
+  assert.equal(calls[0].agentOptions.model, normal.model);
+});
+
 async function callSelectionRoute(routes, endpoint, payload, cookie = "browser", signal) {
   const method = `spig-subagent.${endpoint}`;
   const route = routes.find((candidate) => candidate.path === `/api/${method}`);
@@ -171,12 +281,12 @@ test("only the browser owner can set a root selection and see the affected sessi
   assert.equal((await get(root.id, "unsigned")).error.code, "spig-subagent/forbidden");
   assert.equal(store.get(root.id), null);
   assert.deepEqual((await set({ sessionId: child.id, selection: deep })).value,
-    { rootSessionId: root.id, selection: deep, supported: true });
-  assert.deepEqual((await get(root.id)).value, { rootSessionId: root.id, selection: deep, supported: true });
-  assert.deepEqual((await get(other.id)).value, { rootSessionId: other.id, selection: null, supported: true });
+    { rootSessionId: root.id, selection: deep, fallback: null, supported: true });
+  assert.deepEqual((await get(root.id)).value, { rootSessionId: root.id, selection: deep, fallback: null, supported: true });
+  assert.deepEqual((await get(other.id)).value, { rootSessionId: other.id, selection: null, fallback: null, supported: true });
   assert.deepEqual(preflights, [deep]);
   unsupported.add(root.id);
-  assert.deepEqual((await get(child.id)).value, { rootSessionId: root.id, selection: deep, supported: false });
+  assert.deepEqual((await get(child.id)).value, { rootSessionId: root.id, selection: deep, fallback: null, supported: false });
   assert.equal((await set({ sessionId: child.id, selection: null })).error.code, "spig-subagent/session-unsupported");
   assert.deepEqual(store.get(root.id), deep);
   await host.dispose();
@@ -282,7 +392,7 @@ test("inherit preserves the untouched workflow request, and a human pin rejects 
   assert.deepEqual(calls[2].agentOptions, { ...deep, maxTokens: 512 });
 });
 
-test("a catalog or effort validation failure cannot start a child or alter its stored choice", async (t) => {
+test("invalid saves remain rejected; an unavailable saved pin falls through at activation only", async (t) => {
   let failure;
   const { root, store, bridge, calls, models, routes } = await installFixture(t, { preflight: async (proposal) => {
     if (failure) throw failure;
@@ -299,6 +409,7 @@ test("a catalog or effort validation failure cannot start a child or alter its s
   assert.doesNotMatch(badEffort.error.message, /sensitive/);
   assert.deepEqual(store.get(root.id), normal);
   models.delete(normal.provider);
-  await assert.rejects(bridge.startActivation(request("spawn", root)), { code: "spig-subagent/model-unavailable" });
-  assert.equal(calls.length, 0);
+  await bridge.startActivation(request("spawn", root));
+  assert.deepEqual(calls.map(spec => spec.agentOptions), [undefined]);
+  assert.deepEqual(store.get(root.id), normal);
 });

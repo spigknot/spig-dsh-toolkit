@@ -1,12 +1,14 @@
 /**
  * Ephemeral per-session compaction notices for the client.
  *
- * Keeps only allowlisted outcome metadata (`outcome`, `reasonCode`, `model`,
- * `at`). Never stores prompts, messages, stacks, or raw errors. Entries are
+ * Keeps only allowlisted outcome metadata (route and effort, reason, bounded
+ * candidate count, session-match flag and timestamp). Never stores prompts, messages, stacks, or raw errors. Entries are
  * in-memory only: a host restart clears them, and the lifecycle journal never
  * receives the session id. Bounded per session (`limit`) and across sessions
  * (`maxSessions`, stalest evicted first).
  */
+import { isCompactionEffortId } from "./store.js";
+
 const DEFAULT_LIMIT = 10;
 const DEFAULT_MAX_SESSIONS = 50;
 
@@ -14,7 +16,7 @@ function cleanModel(model) {
   if (typeof model === "string" && model) return model;
   if (model && typeof model === "object" && !Array.isArray(model)
     && typeof model.provider === "string" && typeof model.model === "string") {
-    return { provider: model.provider, model: model.model };
+    return { provider: model.provider, model: model.model, ...(isCompactionEffortId(model.effort) ? { effort: model.effort } : {}) };
   }
   return undefined;
 }
@@ -31,6 +33,9 @@ export function createNoticeBoard({ limit = DEFAULT_LIMIT, maxSessions = DEFAULT
         outcome: typeof outcome === "string" ? outcome : "unknown",
         ...(typeof reasonCode === "string" ? { reasonCode } : {}),
         ...(model === undefined ? {} : { model }),
+        ...(Number.isInteger(notice.failedAttempts) && notice.failedAttempts >= 0 && notice.failedAttempts <= 2
+          ? { failedAttempts: notice.failedAttempts } : {}),
+        ...(typeof notice.sessionEqualsPrimary === "boolean" ? { sessionEqualsPrimary: notice.sessionEqualsPrimary } : {}),
       };
       // Refresh recency so eviction below drops the stalest session.
       const list = rows.get(sessionId) ?? [];

@@ -285,3 +285,22 @@ test("locks a previously supported session when the Host rejects its composition
   assert.equal(writes, 1, "a queued gesture must not write after Host rejection of the session");
   assert.equal(await session.set(childRoute), false);
 });
+
+test('fallback writes, resets and root/session navigation preserve independent primary and queued fallback', async () => {
+  const data = new Map();
+  const store = client().createPreferenceStore({rpc:{async call(_, method, payload) {
+    const root = payload.sessionId === 'child' ? 'a' : payload.sessionId;
+    const row = data.get(root) ?? { selection:null, fallback:null, rootSessionId:root, supported:true };
+    if (method.endsWith('.set')) row[payload.role ?? 'selection'] = payload.selection;
+    data.set(root,row); return ok({...row});
+  }}});
+  const a = store.forSession('a'), child = store.forSession('child'), b = store.forSession('b');
+  await Promise.all([a.reload(),child.reload(),b.reload()]);
+  const results = await Promise.all([a.set(mainRoute), child.set(childRoute, 'fallback'), a.set(childRoute)]);
+  assert.deepEqual(results,[true,true,true]);
+  assert.deepEqual(a.getSnapshot().fallback,childRoute);
+  assert.deepEqual(child.getSnapshot().selection,childRoute);
+  assert.equal(b.getSnapshot().fallback,null);
+  await child.set(null,'fallback'); await a.reload();
+  assert.equal(a.getSnapshot().fallback,null); assert.deepEqual(a.getSnapshot().selection,childRoute);
+});

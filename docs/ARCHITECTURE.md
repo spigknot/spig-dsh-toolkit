@@ -31,7 +31,8 @@ spig-dsh-toolkit/
 │   │   └── subagent-selection/     # Seleção de modelo/esforço por sessão raiz (runtime.js, store.js, rpc.js, bridge.js)
 │   └── client/
 │       ├── toolkit-client.js       # UI de Settings + Plugins detail (plugins.bundle.config) + orquestrador
-│       ├── subagent-selection-client.js # Card de seleção de subagentes (usa o `Slider` do Thinking quando ativo, senão o seletor nativo)
+│       ├── settings-picker.js       # Renderer compartilhado dos campos principal/reserva: Slider do Thinking ou ModelSelect nativo
+│       ├── subagent-selection-client.js # Preferência da sessão raiz; mutações nunca vão ao composer
 │       ├── session-search-client.js # Ciclo de vida independente; search-global, search-driver, search-find
 │       ├── general-configs-client.js # Engrenagem e Sidebar Bottom (sem compactação, sem busca)
 │       └── compaction-selector-client.js # Seletor de resumidor com fallback e aviso por sessão
@@ -83,7 +84,7 @@ spig-dsh-toolkit/
 3. **Persistência**:
    - Estado dos toggles: `$DSH_HOME/plugins/spig-dsh-toolkit/components.json`.
    - Configurações do **Subscriptions**: mantidas integralmente em `$DSH_HOME/plugins/subscriptions/` (tokens OAuth, proxy, preferências de modelos e contas são preservados automaticamente). A escolha do resumidor não é uma preferência de Subscriptions: `compaction-selector.json` pertence ao componente de compactação. As antigas preferências `compaction-model.json` do Toolkit e de Subscriptions são fontes de migração, não arquivos de escrita.
-   - Seleção de **Subagentes**: persistida por sessão raiz em `$DSH_HOME/plugins/spig-dsh-toolkit/subagent-model-selection.json` (ausência de entrada significa **Herdar do chat**).
+   - Seleção de **Subagentes**: persistida por sessão raiz em `$DSH_HOME/plugins/spig-dsh-toolkit/subagent-model-selection.json` (ausência de principal significa **Herdar do chat**). O campo `sessions` v1 mantém seu formato; a tabela opcional `fallbacks` guarda a segunda escolha por raiz no mesmo arquivo.
    - Configurações do **Thinking Provider**: lidas do namespace `thinking-effort` no serviço `settings` do Host (níveis de raciocínio, compactação, OpenCode e migração). A antiga página de UI `Model capabilities and effort` (`settings.section` `thinking-effort`) e o hook legado `entries/subagent.js` foram removidos; o seletor de subagentes passou para **Settings → Seleção de subagentes**.
 4. **Prevenção de conflitos**: Antes de montar um componente, `detectLegacyConflict` verifica se o plugin standalone equivalente (`spig-dsh-subscriptions` ou `spig-dsh-thinking-provider`) está ativo no perfil. Em caso de conflito, o componente do Toolkit não é montado de forma duplicada e exibe um aviso claro na tela de configurações.
 
@@ -125,7 +126,7 @@ O DSH também desenha as entradas do Loader na página Installed. Há apenas uma
 
 Detalhes de design em [docs/SUBAGENT-MODEL-DESIGN.md](SUBAGENT-MODEL-DESIGN.md).
 
-- **Host (`lib/index.js` → `src/components/subagent-selection/`)**: `installSubagentSelection` mantém o registro nativo de `subagents` intacto, expõe o serviço `spigSubagentSelection` com a fachada `bridge`, valida rota e `reasoningEffort` via `llm` (`listModels` + `resolveCallConfig`) no salvamento e antes de cada delegação, injeta `agentOptions` em `startActivation()` (`spawn`/`fork`) e fixa a mesma seleção em `agent/created` serial para o `childId` reservado (evitando que headers herdados na seed de `fork` sobrescrevam a escolha).
+- **Host (`lib/index.js` → `src/components/subagent-selection/`)**: `installSubagentSelection` mantém o registro nativo de `subagents` intacto, expõe o serviço `spigSubagentSelection` com a fachada `bridge`, valida rota e `reasoningEffort` no salvamento (`listModels` + `resolveCallConfig`); na delegação testa a preparação real de cada candidato (`prepareCall`) sem abrir um stream, e, para o candidato admitido, injeta `agentOptions` em `startActivation()` (`spawn`/`fork`) e fixa a mesma seleção em `agent/created` serial para o `childId` reservado (evitando que headers herdados na seed de `fork` sobrescrevam a escolha).
 - **RPC restrita ao owner (`rpc.js`)**: registra as rotas Fetch exatas `POST /api/spig-subagent.get` e `POST /api/spig-subagent.set`, re-admitindo a requisição para exigir `peer === connection.browserPeer` e `principal.kind === "owner"` (sem ferramenta model-facing e sem interceptar `/api`).
 - **Overlay de presets (`subagent-presets.patch.yml` + `scripts/subagent-presets.mjs`)**: como o DSH aplica overrides apenas em declarações completas de preset, `scripts/subagent-presets.mjs` gera o patch dos presets `standard`, `ptc` e `cordis` a partir do `@deepseek-ai/dsh-web-app` instalado (nunca editar manualmente), isolando `subagents` apenas no subgrupo `spig-subagent-routing` com `spig-dsh-toolkit/subagent-routing` (`bridge.js`), `tool-subagent`, `tool-subagent-fork` e `workflow-ptc`. A ponte delega ao serviço nativo quando o seletor não está montado.
 - **Client (`src/client/toolkit-client.js` + `src/client/subagent-selection-client.js`)**: o orquestrador instancia a factory do `thinking-provider` uma única vez, compartilha o componente `Slider` (`placement: "in-flow"`) e `mountSelectorLocale(ctx)` na aba **Settings → Seleção de subagentes**, evita registro duplicado de locale com `sharedLocale` quando o componente opcional `thinking-provider` monta o slider no composer, e lê o catálogo vivo do chat em modo somente-leitura (`directoryFor(sessionId)` / fallback `remote.session.modelCatalog()`).

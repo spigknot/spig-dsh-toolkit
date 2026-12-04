@@ -11,7 +11,7 @@ import { SubagentSelectionStore } from '../src/components/subagent-selection/sto
 
 const DSH_MODULES = [
   'session', 'session-projection', 'system-prompt', 'agent', 'llm', 'tools', 'token-meter',
-  'tool-executor-native', 'session-persistence-jsonl', 'fs-local', 'working-directory', 'agent-loop',
+  'tool-executor-native', 'session-persistence-jsonl', 'fs-local', 'working-directory', 'agent-loop', 'llm-retry',
   'subagent', 'subagent-spawn-in-process', 'subagent-fork-in-process',
 ];
 const { executable, requireDsh, skip } = dshIntegrationRuntime([
@@ -20,6 +20,16 @@ const { executable, requireDsh, skip } = dshIntegrationRuntime([
 ]);
 const OLD = { provider: 'old-fixture', model: 'parent-model', reasoningEffort: 'high' };
 const PINNED = { provider: 'subscription-fixture', model: 'child-model', reasoningEffort: 'xhigh' };
+const FALLBACK = { provider: 'fallback-fixture', model: 'backup-model' };
+
+async function withinStage(promise, stage) {
+  let timer;
+  try {
+    return await Promise.race([promise, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Offline integration stalled at ' + stage)), 10_000);
+    })]);
+  } finally { clearTimeout(timer); }
+}
 
 function* textReply(text) {
   yield { type: 'block-start', index: 0, blockType: 'text' };
@@ -35,7 +45,7 @@ if (executable) {
 } else {
   const dsh = name => requireDsh(`@deepseek-ai/dsh-${name}`);
 
-  test('native spawn and seeded fork use the validated human route, including their first own request header',
+  test('native subagent routing preserves fallback headers, tool execution and bounded same-route retries',
     { skip, timeout: 25_000 }, async (t) => {
       const { Context } = requireDsh('@deepseek-ai/cordis');
       const { createScope, bindScopeParent } = dsh('scope');
@@ -68,10 +78,15 @@ if (executable) {
       for (const name of DSH_MODULES) await mount(dsh(name), configs[name]);
 
       const requests = new Map();
+      const failedStreamCalls = [];
+      let cancelStarted, releaseCancel;
       const depth1Started = Promise.withResolvers();
       const depth1Hold = Promise.withResolvers();
       const modelInfo = new Map([[OLD.provider, OLD.model], [PINNED.provider, PINNED.model]]);
       const adapter = Object.assign(new LlmAdapter(), {
+        providerRetryPolicy() {
+          return { mode: 'normal', maxRetries: 1, retryableCodes: ['RATE_LIMIT'], initialDelayMs: 1, maxDelayMs: 1, jitterRatio: 0 };
+        },
         async listModels(provider) {
           const id = modelInfo.get(provider);
           return id === undefined ? [] : [{ provider, id, name: id }];
@@ -93,6 +108,15 @@ if (executable) {
               provider: options.provider, model: options.model, reasoningEffort: options.reasoningEffort, text,
             });
           }
+          if (options.provider === PINNED.provider && options.messages.some(m => m.content.some(block => ['late-429-prompt', 'cancel-stream-prompt'].some(marker => block.text?.includes(marker))))) {
+            failedStreamCalls.push(options.sessionId);
+            if (text.includes('cancel-stream-prompt')) {
+              cancelStarted.resolve(ctx.get('agents').get(options.sessionId));
+              await releaseCancel.promise;
+            }
+            yield { type: 'finish', reason: { kind: 'error', failure: { code: 'RATE_LIMIT', status: 429, message: 'Offline quota fixture.' } } };
+            return;
+          }
           if (text.includes('depth1-delegator-prompt')) {
             depth1Started.resolve(ctx.get('agents').get(options.sessionId));
             await depth1Hold.promise;
@@ -100,6 +124,37 @@ if (executable) {
           yield* textReply('An offline fixture reply.');
         },
       });
+      const backupCalls = [];
+      let rejectBackupPreparation = false;
+      let toolRuns = 0;
+      const toolName = 'fixture_offline_probe';
+      ctx.get('tools').register(dsh('tools').defineTool({ name: toolName, description: 'Count an offline fixture call.', parameters: {},
+        output: { schema: { type: 'string' }, render: (_args, text) => [{ type: 'text', text }] },
+        execute: () => { toolRuns++; return 'fixture-tool-result'; },
+      }));
+      const backup = Object.assign(new LlmAdapter(), {
+        async listModels() { return [{ provider: FALLBACK.provider, id: FALLBACK.model, name: 'Fixture backup' }]; },
+        async prepareCall(...args) {
+          if (rejectBackupPreparation) throw new Error('Synthetic offline preparation failure');
+          return LlmAdapter.prototype.prepareCall.apply(this, args);
+        },
+        async resolveModel(provider, id) {
+          return { provider, id, name: 'Fixture backup', defaultMaxTokens: 1600, context: { contextWindow: 24000 },
+            reasoning: { defaultEffort: 'low', efforts: [{ id: 'low', name: 'Low' }] } };
+        },
+        async *stream(options) {
+          backupCalls.push(options);
+          if (!options.messages.some(m => m.role === 'tool' && m.toolCallId === 'fallback-probe')) {
+            yield { type: 'block-start', index: 0, blockType: 'tool-call' };
+            yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'fallback-probe', name: toolName, arguments: '{}' } };
+            yield { type: 'finish', reason: { kind: 'tool-calls' } };
+            return;
+          }
+          yield* textReply('Offline fallback completed.');
+        },
+      });
+      const unregisterBackup = ctx.get('llm').registerAdapter([FALLBACK.provider], backup);
+      t.after(() => unregisterBackup());
       const unregisterAdapter = ctx.get('llm').registerAdapter([...modelInfo.keys()], adapter);
       t.after(() => unregisterAdapter());
       const store = new SubagentSelectionStore(join(root, 'subagent-selection.json'));
@@ -146,7 +201,7 @@ if (executable) {
       });
       assert.deepEqual(work.results.map(item => item.result?.isError ?? false), [false, false]);
       for (const [provider, expectedSeeded] of [['spawn', false], ['fork', true]]) {
-        const info = await ended.get(provider).promise;
+        const info = await withinStage(ended.get(provider).promise, provider + ' initial end');
         assert.equal(info.stopReason, 'completed');
         const child = started.get(provider);
         assert.equal(child?.id, info.id);
@@ -185,7 +240,7 @@ if (executable) {
           assert.deepEqual(res.results.map(item => item.result?.isError ?? false), names.map(() => false));
           const out = new Map();
           for (const [provider] of names) {
-            const info = await batchEnded.get(provider).promise;
+            const info = await withinStage(batchEnded.get(provider).promise, marker + ' ' + provider + ' end');
             assert.equal(info.stopReason, 'completed');
             out.set(provider, { info, child: batchStarted.get(provider), request: requests.get(info.id) });
           }
@@ -222,7 +277,7 @@ if (executable) {
             arguments: JSON.stringify({ prompt: 'depth1-delegator-prompt', description: 'Live child', name: 'depth1-live' }) }],
         });
         assert.equal(launch.results[0].result?.isError ?? false, false);
-        const childDepth1 = await depth1Started.promise;
+        const childDepth1 = await withinStage(depth1Started.promise, 'depth1 stream');
         assert.equal(native.rootOf(childDepth1), parent);
         const gcEnded = Promise.withResolvers();
         const stopGcEnd = ctx.on('subagent/end', (info) => {
@@ -234,7 +289,7 @@ if (executable) {
             prompt: [{ type: 'text', text: 'grandchild-prompt' }], delivery: 'parent', maxDepth: 2,
             signal: AbortSignal.timeout(10_000),
           });
-          const gcInfo = await gcEnded.promise;
+          const gcInfo = await withinStage(gcEnded.promise, 'grandchild end');
           assert.equal(gcInfo.stopReason, 'completed');
           assert.equal(requests.get(gcActivation.childId).provider, PINNED.provider);
           assert.equal(requests.get(gcActivation.childId).model, PINNED.model);
@@ -242,24 +297,79 @@ if (executable) {
           stopGcEnd();
         }
         depth1Hold.resolve();
-        assert.equal((await depth1End.promise).stopReason, 'completed');
+        assert.equal((await withinStage(depth1End.promise, 'depth1 end')).stopReason, 'completed');
       } finally {
         depth1Hold.resolve();
         stopDepth1End();
       }
 
-      // Unavailable pinned model fails preflight without spawning a child.
-      const beforeCount = requests.size;
+      // Without an alternate, catalogue failure returns to the parent's native route.
       modelInfo.delete(PINNED.provider);
-      const failedRes = await tools.execute({
-        agent: parent,
-        signal: AbortSignal.timeout(10_000),
-        calls: [{ id: 'fail-missing', name: 'subagent', type: 'tool-call',
-          arguments: JSON.stringify({ prompt: 'should-not-run', description: 'Fail check', name: 'never-born' }) }],
-      });
-      assert.equal(failedRes.results[0].result?.isError, true);
-      assert.equal(requests.size, beforeCount);
+      const inherited = (await runPair(parent, [['spawn', 'subagent']], 'no-backup')).get('spawn');
+      assert.equal(inherited.request.provider, OLD.provider);
+      assert.equal(inherited.request.reasoningEffort, OLD.reasoningEffort);
+      // The fallback is a separate registration with incompatible defaults, not an alias.
+      await store.setFallback(parentId, FALLBACK);
+      const checked = await runPair(parent, [['fork', 'subagent_fork']], 'preflight-fallback');
+      const { child: fallbackChild } = checked.get('fork');
+      const calls = backupCalls.filter(call => call.sessionId === fallbackChild.id);
+      assert.equal(calls.length, 2, 'one tool call and one follow-up in the same child');
+      assert.equal(toolRuns, 1);
+      for (const call of calls) {
+        assert.deepEqual([call.provider, call.model, call.reasoningEffort, call.maxTokens], [FALLBACK.provider, FALLBACK.model, 'low', 1600]);
+        assert.ok(call.tools.some(tool => tool.name === toolName));
+      }
+      assert.match(JSON.stringify(calls[0].messages), /parent-history-sentinel/);
+      const header = fallbackChild.session.requestHeader();
+      assert.deepEqual(header.config, { ...FALLBACK, reasoningEffort: 'low', maxTokens: 1600 });
+      assert.deepEqual(header.adapterDefaults, { reasoningEffort: true, maxTokens: true });
+      assert.equal(fallbackChild.session.requestContext().contextWindow, 24000);
+      const own = fallbackChild.session.snapshotEvents(fallbackChild.session.inheritedEventCount);
+      const sources = own.filter(e => e.type === 'assistant/message').map(e => e.data.message.source);
+      assert.deepEqual(sources.map(({ provider, model }) => ({ provider, model })), [FALLBACK, FALLBACK]);
+      // Even an advertised secondary can fail during the adapter's preparation.
+      // With both candidates unavailable the native fork keeps its seeded session route.
+      rejectBackupPreparation = true;
+      const exhausted = (await runPair(parent, [['fork', 'subagent_fork']], 'chain-exhausted')).get('fork');
+      assert.deepEqual(exhausted.child.session.requestHeader().config, OLD);
+      assert.equal(backupCalls.some(call => call.sessionId === exhausted.child.id), false);
+      rejectBackupPreparation = false;
       modelInfo.set(PINNED.provider, PINNED.model);
+
+      const terminal = async (marker, onStarted) => {
+        const done = Promise.withResolvers();
+        const starts = [];
+        const stop1 = ctx.on('subagent/start', info => { if (info.parentSessionId === parentId) starts.push(ctx.get('agents').get(info.id)); });
+        const stop2 = ctx.on('subagent/end', info => { if (info.parentSessionId === parentId) done.resolve(info); });
+        try {
+          await realm.get('subagents').startActivation({ provider: 'spawn', parent, label: marker, name: marker,
+            prompt: [{ type: 'text', text: `${marker}-prompt` }], delivery: 'parent', maxDepth: 2, signal: AbortSignal.timeout(8000) });
+          if (onStarted) await onStarted();
+          const info = await withinStage(done.promise, marker + ' end');
+          assert.deepEqual(starts.map(child => child.id), [info.id], 'no alternate child activation');
+          return { info, child: starts[0] };
+        } finally { stop1(); stop2(); }
+      };
+      const late = await terminal('late-429');
+      assert.deepEqual(failedStreamCalls, [late.child.id, late.child.id], 'one bounded native retry on the same route');
+      // rc.5 fixes the route when preparing a step. A quota error from the actual
+      // stream cannot silently switch providers under an already-persisted header.
+      const ownEvents = child => child.session.snapshotEvents(child.session.inheritedEventCount);
+      const lateEnd = ownEvents(late.child).find(e => e.type === 'turn/end').data.reason;
+      assert.deepEqual([lateEnd.kind, lateEnd.error.code, lateEnd.error.status], ['error', 'RATE_LIMIT', 429]);
+      assert.equal(ownEvents(late.child).some(e => e.type === 'assistant/message'), false);
+      assert.equal(backupCalls.some(c => c.sessionId === late.child.id), false);
+
+      cancelStarted = Promise.withResolvers();
+      releaseCancel = Promise.withResolvers();
+      const cancelled = await terminal('cancel-stream', async () => {
+        try { (await withinStage(cancelStarted.promise, 'cancel stream')).cancel({ kind: 'user' }); }
+        finally { releaseCancel.resolve(); }
+      });
+      assert.equal(ownEvents(cancelled.child).find(e => e.type === 'turn/end').data.reason.kind, 'aborted');
+      assert.deepEqual(failedStreamCalls, [late.child.id, late.child.id, cancelled.child.id], 'cancel cannot schedule a retry');
+      assert.equal(backupCalls.some(c => c.sessionId === cancelled.child.id), false);
+      assert.equal(toolRuns, 1, 'neither 429 nor a late completion after cancel can replay the tool');
 
       // Disabling the policy (not clearing its persisted choice) keeps existing
       // native consumers alive and immediately returns the parent route.

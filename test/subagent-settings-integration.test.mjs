@@ -19,12 +19,16 @@ test('subagent settings switch to the native model control when Thinking stops',
   let status = [
     { id: 'thinking-provider', enabled: true, active: true },
     { id: 'subagent-selection', enabled: true, active: true },
+    { id: 'compaction-selector', enabled: true, active: true },
   ];
   const client = create(() => react, {
     'thinking-provider': () => ({ Slider, mountSelectorLocale: () => () => '', apply() {} }),
     'native-model-picker': () => ({ ModelSelect }),
+    'settings-picker': new Function(`${source('src/client/settings-picker.js')}\nreturn createSettingsPicker;`)(),
     'subagent-selection': realSubagentFactory,
+    'compaction-selector': (_require, slider, _native, extras) => ({apply(){ compactionRenderer=typeof extras?.SettingsPicker === 'function' ? slider ? 'thinking' : 'native' : 'missing'; }}),
   });
+  let compactionRenderer;
   let controller;
   let sectionComponent;
   const connection = { rpc: { call: async () => ({ ok: true, value: { components: status, status: { components: status } } }) } };
@@ -54,16 +58,20 @@ test('subagent settings switch to the native model control when Thinking stops',
     return node.props.useThinking;
   };
   await controller.refresh();
+  assert.equal(compactionRenderer,'thinking');
   assert.equal(renderPicker(), true, 'Thinking active must use the Thinking control');
   status = [
     { id: 'thinking-provider', enabled: false, active: false },
     { id: 'subagent-selection', enabled: true, active: true },
+    { id: 'compaction-selector', enabled: true, active: true },
   ];
   await controller.setEnabled('thinking-provider', false);
+  assert.equal(compactionRenderer,'native');
   assert.equal(renderPicker(), false, 'Thinking disabled must fall back to the native control');
   status = [
     { id: 'thinking-provider', enabled: true, active: true },
     { id: 'subagent-selection', enabled: true, active: true },
+    { id: 'compaction-selector', enabled: true, active: true },
   ];
   await controller.setEnabled('thinking-provider', true);
   assert.equal(renderPicker(), true, 'Thinking re-enabled must restore the existing control');
@@ -119,11 +127,53 @@ test('the Toolkit exports once and reuses the composer Slider in its existing se
   const shared = entry.factory(id => id === 'react' || id === 'react/jsx-runtime' ? {} : undefined);
   assert.equal(typeof shared.Slider, 'function', 'the original Slider must be usable without mounting the composer');
   assert.equal(typeof shared.mountSelectorLocale, 'function');
-  assert.match(source('src/client/subagent-selection-client.js'), /h\(Slider,/u);
+  assert.match(source('src/client/settings-picker.js'), /h\(Slider,/u);
   // Merged wiring: the toolkit passes the Thinking slider only while Thinking
   // is active and always offers the native picker as the fallback renderer.
   const bundle = buildClientBundle();
   assert.match(bundle, /loadComponent\("native-model-picker"\)/u);
   assert.match(bundle, /nativePicker\?\.ModelSelect/u);
   assert.match(bundle, /thinkingActive \? loadComponent\("thinking-provider"\)\.Slider : undefined/u);
+});
+
+test('settings role picker uses the configured renderer and forwards only explicit local changes', async () => {
+  const react = {createElement:(type,props)=>({type,props}), useMemo: f=>f()};
+  const Slider=()=>{}, ModelSelect=()=>{};
+  let shared;
+  const bundle=buildClientBundle();
+  vm.runInNewContext(bundle.replace('const toolkitExports =','return TOOLKIT_CLIENT_FACTORIES["settings-picker"]; const toolkitExports ='),{window:{__ModuleLoader__:{load:entry=>{shared=entry.factory()}}}});
+  assert.equal(typeof shared,'function','shared settings-only selector');
+  const {SettingsPicker}=shared(()=>react,Slider,ModelSelect);
+  const directory={getSnapshot:()=>({current:null,groups:[]})};
+  const selected=[];
+  for(const thinking of [true,false]) {
+    const node=SettingsPicker({directory, load(){}, set:async route=>{selected.push(route);return true;}, useThinking:thinking,
+      ctx:{locale:{bind:()=>k=>k,resolveText:k=>k}}, translate:k=>k, locked:true});
+    assert.equal(node.type,thinking ? Slider : ModelSelect);
+    assert.equal(node.props.locked,true);
+    assert.equal(node.props.directory,directory);
+    const route={provider:'p',model:'m',reasoningEffort:'low'};
+    assert.equal(JSON.stringify(await node.props.select(route)),JSON.stringify(thinking ? true : {ok:true}));
+    assert.deepEqual(selected.at(-1),route);
+    if (!thinking) assert.equal(node.props.renderSlot('composer',{}, {fallback:'local'}),'local');
+  }
+});
+
+test('subagent section exposes independent named groups and role-specific resets', async () => {
+  const h=(type,props,...children)=>({type,props:props??{},children});
+  const effects=[];
+  const react={createElement:h,Fragment:'fragment',useEffect:fn=>effects.push(fn),useMemo:f=>f(),useSyncExternalStore:(_,get)=>get()};
+  const factory=new Function(`${source('src/client/subagent-selection-client.js')}\nreturn createSubagentSelectionClient;`)();
+  const Picker=()=>null;
+  const mod=factory(()=>react,()=>{},()=>{}, {SettingsPicker:Picker});
+  const calls=[]; const primary={provider:'p',model:'m'}, fallback={provider:'q',model:'n'};
+  const connection={rpc:{async call(_,method,payload){calls.push({method,payload});return {ok:true,value:{selection:primary,fallback,supported:true}};}}};
+  const locale={bind:()=>key=>key, resolveText:x=>x,getSnapshot:()=>null};
+  const ctx={locale,get:k=>k==='locale'?locale:undefined};
+  function render(){ const nodes=[];function visit(n){if(Array.isArray(n))return n.forEach(visit);if(!n?.type)return;nodes.push(n);if(typeof n.type==='function'){if(n.type!==Picker)visit(n.type(n.props));}else visit(n.children);}visit(mod.Section({ctx,connection,useSessions:()=> 'test'}));return nodes; }
+  render(); effects.splice(0).forEach(f=>f()); await new Promise(r=>setImmediate(r));
+  const nodes=render();assert.equal(nodes.filter(n=>n.type==='fieldset').length,2,'two role groups');
+  assert.deepEqual(nodes.filter(n=>n.type==='legend').map(n=>n.children[0]),['primaryLabel','fallbackLabel']);
+  const pickers=nodes.filter(n=>n.type===Picker);assert.deepEqual(pickers.map(n=>n.props.directory.getSnapshot().current),[primary,fallback]);
+  await pickers[1].props.set(null);assert.deepEqual(calls.at(-1).payload,{sessionId:'test',role:'fallback',selection:null});
 });

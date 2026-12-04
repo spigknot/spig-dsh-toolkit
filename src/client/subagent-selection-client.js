@@ -1,5 +1,5 @@
-function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPickerCss, modelPickerLocales } = {}) {
-  const nativeNamespace = "spig-toolkit.subagent-native-model";
+function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPickerCss, SettingsPicker } = {}) {
+
 
   async function nativePickerSelection(preference, selection) {
     // The card already announces failed saves. A superseded write must not
@@ -181,7 +181,7 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
     }
     return {
       loaded: true, supported: value.supported !== false,
-      selection: selectionOf(value.selection),
+      selection: selectionOf(value.selection), fallback: selectionOf(value.fallback),
       rootSessionId: typeof value.rootSessionId === "string" ? value.rootSessionId : undefined,
     };
   }
@@ -202,23 +202,31 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
     }
 
     async function flush(root, queue, finish) {
-      while (queue.queued) {
-        const item = queue.queued;
-        queue.queued = undefined;
+      while (queue.queued.size) {
+        const item = queue.queued.values().next().value;
+        queue.queued.delete(item.role);
         let saved;
         let err;
         try {
-          saved = preferenceFields(responseValue(await rpc("set", { sessionId: item.sessionId, selection: item.selection })));
+          saved = preferenceFields(responseValue(await rpc("set", { sessionId: item.sessionId, selection: item.selection, ...(item.role === "fallback" ? { role: item.role } : {}) })));
         } catch (error) {
           err = error;
         }
         const unsupported = saved?.supported === false || err?.code === "spig-subagent/session-unsupported";
-        if (unsupported && queue.queued?.sessionId === item.sessionId) {
-          queue.queued.resolve(false);
-          queue.queued = undefined;
+        const rebound = saved?.supported && saved.rootSessionId && saved.rootSessionId !== root;
+        for (const [role, next] of queue.queued) if ((unsupported || rebound) && next.sessionId === item.sessionId) {
+          next.resolve(false);
+          queue.queued.delete(role);
         }
-        if (saved?.supported) publishForRoot(root, { selection: saved.selection });
-        const drained = queue.queued === undefined;
+        if (rebound) {
+          // The child now belongs to another root. Its stale queue must not
+          // publish this owner's preferences into the former root's views.
+          item.patch({ ...saved, saving: false, pending: null });
+          for (const entry of sessions.values()) {
+            if (entry.root() === saved.rootSessionId) void entry.view.reload();
+          }
+        } else if (saved?.supported) publishForRoot(root, { selection: saved.selection, fallback: saved.fallback });
+        const drained = queue.queued.size === 0;
         if (drained) {
           // Release before publishing or resolving: either can start the next drain.
           queue.drain = undefined;
@@ -235,7 +243,7 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
     function forSession(sessionId) {
       if (sessions.has(sessionId)) return sessions.get(sessionId).view;
       const state = observable({ loaded: false, supported: false, loading: false, saving: false,
-        selection: null, pending: null, error: null, errorAction: null,
+        selection: null, fallback: null, pending: null, error: null, errorAction: null,
       });
       const root = () => state.getSnapshot().rootSessionId ?? sessionId;
       let readRevision = 0;
@@ -263,18 +271,18 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
         }
       }
 
-      function set(value) {
+      function set(value, role = "primary") {
         const selection = selectionOf(value);
         if ((selection === null && value !== null) || !state.getSnapshot().supported) return Promise.resolve(false);
         const id = root();
         let queue = writes.get(id);
-        if (!queue) writes.set(id, queue = {});
+        if (!queue) writes.set(id, queue = { queued: new Map() });
         queue.revision = ++writeRevision;
-        queue.queued?.resolve(false);
-        const result = new Promise(resolve => { queue.queued = { selection, resolve, sessionId, patch }; });
+        queue.queued.get(role)?.resolve(false);
+        const result = new Promise(resolve => { queue.queued.set(role, { role, selection, resolve, sessionId, patch }); });
         let finish;
         if (!queue.drain) queue.drain = new Promise(resolve => { finish = resolve; });
-        publishForRoot(id, { loading: false, saving: true, pending: selection, error: null, errorAction: null }, true);
+        publishForRoot(id, { loading: false, saving: true, pendingRole: role, pending: selection, error: null, errorAction: null }, true);
         if (finish) void flush(id, queue, finish);
         return result;
       }
@@ -313,7 +321,7 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
     };
   }
 
-  function sliderDirectory(catalog, preference, explicitOnly = false) {
+  function sliderDirectory(catalog, preference, explicitOnly = false, role = "primary") {
     let latestCatalog, latestPreference, snapshot;
     return {
       subscribe(listener) {
@@ -327,10 +335,10 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
         if (nextCatalog !== latestCatalog || nextPreference !== latestPreference) {
           latestCatalog = nextCatalog;
           latestPreference = nextPreference;
-          snapshot = sliderState(nextCatalog, nextPreference);
-          // Inherit isn't a saved route. Let the native menu pin even the same
-          // model as the chat, rather than treating it as an unchanged choice.
-          if (explicitOnly) snapshot.current = snapshot.pending ?? nextPreference.selection;
+          const selection = role === "primary" ? nextPreference.selection : nextPreference.fallback;
+          const saving = nextPreference.saving && (nextPreference.pendingRole ?? "primary") === role;
+          snapshot = sliderState(nextCatalog, { ...nextPreference, selection, saving });
+          if (explicitOnly || role === "fallback") snapshot.current = saving ? nextPreference.pending : selection;
         }
         return snapshot;
       },
@@ -340,6 +348,8 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
   const namespace = "spig-toolkit.subagent-selection";
   const dictionaries = {
     en: {
+      primaryLabel: "Primary model", fallbackLabel: "Fallback model (optional)", noFallback: "No fallback selected", clearFallback: "Clear fallback",
+      fallbackHint: "If the route is unavailable when creating a subagent, the fallback is tried, then the session model. Errors during the response follow DSH policy.",
       title: "Subagent model and reasoning",
       scope: "Applies only to new subagents of this session. It does not change the chat model or subagents already created.",
       rootScope: "This preference belongs to the root session of this subagent.",
@@ -363,6 +373,8 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
       setError: "Could not save the selection: {error}",
     },
     pt: {
+      primaryLabel: "Modelo principal", fallbackLabel: "Modelo reserva (opcional)", noFallback: "Nenhuma reserva selecionada", clearFallback: "Limpar reserva",
+      fallbackHint: "Se a rota não estiver disponível ao criar o subagente, tenta a reserva e depois o modelo da sessão. Erros durante a resposta seguem a política do DSH.",
       title: "Modelo e raciocínio dos subagentes",
       scope: "Aplica-se só a novos subagentes desta sessão. Não altera o modelo do chat nem subagentes já criados.",
       rootScope: "Esta preferência pertence à sessão raiz deste subagente.",
@@ -390,7 +402,7 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
 
   function mountLocales(ctx) {
     ctx.effect(() => ctx.locale.register(namespace, dictionaries), "spig-dsh-toolkit: subagent selection locale");
-    if (modelPickerLocales) ctx.effect(() => ctx.locale.register(nativeNamespace, modelPickerLocales), "spig-dsh-toolkit: native picker locale");
+
   }
 
   const cardStyle = {
@@ -419,7 +431,7 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
     const catalogSessionId = pref.rootSessionId ?? sessionId;
     const catalog = useMemo(() => createCatalogSource(ctx, catalogSessionId), [ctx, catalogSessionId]);
     const models = useSyncExternalStore(catalog.subscribe, catalog.getSnapshot);
-    const directory = useMemo(() => sliderDirectory(catalog, preference, !useThinking), [catalog, preference, useThinking]);
+
 
     useEffect(() => {
       void preference.reload();
@@ -435,20 +447,10 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
       void preference.reload();
       void catalog.load(true);
     };
-    const saved = pref.selection;
-    const savedEntry = findModel(models, saved);
-    const savedEffort = savedEntry?.model.reasoning?.efforts.find(level => level.id === saved?.reasoningEffort)?.name
-      ?? saved?.reasoningEffort;
-    const savedProvider = saved?.provider === "deepseek-account" ? translate("providerAccount") : savedEntry?.group.name ?? saved?.provider;
-    const savedLabel = saved ? `${savedProvider}: ${savedEntry?.model.name ?? saved.model}${savedEffort ? ` · ${savedEffort}` : ""}` : "";
-    const missing = unavailableSelection(models, saved);
     const retryDisabled = pref.loading || pref.saving;
     const clearDisabled = pref.errorAction === "get" || pref.saving;
     const retry = h("button", { type: "button", style: buttonStyle(retryDisabled), disabled: retryDisabled, onClick: refresh }, t("refresh"));
     const issue = pref.error && h("p", { style: errorStyle, role: "alert" }, t(pref.errorAction === "set" ? "setError" : "getError", { error: pref.error }));
-    const currentStatus = !pref.loaded ? (pref.error ? null : t("loadingPreference"))
-      : !pref.supported ? t("unsupported")
-      : pref.saving ? t("saving") : saved ? t("saved", { route: savedLabel }) : t("inherit");
     const note = (key, params, { alert = false, error = false } = {}) =>
       h("p", { style: error || alert ? errorStyle : captionStyle, role: alert ? "alert" : undefined }, t(key, params));
 
@@ -456,7 +458,7 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
       pref.rootSessionId && pref.rootSessionId !== sessionId ? note("rootScope") : null,
       h("div", { style: flexRow },
         h("div", { style: { minWidth: 0, overflowWrap: "anywhere" } },
-          currentStatus && h("div", { role: "status", style: { fontSize: "13px", fontWeight: 500 } }, currentStatus),
+          !pref.loaded || !pref.supported ? h("div", { role: "status" }, t(pref.loaded ? "unsupported" : "loadingPreference")) : null,
           issue,
         ),
         retry,
@@ -464,30 +466,34 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
       pref.loaded && pref.supported && h(Fragment, null,
         models.status === "loading" || models.status === "idle" ? note("loadingCatalog") : null,
         models.error ? note("catalogError", { error: models.error }, { alert: true }) : null,
-        missing === "model" ? note("missingModel", undefined, { error: true }) : missing === "effort" ? note("missingEffort", undefined, { error: true }) : null,
         models.status === "ready" && models.groups.length === 0 ? note("empty") : null,
         models.failures.length > 0 ? note("providersUnavailable", { providers: models.failures.map(provider => provider.name).join(", ") }) : null,
-        h("div", { style: flexRow },
-          h("div", { style: { flex: "1 1 14rem", minWidth: 0 } },
-            useThinking
-              ? h(Slider, { directory, load: catalog.load, select: preference.set, locked: pref.errorAction === "get" || models.groups.length === 0, t: translate, placement: "in-flow" })
-              : h(ModelSelect, {
-                available: true, directory, load: () => { void catalog.load(true); },
-                select: selection => nativePickerSelection(preference, selection),
-                locked: pref.errorAction === "get", t: ctx.locale.bind(nativeNamespace),
-                renderSlot: (_name, _props, options) => options?.fallback ?? null,
-                resolveText: text => ctx.locale.resolveText(text),
-              }),
-            note("pickerHint"),
-          ),
-          saved && h("button", { type: "button", style: buttonStyle(clearDisabled), disabled: clearDisabled,
-            onClick: () => { void preference.set(null); },
-          }, t("clear")),
-        ),
+        ...["primary", "fallback"].map(role => h(RolePicker, { key: role, ctx, preference, catalog, pref, models, translate, t, role, useThinking, clearDisabled })),
       ),
     );
   }
 
+  function RolePicker({ ctx, preference, catalog, pref, models, translate, t, role, useThinking, clearDisabled }) {
+    const { createElement: h, useMemo } = require("react");
+    const directory = useMemo(() => sliderDirectory(catalog, preference, !useThinking, role), [catalog, preference, useThinking, role]);
+    const saved = role === "primary" ? pref.selection : pref.fallback;
+    const savedEntry = findModel(models, saved);
+    const savedEffort = savedEntry?.model.reasoning?.efforts.find(level => level.id === saved?.reasoningEffort)?.name
+      ?? saved?.reasoningEffort;
+    const savedProvider = saved?.provider === "deepseek-account" ? translate("providerAccount") : savedEntry?.group.name ?? saved?.provider;
+    const savedLabel = saved ? `${savedProvider}: ${savedEntry?.model.name ?? saved.model}${savedEffort ? ` · ${savedEffort}` : ""}` : "";
+    const missing = unavailableSelection(models, saved);
+    const set = selection => preference.set(selection, role);
+    return h("fieldset", { style: { minWidth: 0, margin: 0 } },
+      h("legend", null, t(role === "primary" ? "primaryLabel" : "fallbackLabel")),
+      h("div", { role: "status" }, pref.saving && pref.pendingRole === role ? t("saving") : saved ? t("saved", { route: savedLabel }) : t(role === "primary" ? "inherit" : "noFallback")),
+      missing && h("p", { style: errorStyle }, t(missing === "model" ? "missingModel" : "missingEffort")),
+      h(SettingsPicker, { ctx, useThinking, directory, load: () => catalog.load(true), set, translate,
+        locked: pref.errorAction === "get" || models.groups.length === 0 }),
+      h("p", { style: captionStyle }, t(role === "primary" ? "pickerHint" : "fallbackHint")),
+      saved && h("button", { type: "button", disabled: clearDisabled, style: buttonStyle(clearDisabled), onClick: () => set(null) }, t(role === "primary" ? "clear" : "clearFallback")),
+    );
+  }
   function SessionScope({ ctx, connection, useSessions, translate, t, useThinking }) {
     const { createElement: h } = require("react");
     const sessionId = useSessions(mainSessionId);

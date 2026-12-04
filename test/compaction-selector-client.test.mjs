@@ -181,10 +181,12 @@ test("compactionEndSeq validates the durable accepted end", () => {
 test("controller surfaces owner-only set rejections without crashing", async () => {
   const { createCompactionSelectorController } = loadFactory();
   const connection = { rpc: { async call(path, method) {
+    if (method === "spig-compaction.get") return { ok: true, value: { selection: null } };
     assert.equal(method, "spig-compaction.set");
     return { ok: false, error: { code: "compaction/forbidden", message: "owner only" } };
   } } };
   const controller = createCompactionSelectorController(connection);
+  await controller.refresh();
   const state = await controller.save({ primary: { provider: "p", model: "m" }, scope: "all", useAntigravity: false });
   assert.match(state.error, /owner only/u);
 });
@@ -237,8 +239,9 @@ test("editor keeps a failed save open and drops incomplete fallbacks", async () 
   assert.equal(changedScope.scope, "antigravity");
   assert.equal(changedScope.primaryEffort, "high");
   // Clear failure keeps the stored choice and surfaces the error.
-  const failing = { rpc: { async call() { return { ok: false, error: { code: "compaction/forbidden", message: "owner only" } }; } } };
+  const failing = { rpc: { async call(_, method) { if (method.endsWith(".get")) return {ok:true,value:{selection:null}}; return { ok: false, error: { code: "compaction/forbidden", message: "owner only" } }; } } };
   const controller = createCompactionSelectorController(failing);
+  await controller.refresh();
   const failed = await controller.save(null);
   assert.match(failed.error, /owner only/u);
   assert.equal(failed.view.selection, null);
@@ -637,7 +640,7 @@ test("component toggle mounts section and chat occupant once and reads the turn 
   assert.equal(injected.sessionsOf(), undefined);
 });
 
-test("settings card exposes fieldsets, roles and a blocked configure before load", () => {
+test("settings card immediately exposes labeled role groups without Configure", () => {
   const factory = new Function(`${readFileSync(selectorSource, "utf8")}\nreturn createCompactionSelectorClient;`)();
   const h = (tag, props, ...children) => ({ tag, props: props ?? null, children: children.flat(Infinity) });
   const cells = [];
@@ -662,11 +665,7 @@ test("settings card exposes fieldsets, roles and a blocked configure before load
   const statuses = nodes.filter((n) => n.props && n.props.role === "status");
   assert.ok(statuses.length >= 1, "status line announces via role=status");
   const configure = nodes.filter((n) => n.tag === "button" && textOf(n) === "Configure…");
-  assert.equal(configure.length, 1);
-  assert.equal(configure[0].props.disabled, true, "configure stays blocked until the first get resolves");
-  // Opening the editor reveals the two labeled groups; a failed save keeps it open.
-  configure[0].props.onClick();
-  nodes = allNodes(render(props));
+  assert.equal(configure.length, 0, 'no Configure gate');
   const fieldsets = nodes.filter((n) => n.tag === "fieldset");
   assert.equal(fieldsets.length, 2);
   const legends = nodes.filter((n) => n.tag === "legend").map((n) => textOf(n));
@@ -774,4 +773,51 @@ test("attach retries stop after the bound and leave no timers", async () => {
     globalThis.setTimeout = origSetTimeout;
     globalThis.clearTimeout = origClearTimeout;
   }
+});
+
+test('failed preference read leaves compaction writes locked even if catalog is available', async () => {
+  const calls=[];
+  const ctrl=loadFactory().createCompactionSelectorController({rpc:{async call(_,m){calls.push(m);throw new Error('offline');}}});
+  const state=await ctrl.refresh(); assert.equal(state.ready,false);
+  await ctrl.save(null);assert.deepEqual(calls,['spig-compaction.get']);
+});
+
+test('legacy absence of useAntigravity survives route editing', () => {
+  const {parseSelectionView,editorFromSelection,buildSetPayload}=loadFactory();
+  const {selection}=parseSelectionView({selection:{primary:{provider:'p',model:'m'},scope:'antigravity'}});
+  assert.equal(editorFromSelection(selection).useAntigravity,undefined);
+  assert.ok(!Object.hasOwn(buildSetPayload({...selection,primary:{provider:'q',model:'n'}}).value,'useAntigravity'));
+});
+
+test('compaction edits both model roles locally before Save, preserving scope and effort', async () => {
+  const cells=[],effects=[];let cursor=0;
+  const h=(tag,props,...children)=>({tag,props:props??{},children});
+  const react={createElement:h,Fragment:'fragment',useMemo(fn,deps){let i=cursor++;if(!cells[i]||deps.some((d,j)=>cells[i].deps[j]!==d))cells[i]={deps,value:fn()};return cells[i].value;},useState(init){let i=cursor++;if(!(i in cells))cells[i]=typeof init==='function'?init():init;return [cells[i],v=>{cells[i]=typeof v==='function'?v(cells[i]):v;}];},useEffect(fn,deps){let i=cursor++;if(!cells[i]||deps.some((d,j)=>cells[i][j]!==d)){cells[i]=deps;effects.push(fn);}},useSyncExternalStore:(_,get)=>get()};
+  const groups=[{id:'p',name:'P',models:[{id:'m',name:'M',reasoning:{efforts:[{id:'high',name:'High'}]}}]}];
+  const calls=[],saved={primary:{provider:'p',model:'m',effort:'legacy'},scope:'antigravity'};
+  const connection={rpc:{async call(_,method,payload){calls.push({method,payload});return {ok:true,value:{selection:method.endsWith('set')?payload.value:saved,providers:groups}};}}};
+  const SettingsPicker=()=>null;const ctx={locale:{bind:()=>k=>k},get:()=>undefined};
+  const factory=new Function(`${readFileSync(selectorSource,'utf8')}\nreturn createCompactionSelectorClient;`)();
+  const mod=factory(requireFor(react),()=>{},()=>{}, {SettingsPicker});
+  function render(){cursor=0;const nodes=[];function visit(n){if(Array.isArray(n))return n.forEach(visit);if(n?.tag){nodes.push(n);visit(n.children);}}visit(mod.Section({connection,t:enT(),ctx}));effects.splice(0).forEach(f=>f());return nodes;}
+  render();await new Promise(r=>setImmediate(r));render();let nodes=render();
+  assert.equal(nodes.find(n=>n.tag==='input'&&n.props.type==='checkbox').props.checked,false,'legacy Antigravity opt-in defaults off even for Antigravity scope');
+  const pickers=nodes.filter(n=>n.tag===SettingsPicker);assert.equal(pickers.length,2,'shared picker in both compaction roles');
+  assert.equal(pickers[0].props.directory.getSnapshot().current.reasoningEffort,'legacy');
+  assert.equal(pickers[1].props.directory.getSnapshot().current,null);
+  await pickers[1].props.set({provider:'p',model:'m',reasoningEffort:'high'});nodes=render();
+  assert.ok(calls.every(c=>c.method.endsWith('.get')));
+  await nodes.find(n=>n.tag==='button'&&textOf(n)==='Save').props.onClick();
+  assert.deepEqual(calls.at(-1).payload.value,{...saved,fallback:{provider:'p',model:'m',effort:'high'}});
+});
+
+test('compaction reads rich session catalog without writing to chat or rediscovering providers on save', async () => {
+  const calls=[];const groups=[{id:'p',models:[{id:'m',reasoning:{efforts:[{id:'custom'}]}}]}];
+  const rpc={async call(_,m,p){calls.push([m,p]);return {ok:true,value:{selection:p?.value??null,providers:[],efforts:[]}};}};
+  const ctx={get:key=>key==='remote.session'?{async modelCatalog(){return {ok:true,value:{groups}};}}:undefined};
+  const c=loadFactory().createCompactionSelectorController({rpc},ctx);
+  assert.deepEqual((await c.refresh()).view.providers,groups);
+  assert.deepEqual(calls,[['spig-compaction.get',{includeCatalog:false}]]);
+  assert.deepEqual((await c.save({primary:{provider:'p',model:'m',effort:'custom'}})).view.providers,groups);
+  assert.equal(calls.at(-1)[1].includeCatalog,false);
 });
