@@ -7,6 +7,14 @@ Operational notes for coding agents working in `D:\Projetos\spig-dsh-toolkit`.
 - Host runtime loads `lib/index.js` → `src/components/subscriptions.js` → `components/subscriptions/lib/index.js` and the external `antigravity-*.js`, `compaction-model.js`, and `lifecycle-journal.js` modules.
 - `npm run build` (`node scripts/build.mjs`) rebuilds only the browser bundle `lib/client.js` (required after editing `src/client/*` or `components/*/lib/client.js`; verified by `npm run check`). Host-side changes in `src/` and `components/*/lib/` do not pass through `build.mjs`. See `docs/ARCHITECTURE.md` for component layout.
 
+## Mapa do código (consultar antes de explorar)
+- `MAPA-TOOLKIT.md` = mapa arquivo→função dos 7 componentes (~310 linhas, ~10k tokens).
+  Leia só a seção do componente que vai tocar, em vez de varrer `src/` e `components/`.
+- Seções: §3 Subscriptions · §4 Thinking · §5 Subagentes · §6 Session Search ·
+  §7 Archive · §8 General Configs · §9 Compaction · §10 Core · §11 Scripts/docs/testes.
+- Confirme no código quando a decisão depender do detalhe; ao mudar estrutura
+  (arquivo, RPC ou JSON novo/removido), atualize o mapa no mesmo commit.
+
 ## Host reload & verifying running code
 - The DSH host may remount plugins in-process, **or** keep previously loaded ESM modules cached until a full host restart.
 - Work in a separate worktree while an Antigravity turn may be running: editing the active checkout can remount Subscriptions and cancel an in-flight ACP prompt.
