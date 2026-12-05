@@ -3107,34 +3107,32 @@ const CLIENT_VERSION_SOURCES = {
 const PROVIDERS = [
 	{
 		id: "codex",
-		name: "Codex (ChatGPT)"
+		name: "Codex"
 	},
 	{
 		id: "claude",
 		name: "Claude"
 	},
 	{
-		id: "grok",
-		name: "Grok (X Premium)"
-	},
-	{
-		id: "copilot",
-		name: "GitHub Copilot"
-	},
-	{
 		id: "antigravity",
-		name: "Google Antigravity"
+		name: "Google"
 	},
 	{
 		id: "muse",
 		name: "Muse"
+	},
+	{
+		id: "grok",
+		name: "Grok"
+	},
+	{
+		id: "copilot",
+		name: "Copilot"
 	}
 ];
-/** Sort the visible provider names within connected and disconnected groups. */
-function sortedSubscriptionProviders(statuses) {
-	return [...PROVIDERS].sort((a, b) => {
-		return Number(hasAccount(statuses[b.id])) - Number(hasAccount(statuses[a.id])) || (statuses[a.id]?.displayName || a.name).localeCompare(statuses[b.id]?.displayName || b.name) || a.id.localeCompare(b.id);
-	});
+/** Return the visible providers in fixed tab order. */
+function sortedSubscriptionProviders() {
+	return [...PROVIDERS];
 }
 /** Human text of an action failure, SubscriptionsAuthError or not. */
 function messageOf(error) {

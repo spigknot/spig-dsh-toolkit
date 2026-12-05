@@ -45,19 +45,16 @@ const CLIENT_VERSION_SOURCES = {
 };
 /** Card display metadata, in page order (names are brand names, not translated). */
 const PROVIDERS = [
-    { id: 'codex', name: 'Codex (ChatGPT)' },
+    { id: 'codex', name: 'Codex' },
     { id: 'claude', name: 'Claude' },
-    { id: 'grok', name: 'Grok (X Premium)' },
-    { id: 'copilot', name: 'GitHub Copilot' },
-    { id: 'antigravity', name: 'Google Antigravity' },
+    { id: 'antigravity', name: 'Google' },
+    { id: 'muse', name: 'Muse' },
+    { id: 'grok', name: 'Grok' },
+    { id: 'copilot', name: 'Copilot' },
 ];
-/** Sort the visible provider names within connected and disconnected groups. */
-export function sortedSubscriptionProviders(statuses) {
-    return [...PROVIDERS].sort((a, b) => {
-        const connectionOrder = Number(hasAccount(statuses[b.id])) - Number(hasAccount(statuses[a.id]));
-        return connectionOrder || (statuses[a.id]?.displayName || a.name).localeCompare(statuses[b.id]?.displayName || b.name)
-            || a.id.localeCompare(b.id);
-    });
+/** Return the visible providers in fixed tab order. */
+export function sortedSubscriptionProviders() {
+    return [...PROVIDERS];
 }
 /** Human text of an action failure, SubscriptionsAuthError or not. */
 function messageOf(error) {
