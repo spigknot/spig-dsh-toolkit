@@ -163,9 +163,15 @@ test('the DSH tool bridge preference defaults on, round-trips, and is Antigravit
 	assert.match(bundle, /setAgyToolBridge\(preferences\.agyToolBridge\(\)\)/u, 'applied at mount');
 });
 
-test('Antigravity Settings renders the transport selector and only exposes legacy switches in compaction mode', () => {
+test('Antigravity Settings renders the transport selector at the card bottom and only exposes legacy switches in compaction mode', () => {
 	const client = readFileSync(new URL('client.js', root), 'utf8');
 	assert.match(client, /id === "antigravity" &&[^\n]*\(AntigravityTransportSetting,/u);
+	// Bottom placement: the transport block renders after the per-account rows
+	// and the manual/device-code fallback, not in the card header.
+	const manualIdx = client.indexOf('t("manualSummary")');
+	const transportIdx = client.indexOf('(AntigravityTransportSetting,');
+	assert.ok(manualIdx !== -1 && transportIdx !== -1, 'manual fallback and transport block must exist');
+	assert.ok(transportIdx > manualIdx, 'Antigravity transport must render at the card bottom, after the manual fallback');
 	const source = client.slice(client.indexOf('function AgyFixSwitch('), client.indexOf('function SubscriptionsSection('));
 	const jsx = (tag, props) => typeof tag === 'function' ? tag(props) : { tag, props };
 	const render = new Function('react_jsx_runtime', 'styles$5', 'react', `${source}\nreturn AntigravityTransportSetting;`)({ jsx, jsxs: jsx }, {}, { useId: () => 'agy-hint' });
@@ -301,21 +307,25 @@ test('Codex account rotation defaults off, validates Codex-only boolean, and gat
 	assert.match(bundle, /rotationAllowed: providerSettings\?\.codexRotationAllowed\?\.\(\) === true/u);
 });
 
-test('Codex rotation toggle renders above fast mode, defaults off, and survives model-editor saves', () => {
+test('Codex rotation toggle renders at the card bottom above fast mode, labels only, and survives model-editor saves', () => {
 	const client = readFileSync(new URL('client.js', root), 'utf8');
 	assert.match(client, /callSubscriptionsAuth\(rpc, "setCodexRotation", \{ value: enabled \}\)/u);
-	const codexIdx = client.indexOf('id === "codex" &&');
-	assert.notEqual(codexIdx, -1, 'Codex settings block must exist');
-	const codexSlice = client.slice(codexIdx, codexIdx + 900);
-	const rotationPos = codexSlice.indexOf('labelKey: "codexRotationLabel"');
-	const fastPos = codexSlice.indexOf('labelKey: "codexFastLabel"');
-	assert.ok(rotationPos !== -1 && fastPos !== -1, 'both rotation and fast switches must render in the Codex card');
-	assert.ok(rotationPos < fastPos, 'rotation toggle must be rendered above fast mode toggle');
-	assert.match(codexSlice, /on: status\?\.rotationAllowed === true/u);
+	const rotationIdx = client.indexOf('labelKey: "codexRotationLabel"');
+	const fastIdx = client.indexOf('labelKey: "codexFastLabel"');
+	assert.ok(rotationIdx !== -1 && fastIdx !== -1, 'both rotation and fast switches must render in the Codex card');
+	assert.ok(rotationIdx < fastIdx, 'rotation toggle must be rendered above fast mode toggle');
+	// Bottom placement: the switches render after the per-account rows and the
+	// manual/device-code fallback, not in the card header.
+	const manualIdx = client.indexOf('t("manualSummary")');
+	assert.notEqual(manualIdx, -1, 'manual fallback must exist');
+	assert.ok(rotationIdx > manualIdx, 'Codex switches must render at the card bottom, after the manual fallback');
+	assert.match(client, /labelKey: "codexRotationLabel",\s*hintKey: null/u, 'rotation switch renders no hint text');
+	assert.match(client, /labelKey: "codexFastLabel",\s*hintKey: null/u, 'fast switch renders no hint text');
+	assert.doesNotMatch(client, /codexRotationHint/u, 'rotation hint text is removed');
+	assert.doesNotMatch(client, /codexFastHint/u, 'fast hint text is removed');
+	assert.match(client, /on: status\?\.rotationAllowed === true/u);
 	const labels = Array.from(client.matchAll(/codexRotationLabel: "([^"\n]+)"/gu));
-	const hints = Array.from(client.matchAll(/codexRotationHint: "([^"\n]+)"/gu));
 	assert.equal(labels.length, 2, 'en and zh rotation labels');
-	assert.equal(hints.length, 2, 'en and zh rotation hints');
 	const source = client.slice(client.indexOf('function mergeLatestAccounts('), client.indexOf('function mergeAccountChanges('));
 	const merge = new Function(`${source}\nreturn mergeLatestAccounts;`)();
 	assert.deepEqual(merge({ visibleModels: ['gpt-5'], rotationAllowed: false, fastAllowed: false }, { rotationAllowed: true, fastAllowed: true }), {

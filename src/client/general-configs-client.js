@@ -57,7 +57,7 @@ function createGeneralConfigsClient(require) {
             borderRadius: "8px",
             border: "none",
             background: "transparent",
-            color: "var(--dsh-text, #e6e7ea)",
+            color: "var(--dsw-alias-label-primary, #111)",
             display: "grid",
             placeItems: "center",
             cursor: "pointer",
