@@ -175,7 +175,14 @@ test('subagent section exposes independent named groups and role-specific resets
   const nodes=render();assert.equal(nodes.filter(n=>n.type==='fieldset').length,2,'two role groups');
   assert.deepEqual(nodes.filter(n=>n.type==='legend').map(n=>n.children[0]),['primaryLabel','fallbackLabel']);
   const pickers=nodes.filter(n=>n.type===Picker);assert.deepEqual(pickers.map(n=>n.props.directory.getSnapshot().current),[primary,fallback]);
-  await pickers[1].props.set(null);assert.deepEqual(calls.at(-1).payload,{sessionId:'test',role:'fallback',selection:null});
+  const before=calls.length;
+  assert.equal(await pickers[1].props.set(null),true,'a picker edit is accepted locally');
+  assert.equal(calls.length,before,'a picker edit alone must not reach the Host');
+  assert.equal(pickers[1].props.directory.getSnapshot().current,null,'the picker shows the unsaved draft');
+  const saveButton=nodes.find(n=>n.props?.['data-spig-subagent-save']==='session');
+  assert.ok(saveButton,'session scope renders a Save button');
+  saveButton.props.onClick(); await new Promise(r=>setImmediate(r)); await new Promise(r=>setImmediate(r));
+  assert.deepEqual(calls.at(-1).payload,{sessionId:'test',role:'fallback',selection:null});
   const tabs=nodes.filter(n=>n.props?.role==='tab');assert.deepEqual(tabs.map(n=>n.props['data-spig-subagent-scope']),['session','global']);
 });
 
@@ -201,6 +208,14 @@ test('subagent section switches to global scope and shows profile default status
   nodes=render();
   const pickers=nodes.filter(n=>n.type===Picker);
   assert.deepEqual(pickers[0].props.directory.getSnapshot().current, globalRoute);
+  const before=calls.length;
   await pickers[0].props.set({provider:'p',model:'m'});
+  assert.equal(calls.length,before,'leaving without Save changes nothing on the Host');
+  const discard=nodes.find(n=>n.props?.['data-spig-subagent-discard']==='global');
+  discard.props.onClick();
+  assert.deepEqual(pickers[0].props.directory.getSnapshot().current, globalRoute,'discard restores the saved route');
+  await pickers[0].props.set({provider:'p',model:'m'});
+  nodes.find(n=>n.props?.['data-spig-subagent-save']==='global').props.onClick();
+  await new Promise(r=>setImmediate(r)); await new Promise(r=>setImmediate(r));
   assert.deepEqual(calls.at(-1).payload, {scope:'global',selection:{provider:'p',model:'m'}});
 });

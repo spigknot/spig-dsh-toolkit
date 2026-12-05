@@ -80,7 +80,10 @@
   };
   await chooseSliderModel(subFallback,'BETA');
   await setHigh(subFallback);
-  assert(writes.length===3 && writes.slice(1).every(({method,payload})=>method==='spig-subagent.set' && payload.sessionId==='s' && payload.role==='fallback' && payload.selection.model==='beta') && writes.at(-1).payload.selection.reasoningEffort==='high','wrong subagent fallback RPC');
+  assert(writes.length===1,'subagent fallback draft wrote before Save');
+  button(subPanel(),/^Save$/).click();
+  await wait(()=>writes.length===2,'subagent fallback Save');
+  assert(writes[1].method==='spig-subagent.set' && writes[1].payload.sessionId==='s' && writes[1].payload.role==='fallback' && writes[1].payload.selection.model==='beta' && writes[1].payload.selection.reasoningEffort==='high','wrong subagent fallback RPC');
   const original=ids.map(id=>entries.get(id));
   await controller.setEnabled('thinking-provider',false);
   assert(ids.every((id,i)=>entries.get(id)!==original[i]),'Thinking OFF did not remount both settings registrations');
@@ -98,12 +101,15 @@
   const compactFallback=await field(comp(),'fallback');
   await native(compactFallback,'model','beta');
   await native(compactFallback,'effort','high');
-  assert(writes.length===3,'native compaction was not a draft');
+  assert(writes.length===2,'native compaction was not a draft');
   button(comp(),/^Save$/).click();
-  await wait(()=>writes.length===4,'native compaction Save');
-  assert(writes[3].method==='spig-compaction.set' && writes[3].payload.value.fallback.model==='beta' && writes[3].payload.value.fallback.effort==='high' && writes[3].payload.value.primary.effort==='high','wrong native compaction payload');
+  await wait(()=>writes.length===3,'native compaction Save');
+  assert(writes[2].method==='spig-compaction.set' && writes[2].payload.value.fallback.model==='beta' && writes[2].payload.value.fallback.effort==='high' && writes[2].payload.value.primary.effort==='high','wrong native compaction payload');
   await native(await field(subPanel(),'primary'),'effort','high');
-  assert(writes.length===5 && writes[4].method==='spig-subagent.set' && writes[4].payload.sessionId==='s' && !writes[4].payload.role && writes[4].payload.selection.model==='alpha' && writes[4].payload.selection.reasoningEffort==='high','wrong native subagent primary RPC');
+  assert(writes.length===3,'native subagent primary was not a draft');
+  button(subPanel(),/^Save$/).click();
+  await wait(()=>writes.length===4,'native subagent primary Save');
+  assert(writes[3].method==='spig-subagent.set' && writes[3].payload.sessionId==='s' && !writes[3].payload.role && writes[3].payload.selection.model==='alpha' && writes[3].payload.selection.reasoningEffort==='high','wrong native subagent primary RPC');
   await controller.setEnabled('thinking-provider',true);
   await mount();await wait(()=>comp() && subPanel(),'restored panels mounted');
   for(const box of [comp(),subPanel()]) {
@@ -115,11 +121,11 @@
   const fallback=await field(comp(),'fallback');
   button(fallback,/clear fallback/i).click();
   await wait(()=>!button(fallback,/clear fallback/i),'fallback cleared in draft');
-  assert(writes.length===5,'clearing a compaction draft wrote immediately');
+  assert(writes.length===4,'clearing a compaction draft wrote immediately');
   button(comp(),/^Save$/).click();
-  await wait(()=>writes.length===6,'cleared fallback saved');
-  assert(writes[5].method==='spig-compaction.set' && !writes[5].payload.value.fallback && writes[5].payload.value.primary.effort==='high','clearing compaction fallback affected primary');
+  await wait(()=>writes.length===5,'cleared fallback saved');
+  assert(writes[4].method==='spig-compaction.set' && !writes[4].payload.value.fallback && writes[4].payload.value.primary.effort==='high','clearing compaction fallback affected primary');
   assert(writes.filter(w=>w.method==='spig-compaction.set').every(w=>w.payload.value.scope==='antigravity' && w.payload.value.useAntigravity===true),'compaction lost its non-default scope');
-  assert(writes.length===6 && !unexpected.length && catalog.current===chat && chat.reasoningEffort==='low','composer change or implicit write: '+unexpected);
+  assert(writes.length===5 && !unexpected.length && catalog.current===chat && chat.reasoningEffort==='low','composer change or implicit write: '+unexpected);
   finish(null);
 })().catch(error=>finish(String(error.stack??error)));
