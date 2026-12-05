@@ -11,6 +11,7 @@ export const PROVIDER_TOOLS = {
     grok: ['image_generate', 'video_generate', 'x_search'],
     copilot: [],
     antigravity: [],
+    muse: [],
 };
 /** Mirrors `PromptCacheTtl` in translate/anthropic.ts; kept here so the client bundle needs no translate import. */
 export const PROMPT_CACHE_TTLS = ['5m', '1h'];

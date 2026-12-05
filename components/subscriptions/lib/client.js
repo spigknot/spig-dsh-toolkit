@@ -244,6 +244,13 @@ const en = {
 	codexRotationHint: "Off by default. When off, sessions use only the active account and stop normally if its quota runs out. When on, requests rotate across connected accounts automatically.",
 	codexFastLabel: "Allow fast mode (priority tier)",
 	codexFastHint: "Off by default. Fast mode sends service_tier: priority and spends your ChatGPT plan allowance faster. While off, no request uses it and the composer speed toggle is hidden.",
+	museApiKeyButton: "Use API key",
+	museApiKeyHint: "Enter a Meta Model API key (pay-as-you-go or direct key). Validated against api.meta.ai/v1/models before saving.",
+	museApiKeyPlaceholder: "Paste Meta API key…",
+	museApiKeyLabelPlaceholder: "Optional label (e.g. Pay-as-you-go)",
+	museApiKeySave: "Save key",
+	museApiKeySaving: "Validating…",
+	museApiKeyCancel: "Cancel",
 	accountsTitle: "Manage {provider}",
 	subscriptionDisplayName: "Subscription display name",
 	subscriptionDisplayNameHint: "Used in the quota bar and subscription headings. Leave blank for the default.",
@@ -502,6 +509,13 @@ const zh = {
 	codexRotationHint: "默认关闭。关闭时，会话仅使用当前账号，额度耗尽后正常停止。开启后，请求会自动在已连接的账号之间轮换。",
 	codexFastLabel: "允许快速模式（priority 层级）",
 	codexFastHint: "默认关闭。快速模式发送 service_tier: priority，会更快消耗 ChatGPT 套餐额度。关闭时任何请求都不会使用它，输入框的速度开关也会隐藏。",
+	museApiKeyButton: "使用 API Key",
+	museApiKeyHint: "输入 Meta Model API 密钥（按量计费或直接密钥）。保存前会通过 api.meta.ai/v1/models 验证。",
+	museApiKeyPlaceholder: "粘贴 Meta API Key…",
+	museApiKeyLabelPlaceholder: "可选标签（例如 Pay-as-you-go）",
+	museApiKeySave: "保存密钥",
+	museApiKeySaving: "验证中…",
+	museApiKeyCancel: "取消",
 
 	accountsTitle: "管理 {provider}",
 	subscriptionDisplayName: "订阅显示名",
@@ -3110,6 +3124,10 @@ const PROVIDERS = [
 	{
 		id: "antigravity",
 		name: "Google Antigravity"
+	},
+	{
+		id: "muse",
+		name: "Muse"
 	}
 ];
 /** Sort the visible provider names within connected and disconnected groups. */
@@ -3660,8 +3678,13 @@ function SubscriptionsSection(props) {
 		claude: "",
 		grok: "",
 		copilot: "",
-		antigravity: ""
+		antigravity: "",
+		muse: ""
 	});
+	const [museApiKeyOpen, setMuseApiKeyOpen] = (0, react.useState)(false);
+	const [museApiKeyValue, setMuseApiKeyValue] = (0, react.useState)("");
+	const [museApiKeyLabel, setMuseApiKeyLabel] = (0, react.useState)("");
+	const [museApiKeySaving, setMuseApiKeySaving] = (0, react.useState)(false);
 	/** Pending device-flow codes (copilot), shown while the attempt polls. */
 	const [deviceCodes, setDeviceCodes] = (0, react.useState)({});
 	const [copiedCode, setCopiedCode] = (0, react.useState)(void 0);
@@ -4083,6 +4106,38 @@ function SubscriptionsSection(props) {
 		setProviderError,
 		refresh
 	]);
+	const submitMuseApiKey = (0, react.useCallback)(async () => {
+		if (rpc === void 0 || museApiKeySaving) return;
+		const apiKey = museApiKeyValue.trim();
+		if (apiKey === "") return;
+		const label = museApiKeyLabel.trim();
+		setMuseApiKeySaving(true);
+		setProviderError("muse", void 0);
+		try {
+			await callSubscriptionsAuth(rpc, "loginApiKey", {
+				provider: "muse",
+				apiKey,
+				...label === "" ? {} : { label }
+			});
+			if (mountedRef.current) {
+				setMuseApiKeyValue("");
+				setMuseApiKeyLabel("");
+				setMuseApiKeyOpen(false);
+			}
+			await refresh();
+		} catch (error) {
+			setProviderError("muse", messageOf(error));
+		} finally {
+			if (mountedRef.current) setMuseApiKeySaving(false);
+		}
+	}, [
+		rpc,
+		museApiKeySaving,
+		museApiKeyValue,
+		museApiKeyLabel,
+		setProviderError,
+		refresh
+	]);
 	const logout = (0, react.useCallback)(async (provider, account, display, name) => {
 		if (rpc === void 0) return;
 		if (!window.confirm(t("logoutAccountConfirm", {
@@ -4386,6 +4441,14 @@ function SubscriptionsSection(props) {
 													children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)(ProviderActionIcon, { icon: "add" }), t("addAccount")]
 												})]
 											}),
+											!busy && id === "muse" && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+												type: "button",
+												onClick: () => {
+													setProviderError("muse", void 0);
+													setMuseApiKeyOpen((open) => !open);
+												},
+												children: t("museApiKeyButton")
+											}),
 											!busy && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
 												type: "button",
 												"aria-haspopup": "dialog",
@@ -4412,6 +4475,54 @@ function SubscriptionsSection(props) {
 								errors[id] !== void 0 && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
 									style: styles$5.errorLine,
 									children: errors[id]
+								}),
+								!busy && id === "muse" && museApiKeyOpen && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+									style: styles$5.deviceCode,
+									children: [
+										/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+											style: styles$5.statusLine,
+											children: t("museApiKeyHint")
+										}),
+										/* @__PURE__ */ (0, react_jsx_runtime.jsx)("input", {
+											type: "password",
+											autoComplete: "off",
+											style: styles$5.proxyInput,
+											value: museApiKeyValue,
+											placeholder: t("museApiKeyPlaceholder"),
+											disabled: museApiKeySaving,
+											onChange: (event) => setMuseApiKeyValue(event.target.value)
+										}),
+										/* @__PURE__ */ (0, react_jsx_runtime.jsx)("input", {
+											type: "text",
+											style: styles$5.proxyInput,
+											value: museApiKeyLabel,
+											placeholder: t("museApiKeyLabelPlaceholder"),
+											disabled: museApiKeySaving,
+											onChange: (event) => setMuseApiKeyLabel(event.target.value)
+										}),
+										/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+											style: styles$5.actions,
+											children: [
+												/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+													type: "button",
+													className: "dsh-subscription-primary",
+													disabled: museApiKeySaving || museApiKeyValue.trim() === "",
+													onClick: () => { void submitMuseApiKey(); },
+													children: t(museApiKeySaving ? "museApiKeySaving" : "museApiKeySave")
+												}),
+												/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+													type: "button",
+													disabled: museApiKeySaving,
+													onClick: () => {
+														setMuseApiKeyOpen(false);
+														setMuseApiKeyValue("");
+														setMuseApiKeyLabel("");
+													},
+													children: t("museApiKeyCancel")
+												})
+											]
+										})
+									]
 								}),
 								accounts.map((account) => {
 									const usageKey = `${id}:${account.key}`;
@@ -5929,7 +6040,8 @@ const PROVIDER_NAMES = {
 	claude: "Claude",
 	grok: "Grok",
 	copilot: "Copilot",
-	antigravity: "Antigravity"
+	antigravity: "Antigravity",
+	muse: "Muse"
 };
 /**
 * The `currentModel` half of the inject face: the session's effective

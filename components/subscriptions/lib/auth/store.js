@@ -19,7 +19,7 @@ import { dirname } from 'node:path';
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths';
 import { parseJsonText } from '../json-text.js';
 /** Every provider route, in display order. */
-export const PROVIDER_IDS = ['codex', 'claude', 'grok', 'copilot', 'antigravity'];
+export const PROVIDER_IDS = ['codex', 'claude', 'grok', 'copilot', 'antigravity', 'muse'];
 /**
  * The stable identity of one session's account: Codex keys on workspace AND
  * user (email fallback, workspace-only for unidentified legacy sessions),

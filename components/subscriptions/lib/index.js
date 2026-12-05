@@ -3,6 +3,7 @@ import { createAcpTransport } from "./antigravity-acp-transport.js";
 import { installAdapterRecovery } from "./antigravity-cli-recovery.js";
 import { agyBudgetLog, registerAdapterWithJournal } from "./lifecycle-journal.js";
 import { agyPromptGuard, agyRouteFix, agyToolBridge, setAgyToolBridge, agyTransport, debugLog, listAgyModels, readAgyUsage, readAgyVersion, onAgyTransportChange, setAgyPromptGuard, setAgyRouteFix, setAgyTransport } from "./antigravity-cli-local.js";
+import { MUSE_DEFAULT_MODELS, MUSE_PREEMPT_MS, completeMuseLogin, createMuseAdapterClass, createMuseApiKeySession, fetchMuseUsage, isMusePermanentRefreshError, museDeviceFlow, refreshMuse } from "./muse-provider.js";
 import z from "@deepseek-ai/schemastery";
 import * as llm from "@deepseek-ai/dsh-llm";
 import { CONTEXT_WINDOW_EXCEEDED_CODE, EMPTY_RESPONSE_CODE, LlmAdapter, LlmError, QUOTA_EXCEEDED_CODE, ReasoningEffortId, attributionHeaders, errorChain, isContextWindowExceededError, isQuotaExceededError, resolveRetryPolicy } from "@deepseek-ai/dsh-llm";
@@ -698,7 +699,7 @@ async function requestDeviceCode(fetchFn, spec) {
 			},
 			body: new URLSearchParams({
 				client_id: spec.clientId,
-				scope: spec.scope
+				...typeof spec.scope === "string" && spec.scope.length > 0 ? { scope: spec.scope } : {}
 			}).toString()
 		});
 	} catch (error) {
@@ -803,7 +804,7 @@ var DeviceFlowManager = class {
 						intervalMs += 5e3;
 						break;
 					case "access_denied":
-						settle(/* @__PURE__ */ new Error("login declined on the GitHub authorization page"));
+						settle(/* @__PURE__ */ new Error(`login declined on the ${provider === "copilot" ? "GitHub" : provider} authorization page`));
 						return;
 					case "expired_token":
 						settle(/* @__PURE__ */ new Error("the device code expired before authorization completed"));
@@ -815,7 +816,7 @@ var DeviceFlowManager = class {
 			}
 		};
 		const attempt = {
-			verificationUrl: wire.verification_uri,
+			verificationUrl: typeof wire.verification_uri_complete === "string" && wire.verification_uri_complete.length > 0 ? wire.verification_uri_complete : wire.verification_uri,
 			userCode: wire.user_code,
 			waitToken: () => tokenPromise,
 			cancel: () => {
@@ -1107,7 +1108,8 @@ const PROVIDER_IDS = [
 	"claude",
 	"grok",
 	"copilot",
-	"antigravity"
+	"antigravity",
+	"muse"
 ];
 /**
 * The stable identity of one session's account: Codex keys on workspace AND
@@ -1143,6 +1145,7 @@ function accountKeyOf(provider, session) {
 		case "grok": return session.account ?? tokenHash(session.refreshToken);
 		case "antigravity": return session.account ?? tokenHash(session.refreshToken);
 		case "copilot": return session.account ?? tokenHash(session.refreshToken);
+		case "muse": return session.authMode === "api_key" ? `api-key-${createHash("sha256").update(session.accessToken).digest("hex").slice(0, 16)}` : session.account ?? tokenHash(session.refreshToken);
 	}
 }
 function nonEmpty(value) {
@@ -1528,6 +1531,7 @@ const SUBSCRIPTIONS_AUTH_ENDPOINTS = [
 	"status",
 	"statusAccounts",
 	"login",
+	"loginApiKey",
 	"manual",
 	"cancel",
 	"logout",
@@ -1919,6 +1923,18 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
 		case "login": {
 			const provider = readProvider(payload);
 			return ok(await controller.login(provider, readLoginMethod(payload, provider)));
+		}
+		case "loginApiKey": {
+			const provider = readProvider(payload);
+			if (provider !== "muse") throw new BadRequest("API key login is only supported for muse");
+			const apiKey = readString(payload, "apiKey");
+			let label;
+			if (payload.label !== void 0) {
+				if (typeof payload.label !== "string") throw new BadRequest("payload.label must be a string when present");
+				label = payload.label;
+			}
+			await controller.loginApiKey(provider, apiKey, label, signal);
+			return ok({ ok: true });
 		}
 		case "manual": {
 			const provider = readProvider(payload);
@@ -12297,7 +12313,8 @@ const PROVIDER_TOOLS = {
 		"x_search"
 	],
 	copilot: [],
-	antigravity: []
+	antigravity: [],
+	muse: []
 };
 /** Mirrors `PromptCacheTtl` in translate/anthropic.ts; kept here so the client bundle needs no translate import. */
 const PROMPT_CACHE_TTLS = ["5m", "1h"];
@@ -12608,7 +12625,8 @@ const providerIdSchema = z.union([
 	"claude",
 	"grok",
 	"copilot",
-	"antigravity"
+	"antigravity",
+	"muse"
 ]);
 const modelEntrySchema = z.object({
 	id: z.string().required(),
@@ -12629,7 +12647,8 @@ const Config = z.object({
 		"claude",
 		"grok",
 		"copilot",
-		"antigravity"
+		"antigravity",
+		"muse"
 	]),
 	codexClientVersion: z.string(),
 	streamIdleTimeoutMs: z.number().min(1).default(DEFAULT_STREAM_IDLE_TIMEOUT_MS),
@@ -12644,7 +12663,8 @@ const Config = z.object({
 		claude: z.array(modelEntrySchema),
 		grok: z.array(modelEntrySchema),
 		copilot: z.array(modelEntrySchema),
-		antigravity: z.array(modelEntrySchema)
+		antigravity: z.array(modelEntrySchema),
+		muse: z.array(modelEntrySchema)
 	}),
 	antigravity: z.object({
 		clientId: z.string(),
@@ -12771,7 +12791,8 @@ const DEFAULT_MODELS = {
 			name: "Claude Opus 4.6 Thinking",
 			inputModalities: ["text", "image"]
 		}
-	]
+	],
+	muse: MUSE_DEFAULT_MODELS
 };
 /** Validate and detach the model catalog for every provider. */
 function resolveCatalog(models) {
@@ -12784,7 +12805,8 @@ function resolveCatalog(models) {
 		claude: resolve$1("claude"),
 		grok: resolve$1("grok"),
 		copilot: resolve$1("copilot"),
-		antigravity: resolve$1("antigravity")
+		antigravity: resolve$1("antigravity"),
+		muse: resolve$1("muse")
 	};
 }
 /** The display account of a stored session, for the status endpoint. */
@@ -12799,6 +12821,7 @@ function accountOf(provider, session) {
 		case "grok": return session.account;
 		case "copilot": return session.account;
 		case "antigravity": return session.account;
+		case "muse": return session.account;
 	}
 }
 /** The plan name a stored session carries, when the provider told us. */
@@ -12808,6 +12831,7 @@ function planOf(provider, session) {
 		case "claude": return session.subscriptionType;
 		case "grok": return;
 		case "copilot": return;
+		case "muse": return session.plan;
 	}
 }
 /**
@@ -12956,7 +12980,7 @@ var SubscriptionsAuthController = class {
 				return {
 					key,
 					isDefault: index === 0,
-					expiresAt: session.expiresAt,
+					...session.authMode === "api_key" ? {} : { expiresAt: session.expiresAt },
 					...account === void 0 ? {} : { account },
 					...plan === void 0 ? {} : { plan }
 				};
@@ -12993,7 +13017,7 @@ var SubscriptionsAuthController = class {
 				return {
 					key,
 					isDefault: index === 0,
-					expiresAt: session.expiresAt,
+					...session.authMode === "api_key" ? {} : { expiresAt: session.expiresAt },
 					...account === void 0 ? {} : { account },
 					...plan === void 0 ? {} : { plan }
 				};
@@ -13027,10 +13051,10 @@ var SubscriptionsAuthController = class {
 			this.completions.set("claude", this.complete("claude", attempt$1, this.claim("claude")));
 			return { authorizeUrl: attempt$1.authorizeUrl };
 		}
-		if (provider === "copilot") {
-			const attempt$1 = await this.deviceFlows.start(provider, copilotDeviceFlow());
+		if (provider === "copilot" || provider === "muse") {
+			const attempt$1 = await this.deviceFlows.start(provider, provider === "muse" ? museDeviceFlow(proxiedFetch) : copilotDeviceFlow());
 			this.beginFinalizing(provider);
-			this.completeDevice(provider, attempt$1);
+			this.completeDevice(provider, attempt$1, this.claim(provider));
 			return {
 				authorizeUrl: attempt$1.verificationUrl,
 				userCode: attempt$1.userCode
@@ -13041,6 +13065,15 @@ var SubscriptionsAuthController = class {
 		this.beginFinalizing(provider);
 		this.completions.set(provider, this.complete(provider, attempt, this.claim(provider)));
 		return { authorizeUrl: attempt.authorizeUrl };
+	}
+	async loginApiKey(provider, apiKey, label, signal) {
+		if (provider !== "muse") throw new BadRequest(`API key login is not supported for ${provider}`);
+		const session = await createMuseApiKeySession(apiKey, label, proxiedFetch, signal);
+		this.claim(provider);
+		this.deviceFlows.pending(provider)?.cancel();
+		await this.persist(provider, session);
+		this.lastError.delete(provider);
+		this.onAuthChanged(provider, accountKeyOf(provider, session));
 	}
 	/**
 	* Take ownership of a provider's session, superseding every older claim.
@@ -13073,14 +13106,17 @@ var SubscriptionsAuthController = class {
 			this.endFinalizing(provider);
 		}
 	}
-	/** Drive one device-flow attempt to a stored session (the copilot path of {@link complete}). */
-	async completeDevice(provider, attempt) {
+	/** Drive one device-flow attempt to a stored session (the copilot/muse path of {@link complete}). */
+	async completeDevice(provider, attempt, claim) {
 		try {
-			const session = await completeCopilotLogin(await attempt.waitToken());
+			const token = await attempt.waitToken();
+			const session = provider === "muse" ? await completeMuseLogin(token, proxiedFetch) : await completeCopilotLogin(token);
+			if (claim !== void 0 && this.claims.get(provider) !== claim) return;
 			await this.persist(provider, session);
 			this.lastError.delete(provider);
 			this.onAuthChanged(provider, accountKeyOf(provider, session));
 		} catch (error) {
+			if (claim !== void 0 && this.claims.get(provider) !== claim) return;
 			if (!(error instanceof Error && error.message === "login cancelled")) this.lastError.set(provider, errorChain(error));
 		} finally {
 			this.endFinalizing(provider);
@@ -13093,6 +13129,7 @@ var SubscriptionsAuthController = class {
 			case "claude": return exchangeClaudeCode(code, attempt.pkce.verifier, attempt.redirectUri, attempt.state);
 			case "grok": return exchangeGrokCode(code, attempt.pkce.verifier, attempt.redirectUri, attempt.pkce.challenge);
 			case "copilot": return Promise.reject(/* @__PURE__ */ new Error("copilot uses the device flow; no authorization code to exchange"));
+			case "muse": return Promise.reject(/* @__PURE__ */ new Error("muse uses the device flow or API key; no authorization code to exchange"));
 			case "antigravity": return exchangeAntigravityCode(code, attempt.pkce.verifier, attempt.redirectUri, resolveAntigravityOAuthConfig(this.antigravityConfig), this.antigravityConfig);
 		}
 	}
@@ -13459,6 +13496,68 @@ function apply(ctx, config) {
 			installAdapterRecovery(ctx, onWarn);
 			break;
 		}
+		case "muse": {
+			const tokens = new AccountTokenManager({
+				provider: "muse",
+				displayName: "Muse",
+				makeOptions: () => ({
+					preemptMs: MUSE_PREEMPT_MS,
+					refresh: (session) => refreshMuse(session, proxiedFetch),
+					isPermanent: isMusePermanentRefreshError
+				}),
+				onAccountRemoved: (account) => {
+					authChanged("muse", account);
+				}
+			});
+			accountTokens.set("muse", tokens);
+			usageFetchers.muse = async (account, signal) => fetchMuseUsage(await tokens.session(account), proxiedFetch, signal);
+			const MuseAdapter = createMuseAdapterClass({
+				LlmAdapter,
+				LlmError,
+				EMPTY_RESPONSE_CODE,
+				ModelCatalogCache,
+				ReasoningEffortId,
+				attributionHeaders,
+				discoverAcrossAccounts,
+				discoverOrRetryAuth,
+				errorChain,
+				httpLlmError,
+				idleWatchdog,
+				isDiscoveryAborted,
+				isMissingOrInvalidCredential,
+				jsonBody,
+				mapFetchFailure,
+				mergeReasoning,
+				proxiedFetch,
+				resetFromFields,
+				resolveImages,
+				streamResponses,
+				subscriptionRetryPolicy,
+				toResponsesInput,
+				toResponsesTools,
+				unionAccountCatalogs,
+				DEFAULT_RETRY,
+				DEFAULT_RATE_LIMIT_WAIT,
+				DISCOVERY_TIMEOUT_MS
+			});
+			const adapter = new MuseAdapter({
+				models: catalog.muse,
+				streamIdleTimeoutMs,
+				rateLimit,
+				tokens,
+				discovery: !overridden.has("muse"),
+				onWarn,
+				resolveAttachments,
+				catalogStore: catalogStore("muse"),
+				onCatalogChanged: catalogChanged,
+				accountCatalogStore: (account) => accountCatalogStore("muse", account),
+				defaultEffortOf: (model) => defaultEffortOf("muse", model),
+				pool: () => poolAdapter
+			});
+			adapters.set("muse", adapter);
+			handles.set("muse", register("muse", adapter));
+			break;
+		}
 	}
 	const poolConfig = config.pool;
 	const autoAccounts = poolConfig?.autoAccounts ?? poolConfig?.autoFamilies ?? true;
@@ -13476,6 +13575,10 @@ function apply(ctx, config) {
 				case "grok": {
 					const tokens = grokTokens;
 					return tokens === void 0 ? void 0 : async () => fetchGrokUsage(await tokens.session(account), proxiedFetch, AbortSignal.timeout(POOL_USAGE_TIMEOUT_MS));
+				}
+				case "muse": {
+					const fetcher = usageFetchers.muse;
+					return fetcher === void 0 ? void 0 : () => fetcher(account, AbortSignal.timeout(POOL_USAGE_TIMEOUT_MS));
 				}
 				case "antigravity": return async () => ({
 					supported: true,
