@@ -176,4 +176,31 @@ test('subagent section exposes independent named groups and role-specific resets
   assert.deepEqual(nodes.filter(n=>n.type==='legend').map(n=>n.children[0]),['primaryLabel','fallbackLabel']);
   const pickers=nodes.filter(n=>n.type===Picker);assert.deepEqual(pickers.map(n=>n.props.directory.getSnapshot().current),[primary,fallback]);
   await pickers[1].props.set(null);assert.deepEqual(calls.at(-1).payload,{sessionId:'test',role:'fallback',selection:null});
+  const tabs=nodes.filter(n=>n.props?.role==='tab');assert.deepEqual(tabs.map(n=>n.props['data-spig-subagent-scope']),['session','global']);
+});
+
+test('subagent section switches to global scope and shows profile default status in session scope', async () => {
+  const h=(type,props,...children)=>({type,props:props??{},children});
+  const effects=[];
+  let scopeState;
+  const react={createElement:h,Fragment:'fragment',useEffect:fn=>effects.push(fn),useMemo:f=>f(),useSyncExternalStore:(_,get)=>get(),
+    useState:init=>{ if (scopeState===undefined) scopeState=init; return [scopeState, next=>{ scopeState=next; }]; }};
+  const factory=new Function(`${source('src/client/subagent-selection-client.js')}\nreturn createSubagentSelectionClient;`)();
+  const Picker=()=>null;
+  const mod=factory(()=>react,()=>{},()=>{}, {SettingsPicker:Picker});
+  const calls=[]; const globalRoute={provider:'p',model:'g'};
+  const connection={rpc:{async call(_,method,payload){calls.push({method,payload});return {ok:true,value:{selection:null,fallback:null,global:globalRoute,globalFallback:null,supported:true}};}}};
+  const locale={bind:()=>key=>key, resolveText:x=>x,getSnapshot:()=>null};
+  const ctx={locale,get:k=>k==='locale'?locale:undefined};
+  function render(){ const nodes=[];function visit(n){if(Array.isArray(n))return n.forEach(visit);if(!n?.type)return;nodes.push(n);if(typeof n.type==='function'){if(n.type!==Picker)visit(n.type(n.props));}else visit(n.children);}visit(mod.Section({ctx,connection,useSessions:()=> 'test'}));return nodes; }
+  render(); effects.splice(0).forEach(f=>f()); await new Promise(r=>setImmediate(r));
+  let nodes=render();
+  assert.ok(nodes.some(n=>n.props?.role==='status' && n.children[0]==='usingGlobal'), 'session tab shows usingGlobal when global default is set');
+  const globalTab=nodes.find(n=>n.props?.['data-spig-subagent-scope']==='global');
+  globalTab.props.onClick();
+  nodes=render();
+  const pickers=nodes.filter(n=>n.type===Picker);
+  assert.deepEqual(pickers[0].props.directory.getSnapshot().current, globalRoute);
+  await pickers[0].props.set({provider:'p',model:'m'});
+  assert.deepEqual(calls.at(-1).payload, {scope:'global',selection:{provider:'p',model:'m'}});
 });

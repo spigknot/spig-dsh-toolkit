@@ -281,12 +281,12 @@ test("only the browser owner can set a root selection and see the affected sessi
   assert.equal((await get(root.id, "unsigned")).error.code, "spig-subagent/forbidden");
   assert.equal(store.get(root.id), null);
   assert.deepEqual((await set({ sessionId: child.id, selection: deep })).value,
-    { rootSessionId: root.id, selection: deep, fallback: null, supported: true });
-  assert.deepEqual((await get(root.id)).value, { rootSessionId: root.id, selection: deep, fallback: null, supported: true });
-  assert.deepEqual((await get(other.id)).value, { rootSessionId: other.id, selection: null, fallback: null, supported: true });
+    { rootSessionId: root.id, selection: deep, fallback: null, global: null, globalFallback: null, supported: true });
+  assert.deepEqual((await get(root.id)).value, { rootSessionId: root.id, selection: deep, fallback: null, global: null, globalFallback: null, supported: true });
+  assert.deepEqual((await get(other.id)).value, { rootSessionId: other.id, selection: null, fallback: null, global: null, globalFallback: null, supported: true });
   assert.deepEqual(preflights, [deep]);
   unsupported.add(root.id);
-  assert.deepEqual((await get(child.id)).value, { rootSessionId: root.id, selection: deep, fallback: null, supported: false });
+  assert.deepEqual((await get(child.id)).value, { rootSessionId: root.id, selection: deep, fallback: null, global: null, globalFallback: null, supported: false });
   assert.equal((await set({ sessionId: child.id, selection: null })).error.code, "spig-subagent/session-unsupported");
   assert.deepEqual(store.get(root.id), deep);
   await host.dispose();
@@ -412,4 +412,63 @@ test("invalid saves remain rejected; an unavailable saved pin falls through at a
   await bridge.startActivation(request("spawn", root));
   assert.deepEqual(calls.map(spec => spec.agentOptions), [undefined]);
   assert.deepEqual(store.get(root.id), normal);
+});
+
+test("global profile default applies to sessions without overrides, respects session overrides, and chains fallbacks", async (t) => {
+  const third = { provider: "backup", model: "third" };
+  const fourth = { provider: "last", model: "fourth", reasoningEffort: "low" };
+  const checked = [];
+  const { root, other, store, bridge, calls, models, selections } = await installFixture(t, {
+    listModels(provider) {
+      checked.push(provider);
+      return models.get(provider) ?? [];
+    },
+  });
+  models.set(third.provider, [{ id: third.model }]);
+  models.set(fourth.provider, [{ id: fourth.model }]);
+
+  // Global default applies to any session without its own override.
+  await store.setGlobal(third);
+  await store.setGlobalFallback(fourth);
+  await bridge.startActivation(request("spawn", other));
+  assert.deepEqual(calls[0].agentOptions, { ...third, reasoningEffort: undefined });
+  assert.deepEqual(selections[0].selection, third);
+
+  // Orphaned session fallback without session primary does not override global default.
+  await store.setFallback(other.id, normal);
+  checked.length = 0;
+  await bridge.startActivation(request("spawn", other));
+  assert.deepEqual(checked, [third.provider]);
+  assert.deepEqual(calls[1].agentOptions, { ...third, reasoningEffort: undefined });
+
+  // Session override takes priority; when session primary + fallback fail, falls through to global -> globalFallback.
+  await store.set(root.id, deep);
+  await store.setFallback(root.id, normal);
+  models.delete(deep.provider);
+  models.delete(normal.provider);
+  models.delete(third.provider);
+  checked.length = 0;
+  await bridge.startActivation(request("fork", root));
+  assert.deepEqual(checked, [deep.provider, normal.provider, third.provider, fourth.provider]);
+  assert.deepEqual(calls[2].agentOptions, fourth);
+
+  // Identical session and global pins are deduplicated.
+  await store.set(root.id, third);
+  await store.setFallback(root.id, null);
+  checked.length = 0;
+  await bridge.startActivation(request("spawn", root));
+  assert.deepEqual(checked, [third.provider, fourth.provider]);
+
+  // Route conflict still applies when only global default is active.
+  const workflow = request("spawn", other, { agentOptions: { provider: "model-chosen", model: "model-chosen" } });
+  await assert.rejects(bridge.startActivation(workflow), { code: "spig-subagent/route-conflict" });
+
+  // Orphaned global fallback without global primary does not participate.
+  await store.setGlobal(null);
+  await store.set(other.id, null);
+  await store.setFallback(other.id, null);
+  checked.length = 0;
+  await bridge.startActivation(request("spawn", other));
+  assert.deepEqual(checked, []);
+  assert.equal(calls.at(-1).agentOptions, undefined);
 });

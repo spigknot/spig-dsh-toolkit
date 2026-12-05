@@ -6,6 +6,22 @@ import { registerSubagentSelectionRpc } from "./rpc.js";
 
 const LOCAL_BACKENDS = new Set(["spawn", "fork"]);
 
+function sameRoute(a, b) {
+  return a.provider === b.provider && a.model === b.model && a.reasoningEffort === b.reasoningEffort;
+}
+
+function buildCandidates(store, rootId) {
+  const sessionPrimary = store.get(rootId);
+  const sessionFallback = sessionPrimary ? (store.getFallback?.(rootId) ?? null) : null;
+  const globalPrimary = store.getGlobal?.() ?? null;
+  const globalFallback = globalPrimary ? (store.getGlobalFallback?.() ?? null) : null;
+  const candidates = [];
+  for (const candidate of [sessionPrimary, sessionFallback, globalPrimary, globalFallback]) {
+    if (candidate && !candidates.some((existing) => sameRoute(existing, candidate))) candidates.push(candidate);
+  }
+  return candidates;
+}
+
 export class SubagentSelectionError extends Error {
   constructor(code, message) {
     super(message);
@@ -91,17 +107,13 @@ export function installSubagentSelection(ctx, { store = new SubagentSelectionSto
       const provider = native.getProvider(spec.provider);
       if (!provider?.prepareContinuable) return native.startActivation(spec);
       const root = native.rootOf(spec.parent);
-      const primary = store.get(root.id);
-      if (primary === null) return native.startActivation(spec);
+      const candidates = buildCandidates(store, root.id);
+      if (candidates.length === 0) return native.startActivation(spec);
       if (["provider", "model", "reasoningEffort"].some((field) => spec.agentOptions?.[field] !== undefined)) {
         throw new SubagentSelectionError("route-conflict", "This session has a user-selected subagent model. Omit model and provider overrides from the delegation.");
       }
       const signal = AbortSignal.any([spec.signal, lifetime.signal]);
-      const fallback = store.getFallback?.(root.id);
       let selection;
-      const candidates = [primary];
-      if (fallback && (fallback.provider !== primary.provider || fallback.model !== primary.model
-        || fallback.reasoningEffort !== primary.reasoningEffort)) candidates.push(fallback);
       for (const candidate of candidates) {
         const attempt = linkedController(signal, admissionTimeoutMs);
         try {
@@ -144,16 +156,29 @@ export function installSubagentSelection(ctx, { store = new SubagentSelectionSto
     };
     const supports = (root) => root !== undefined
       && ctx.get("agentPresets")?.serviceFor(root, "subagents")?.spigSubagentRouting === true;
+    const globalView = () => ({
+      global: store.getGlobal?.() ?? null,
+      globalFallback: store.getGlobalFallback?.() ?? null,
+    });
     const view = (sessionId) => {
+      if (sessionId === undefined) {
+        return { selection: null, fallback: null, ...globalView(), supported: true };
+      }
       const root = rootFor(sessionId);
       const rootSessionId = root?.id ?? sessionId;
-      return { rootSessionId, selection: store.get(rootSessionId), fallback: store.getFallback(rootSessionId), supported: supports(root) };
+      return { rootSessionId, selection: store.get(rootSessionId), fallback: store.getFallback(rootSessionId), ...globalView(), supported: supports(root) };
     };
     registerSubagentSelectionRpc(ctx, connection, {
       view,
-      async change(sessionId, selection, requestSignal, role) {
+      async change(sessionId, selection, requestSignal, role, scope) {
         const signal = AbortSignal.any([requestSignal, lifetime.signal]);
         signal.throwIfAborted();
+        if (scope === "global") {
+          if (selection !== null) await validateRoute(llm, selection, signal);
+          if (role === "fallback") await store.setGlobalFallback(selection, signal);
+          else await store.setGlobal(selection, signal);
+          return view(sessionId);
+        }
         const root = rootFor(sessionId);
         if (!supports(root)) throw new SubagentSelectionError("session-unsupported", "This session is not using the Spig subagent composition. Open a session with a supported preset.");
         if (selection !== null) await validateRoute(llm, selection, signal);
@@ -162,7 +187,7 @@ export function installSubagentSelection(ctx, { store = new SubagentSelectionSto
         }
         if (role === "fallback") await store.setFallback(root.id, selection, signal);
         else await store.set(root.id, selection, signal);
-        return { rootSessionId: root.id, selection: store.get(root.id), fallback: store.getFallback(root.id), supported: true };
+        return { rootSessionId: root.id, selection: store.get(root.id), fallback: store.getFallback(root.id), ...globalView(), supported: true };
       },
     });
   }
