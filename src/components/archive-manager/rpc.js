@@ -14,6 +14,10 @@ export const ARCHIVE_METHODS = [
   'spig-archive.preparePurge',
   'spig-archive.confirmPurge',
   'spig-archive.unarchive',
+  'spig-archive.listSafe',
+  'spig-archive.moveToSafe',
+  'spig-archive.safeToArchive',
+  'spig-archive.safeUnarchive',
 ];
 
 function failure(code, message) {
@@ -49,6 +53,7 @@ function validate(method, p) {
     case 'spig-archive.capabilities':
     case 'spig-archive.projects':
     case 'spig-archive.listTrash':
+    case 'spig-archive.listSafe':
       return null;
     case 'spig-archive.listArchived':
       if (!isNonEmptyString(p.workspaceId)) return 'workspaceId must be a non-empty string';
@@ -62,6 +67,7 @@ function validate(method, p) {
       if (p.cursor !== undefined && typeof p.cursor !== 'string') return 'cursor must be a string';
       return null;
     case 'spig-archive.trash':
+    case 'spig-archive.moveToSafe':
       if (!isNonEmptyString(p.sessionId)) return 'sessionId must be a non-empty string';
       if (!isNonEmptyString(p.workspaceId)) return 'workspaceId must be a non-empty string';
       return null;
@@ -70,6 +76,8 @@ function validate(method, p) {
       return null;
     case 'spig-archive.restore':
     case 'spig-archive.preparePurge':
+    case 'spig-archive.safeToArchive':
+    case 'spig-archive.safeUnarchive':
       if (!isNonEmptyString(p.entryId)) return 'entryId must be a non-empty string';
       if (!Number.isSafeInteger(p.revision) || p.revision < 1) return 'revision must be a positive integer';
       return null;
@@ -96,6 +104,10 @@ const HANDLER_KEY = {
   'spig-archive.preparePurge': 'preparePurge',
   'spig-archive.confirmPurge': 'confirmPurge',
   'spig-archive.unarchive': 'unarchive',
+  'spig-archive.listSafe': 'listSafe',
+  'spig-archive.moveToSafe': 'moveToSafe',
+  'spig-archive.safeToArchive': 'safeToArchive',
+  'spig-archive.safeUnarchive': 'safeUnarchive',
 };
 
 export function registerArchiveManagerRpc(ctx, connection, host) {

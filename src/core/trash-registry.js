@@ -13,6 +13,10 @@ import { homedir } from 'node:os';
  * paths drop BEFORE opening any session body. This module is dependency-free
  * so Session Search can read the list without Archive Manager being mounted;
  * the list survives OFF, uninstall and downgrade (files are never emptied).
+ *
+ * The same store backs the Safe (`kind: 'safe'`): sessions the user must never
+ * lose are hidden from every search like trashed ones, but a Safe store has no
+ * delete path at all — preparePurge/confirmPurge always refuse.
  */
 export const TRASH_FORMAT = 1;
 export const PURGE_TOKEN_TTL_MS = 2 * 60_000;
@@ -25,19 +29,22 @@ export class TrashError extends Error {
   }
 }
 
-export function defaultTrashPath(dshHomePathFn) {
+function defaultStorePath(file, dshHomePathFn) {
   if (typeof dshHomePathFn === 'function') {
-    try { return dshHomePathFn('plugins', 'spig-dsh-toolkit', 'archive-trash.json'); } catch {}
+    try { return dshHomePathFn('plugins', 'spig-dsh-toolkit', file); } catch {}
   }
   const base = process.env.DSH_HOME?.trim() ? process.env.DSH_HOME.trim() : join(homedir(), '.dsh');
-  return join(base, 'plugins', 'spig-dsh-toolkit', 'archive-trash.json');
+  return join(base, 'plugins', 'spig-dsh-toolkit', file);
 }
+
+export function defaultTrashPath(dshHomePathFn) { return defaultStorePath('archive-trash.json', dshHomePathFn); }
+export function defaultSafePath(dshHomePathFn) { return defaultStorePath('archive-safe.json', dshHomePathFn); }
 
 function validEntry(e) {
   return e && typeof e === 'object'
     && typeof e.entryId === 'string' && e.entryId.length > 0
     && typeof e.sessionId === 'string' && e.sessionId.length > 0
-    && (e.state === 'trash' || e.state === 'purged')
+    && (e.state === 'trash' || e.state === 'purged' || e.state === 'safe')
     && Number.isSafeInteger(e.revision);
 }
 
@@ -70,8 +77,11 @@ export function readHiddenSessionIds(filePath) {
 }
 
 export class TrashStore {
-  constructor({ filePath, now = () => Date.now(), onWarn } = {}) {
-    this.filePath = filePath ?? defaultTrashPath();
+  constructor({ filePath, kind = 'trash', now = () => Date.now(), onWarn } = {}) {
+    if (kind !== 'trash' && kind !== 'safe') throw new TypeError('kind must be trash or safe');
+    this.kind = kind;
+    this.label = kind === 'safe' ? 'Safe' : 'trash';
+    this.filePath = filePath ?? (kind === 'safe' ? defaultSafePath() : defaultTrashPath());
     this.now = now;
     this.onWarn = onWarn ?? ((m) => console.warn('[spig-dsh-toolkit:archive-manager]', m));
     this.tokens = new Map();
@@ -84,7 +94,7 @@ export class TrashStore {
     this.entries = [];
     let raw;
     try { raw = readFileSync(this.filePath, 'utf8'); } catch (error) {
-      if (error?.code !== 'ENOENT') this.onWarn(`trash unreadable: ${error?.code ?? 'error'}`);
+      if (error?.code !== 'ENOENT') this.onWarn(`${this.label} unreadable: ${error?.code ?? 'error'}`);
       return;
     }
     try {
@@ -93,7 +103,7 @@ export class TrashStore {
       this.entries = entries;
     } catch {
       this.corrupt = true;
-      this.onWarn('trash file is corrupt; listing nothing and refusing to overwrite it');
+      this.onWarn(`${this.label} file is corrupt; listing nothing and refusing to overwrite it`);
     }
   }
 
@@ -103,8 +113,8 @@ export class TrashStore {
 
   _mutate(fn) {
     const run = this._writes.then(async () => {
-      if (this.newer) throw new TrashError('archive/format-newer', 'The trash was written by a newer version; it is preserved read-only.');
-      if (this.corrupt) throw new TrashError('archive/corrupt', 'The trash file is corrupt and needs review; it was not modified.');
+      if (this.newer) throw new TrashError('archive/format-newer', `The ${this.label} was written by a newer version; it is preserved read-only.`);
+      if (this.corrupt) throw new TrashError('archive/corrupt', `The ${this.label} file is corrupt and needs review; it was not modified.`);
       const next = this.entries.map((e) => ({ ...e }));
       const result = fn(next);
       await this._persist(next);
@@ -124,7 +134,7 @@ export class TrashStore {
       await rename(tmp, this.filePath);
     } catch (error) {
       await rm(tmp, { force: true }).catch(() => {});
-      throw new TrashError('archive/write-failed', `The trash could not be saved (${error?.code ?? 'error'}).`);
+      throw new TrashError('archive/write-failed', `The ${this.label} could not be saved (${error?.code ?? 'error'}).`);
     }
   }
 
@@ -137,7 +147,7 @@ export class TrashStore {
         sessionId,
         workspaceId: typeof workspaceId === 'string' ? workspaceId : null,
         title: typeof title === 'string' ? title.slice(0, 300) : '',
-        state: 'trash',
+        state: this.kind,
         trashedAt: this.now(),
         revision: 1,
       };
@@ -158,7 +168,7 @@ export class TrashStore {
           sessionId: item.sessionId,
           workspaceId: typeof item.workspaceId === 'string' ? item.workspaceId : null,
           title: typeof item.title === 'string' ? item.title.slice(0, 300) : '',
-          state: 'trash',
+          state: this.kind,
           trashedAt: ts,
           revision: 1,
         };
@@ -172,7 +182,7 @@ export class TrashStore {
 
   _find(entries, entryId, revision) {
     const entry = entries.find((e) => e.entryId === entryId);
-    if (!entry) throw new TrashError('archive/not-found', 'This trash entry no longer exists.');
+    if (!entry) throw new TrashError('archive/not-found', `This ${this.label} entry no longer exists.`);
     if (entry.state === 'purged') throw new TrashError('archive/purged', 'This entry was removed permanently.');
     if (entry.revision !== revision) throw new TrashError('archive/stale', 'This entry changed; reload the list.');
     return entry;
@@ -187,6 +197,7 @@ export class TrashStore {
   }
 
   preparePurge({ entryId, revision, ttlMs = PURGE_TOKEN_TTL_MS }) {
+    if (this.kind === 'safe') throw new TrashError('archive/safe-no-delete', 'Sessions in the Safe cannot be deleted.');
     const entry = this._find(this.entries, entryId, revision);
     const token = randomBytes(18).toString('base64url');
     this.tokens.set(token, { entryId: entry.entryId, revision: entry.revision, expires: this.now() + ttlMs });
@@ -194,6 +205,7 @@ export class TrashStore {
   }
 
   confirmPurge({ token }) {
+    if (this.kind === 'safe') return Promise.reject(new TrashError('archive/safe-no-delete', 'Sessions in the Safe cannot be deleted.'));
     const grant = typeof token === 'string' ? this.tokens.get(token) : undefined;
     if (typeof token === 'string') this.tokens.delete(token);
     if (!grant || grant.expires < this.now()) {

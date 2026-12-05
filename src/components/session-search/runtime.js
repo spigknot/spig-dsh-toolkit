@@ -10,7 +10,8 @@ import {
   scanSessionRecords,
 } from './scan.js';
 import { SCAN_GLOBAL_METHOD, SCAN_SESSION_METHOD, registerSessionSearchRpc } from './rpc.js';
-import { defaultTrashPath, readHiddenSessionIds } from '../../core/trash-registry.js';
+import { dirname, join } from 'node:path';
+import { defaultSafePath, defaultTrashPath, readHiddenSessionIds } from '../../core/trash-registry.js';
 
 /**
  * Host runtime for the session-search component.
@@ -328,6 +329,8 @@ export async function installSessionSearch(ctx, overrides = {}) {
   const queryLib = overrides.queryLib
     ?? await ctx.loader.import('@deepseek-ai/dsh-session-query');
   const trashPath = overrides.trashPath ?? defaultTrashPath(overrides.dshHomePath);
+  // Trash and Safe sessions are both skipped before any body is opened.
+  const safePath = overrides.safePath ?? (overrides.trashPath ? join(dirname(overrides.trashPath), 'archive-safe.json') : defaultSafePath(overrides.dshHomePath));
   const lifetime = new AbortController();
   ctx.effect(() => () => {
     lifetime.abort(new Error('session-search was unloaded'));
@@ -340,7 +343,7 @@ export async function installSessionSearch(ctx, overrides = {}) {
     lifetimeSignal: lifetime.signal,
     // Read-only view of the Archive Manager trash file (no dependency on that
     // component being mounted; a missing/corrupt file hides nothing).
-    hiddenSessionIds: overrides.hiddenSessionIds ?? (() => readHiddenSessionIds(trashPath)),
+    hiddenSessionIds: overrides.hiddenSessionIds ?? (() => new Set([...readHiddenSessionIds(trashPath), ...readHiddenSessionIds(safePath)])),
   });
   registerSessionSearchRpc(ctx, connection, host);
   return host;
