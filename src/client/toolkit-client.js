@@ -36,6 +36,7 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
       allDisabledNote: "All components are currently disabled. The toolkit remains idle with no active hooks or providers.",
       buildMismatchWarning: "This browser tab is running a different client build than the host. Reload the tab to synchronize.",
       buildUnknown: "unknown",
+      noTabs: "No toolkit component with settings is active. Enable components in Plugins → Spig DSH Toolkit.",
     },
     "pt-BR": {
       nav: "Spig Toolkit",
@@ -62,6 +63,7 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
       allDisabledNote: "Todos os componentes estão desativados. O toolkit permanece ocioso sem hooks ou provedores ativos.",
       buildMismatchWarning: "Esta aba está rodando um build de cliente diferente do host. Recarregue a aba para sincronizar.",
       buildUnknown: "desconhecido",
+      noTabs: "Nenhum componente do toolkit com configurações está ativo. Ative componentes em Plugins → Spig DSH Toolkit.",
     },
   };
 
@@ -140,8 +142,21 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
     );
   }
 
+  // Component pages are tabs inside the single "Spig Toolkit" Settings entry.
+  const SECTION_TABS = {
+    "subscriptions": "subscriptions",
+    "spig-compaction-selector": "compaction",
+    "spig-subagent-selection": "subagent",
+    "spig-archive-manager": "archive",
+  };
+
   function openSettingsSection(sectionId) {
     if (typeof document === "undefined" || !sectionId) return;
+    const tab = SECTION_TABS[sectionId];
+    if (tab) {
+      lastSelectedTab = tab;
+      sectionId = "spig-toolkit";
+    }
     // This bundle slot has no openSettings callback. Only click the settings
     // shell's own navigation; never scan buttons in the plugin panel or chat.
     const navItems = document.querySelectorAll('[data-shortcut-modal="settings"] nav button');
@@ -267,7 +282,7 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
                   { style: { display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" } },
                   h("strong", { style: { fontSize: "14px" } }, textFor(component, "title")),
                   h(StatusBadge, { component, t }),
-                  component.active && component.settingsSectionId && h(
+                  component.active && SECTION_TABS[component.settingsSectionId] && h(
                     "button",
                     {
                       type: "button",
@@ -370,6 +385,87 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
     );
   }
 
+  /* Settings host: the single "Spig Toolkit" page and its inner tabs.          */
+  // Components register here instead of `settings.section`; disposing a
+  // component fork removes its tab, exactly like the old section lifetime.
+  function createSettingsTabs() {
+    let tabs = [];
+    const listeners = new Set();
+    const emit = () => { for (const listener of listeners) listener(); };
+    return {
+      getSnapshot: () => tabs,
+      subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+      register(tab) {
+        const entry = { ...tab };
+        tabs = [...tabs.filter(existing => existing.id !== entry.id), entry]
+          .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+        emit();
+        return () => {
+          if (!tabs.includes(entry)) return;
+          tabs = tabs.filter(existing => existing !== entry);
+          emit();
+        };
+      },
+    };
+  }
+
+  const TABS_CSS = `
+.spig-toolkit-tabs{overflow-x:auto;scrollbar-width:none;margin-bottom:12px;min-width:0}
+.spig-toolkit-tabs::-webkit-scrollbar{display:none}
+.spig-toolkit-tabs-track{display:flex;width:max-content;gap:6px;padding:4px 4px 10px}
+.spig-toolkit-tabs button{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;min-height:28px;padding:0 10px;border:0.5px solid var(--dsw-alias-border-l3, var(--dsw-alias-border-l2));border-radius:var(--dsw-radius-sm, 6px);background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:18px;white-space:nowrap;cursor:pointer;transition:background-color 120ms ease,border-color 120ms ease}
+.spig-toolkit-tabs button:hover{background:var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-bg-layer-3))}
+.spig-toolkit-tabs button[aria-selected="true"]{background:var(--dsw-alias-interactive-bg-active, var(--dsw-alias-bg-layer-3));border-color:var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary))}
+.spig-toolkit-tabs button:focus-visible{outline-offset:-2px}
+@media (prefers-reduced-motion: reduce){.spig-toolkit-tabs button{transition:none}}`;
+
+  let lastSelectedTab;
+  const labelOf = (tab) => typeof tab.label === "function" ? tab.label() : (tab.label ?? tab.id);
+
+  function ToolkitSettingsPage(props) {
+    const { tabs: registry, t, ...ownerProps } = props;
+    const [tabs, setTabs] = useState(registry.getSnapshot());
+    const [selected, setSelected] = useState(lastSelectedTab);
+    useEffect(() => {
+      setTabs(registry.getSnapshot());
+      return registry.subscribe(() => setTabs(registry.getSnapshot()));
+    }, [registry]);
+    const active = tabs.find(tab => tab.id === selected) ?? tabs[0];
+    const select = (id) => { lastSelectedTab = id; setSelected(id); };
+    const prefix = "spig-toolkit-settings";
+    return h("div", { "data-spig-toolkit-settings": "", style: { minWidth: 0 } },
+      h("style", null, TABS_CSS),
+      tabs.length === 0
+        ? h("p", { style: { margin: 0, fontSize: "13px", opacity: 0.75 } }, t("noTabs"))
+        : h("div", { className: "spig-toolkit-tabs", role: "tablist", "aria-label": t("nav") },
+          h("div", { className: "spig-toolkit-tabs-track", role: "presentation" },
+            ...tabs.map((tab, index) => h("button", {
+              key: tab.id, type: "button", role: "tab",
+              id: `${prefix}-tab-${tab.id}`, "aria-controls": `${prefix}-panel-${tab.id}`,
+              "aria-selected": active?.id === tab.id, tabIndex: active?.id === tab.id ? 0 : -1,
+              "data-spig-toolkit-tab": tab.id,
+              onClick: () => select(tab.id),
+              onKeyDown: (event) => {
+                let next = index;
+                if (event.key === "ArrowRight") next = (index + 1) % tabs.length;
+                else if (event.key === "ArrowLeft") next = (index + tabs.length - 1) % tabs.length;
+                else if (event.key === "Home") next = 0;
+                else if (event.key === "End") next = tabs.length - 1;
+                else return;
+                event.preventDefault();
+                select(tabs[next].id);
+                event.currentTarget.parentElement?.children[next]?.focus?.();
+              },
+            }, labelOf(tab))),
+          ),
+        ),
+      active && h("div", {
+        key: active.id, role: "tabpanel", id: `${prefix}-panel-${active.id}`,
+        "aria-labelledby": `${prefix}-tab-${active.id}`, style: { minWidth: 0 },
+      }, h(active.component, { ...ownerProps, ...(active.inject?.() ?? {}) })),
+    );
+  }
+
   function compareClientIdentity(host, client) {
     const hasHost = typeof host?.buildId === "string" && host.buildId.length > 0;
     const hasClient = typeof client?.buildId === "string" && client.buildId.length > 0;
@@ -380,7 +476,9 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
     return { status: "matched", match: true, action: "none" };
   }
 
-  function createToolkitClientController(ctx, connection) {
+  function createToolkitClientController(ctx, connection, settingsTabs = createSettingsTabs()) {
+    // Second argument of every component's apply: where its settings page goes.
+    const settingsHost = Object.freeze({ registerSettingsTab: (tab) => settingsTabs.register(tab) });
     let components = [];
     let hostIdentity = null;
     let requestNumber = 0;
@@ -455,7 +553,7 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
                 inject: mod.inject ?? [],
                 apply: (subCtx) => comp.id === "thinking-provider"
                   ? (mod.mountSelectorLocale(subCtx), mod.apply(subCtx, { sharedLocale: true }))
-                  : mod.apply(subCtx),
+                  : mod.apply(subCtx, settingsHost),
               });
               clientForks.set(comp.id, fork);
             }
@@ -522,6 +620,7 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
     };
 
     return {
+      settingsTabs,
       getComponents: () => components,
       getDiagnostics: () => ({
         host: hostIdentity,
@@ -546,6 +645,15 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
     const controller = createToolkitClientController(ctx, connection);
 
     ctx.effect(() => () => controller.disposeAll(), "spig-dsh-toolkit: client component forks");
+
+    // The toolkit owns exactly one Settings entry; component pages are its tabs.
+    ctx.slots.inject("settings.section", () => ctx.slots.register({
+      name: "settings.section",
+      id: "spig-toolkit",
+      order: 85,
+      label: () => t("nav"),
+      inject: () => ({ tabs: controller.settingsTabs, t }),
+    }, ToolkitSettingsPage));
 
     // Component toggles live in Plugins -> Spig DSH Toolkit
     ctx.slots.inject("plugins.bundle.config", () => ctx.slots.register({

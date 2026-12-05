@@ -6844,7 +6844,7 @@ const inject = [
 * constrained; registration depends on the slot through `slots.inject()`).
 * @param ctx - client root context.
 */
-function apply(ctx) {
+function apply(ctx, host) {
 	ctx.effect(() => ctx.locale.register(NS, {
 		zh,
 		en
@@ -6862,17 +6862,26 @@ function apply(ctx) {
 		rpc: connection.rpc,
 		t
 	});
-	ctx.slots.inject("settings.section", () => ctx.slots.register({
-		name: "settings.section",
+	if (host?.registerSettingsTab) ctx.effect(() => host.registerSettingsTab({
 		id: "subscriptions",
-		order: 90,
-		label: () => t("nav"),
-		inject: injected
-	}, SubscriptionsSection));
-	ctx.slots.inject("settings.section.icon", () => ctx.slots.register({
-		name: "settings.section.icon",
-		id: "subscriptions"
-	}, SubscriptionNavIcon));
+		order: 10,
+		label: "Subscriptions",
+		inject: injected,
+		component: SubscriptionsSection
+	}), "dsh-plugin-subscriptions: toolkit settings tab");
+	else {
+		ctx.slots.inject("settings.section", () => ctx.slots.register({
+			name: "settings.section",
+			id: "subscriptions",
+			order: 90,
+			label: () => t("nav"),
+			inject: injected
+		}, SubscriptionsSection));
+		ctx.slots.inject("settings.section.icon", () => ctx.slots.register({
+			name: "settings.section.icon",
+			id: "subscriptions"
+		}, SubscriptionNavIcon));
+	}
 	const toolviewInjected = () => ({ load: createImageLoader(connection.rpc) });
 	ctx.slots.inject("tool.call.toolview", () => ctx.slots.register({
 		name: "tool.call.toolview",

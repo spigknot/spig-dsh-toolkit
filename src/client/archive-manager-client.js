@@ -537,9 +537,16 @@ function createArchiveManagerClient(require) {
     );
   }
 
-  function apply(ctx) {
+  function apply(ctx, host) {
     ctx.effect(() => ctx.locale.register(namespace, dictionaries), 'spig-dsh-toolkit: archive manager locale');
     const t = ctx.locale.bind(namespace);
+    if (host?.registerSettingsTab) {
+      ctx.effect(() => host.registerSettingsTab({
+        id: 'archive', order: 40, label: 'Archive',
+        inject: () => ({ ctx }), component: ArchiveManagerPanel,
+      }), 'spig-dsh-toolkit: archive settings tab');
+      return;
+    }
     ctx.slots.inject('settings.section', () => ctx.slots.register({
       name: 'settings.section', id: 'spig-archive-manager', order: 87,
       label: () => t('title'), inject: () => ({ ctx }),

@@ -30,7 +30,6 @@ test('subagent settings switch to the native model control when Thinking stops',
   });
   let compactionRenderer;
   let controller;
-  let sectionComponent;
   const connection = { rpc: { call: async () => ({ ok: true, value: { components: status, status: { components: status } } }) } };
   const stubCtx = { connection };
   const subCtxFor = () => ({
@@ -42,7 +41,6 @@ test('subagent settings switch to the native model control when Thinking stops',
   const slots = {
     inject(_key, fn) { fn(); },
     register(entry, component) {
-      if (entry && entry.id === 'spig-subagent-selection') sectionComponent = component;
       if (entry && entry.key === 'spig-dsh-toolkit') ({ controller } = entry.inject());
       return {};
     },
@@ -54,7 +52,9 @@ test('subagent settings switch to the native model control when Thinking stops',
     plugin: (def) => { def.apply(subCtxFor()); return { dispose() {} }; },
   });
   const renderPicker = () => {
-    const node = sectionComponent({ ctx: stubCtx, connection });
+    const tab = controller.settingsTabs.getSnapshot().find(entry => entry.id === 'subagent');
+    assert.equal(tab?.label, 'Subagent', 'subagent settings live in the toolkit tab');
+    const node = tab.component({ ctx: stubCtx, connection });
     return node.props.useThinking;
   };
   await controller.refresh();

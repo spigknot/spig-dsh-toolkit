@@ -505,7 +505,7 @@ test("generalApiVersion marker exposes the cleaned generation to the supervisor"
   assert.equal(generalConfigsComponent.hostPlugin.generalApiVersion, 2);
 });
 
-test("settingsGear shadows single settings.launcher at lower priority than default and restores native on toggle off", async () => {
+test("the settings gear is always on: it shadows settings.launcher at lower priority and unmounts with General Configs", async () => {
   const src = readFileSync(new URL("../src/client/general-configs-client.js", import.meta.url), "utf8");
   const sandbox = { console };
   vm.runInNewContext(`${src}\n__createGeneralConfigsClient = createGeneralConfigsClient;`, sandbox);
@@ -567,35 +567,16 @@ test("settingsGear shadows single settings.launcher at lower priority than defau
     };
   };
 
-  let current = { sidebarBottom: { sessionSearch: false, settingsGear: false } };
-  const connection = {
-    rpc: {
-      async call(_path, method, payload) {
-        if (method === "spig-general.get") return { ok: true, value: { settings: current } };
-        if (method === "spig-general.update") {
-          current = { sidebarBottom: { ...current.sidebarBottom, ...payload.sidebarBottom } };
-          return { ok: true, value: { settings: current } };
-        }
-        return { ok: true, value: {} };
-      },
-    },
-  };
-
+  // No toggle and no preference read: mounting General Configs shadows the
+  // native launcher; disposing the component restores it.
   const rootCtx = makeCtx();
-  const controller = mod.mountInToolkit(rootCtx, connection);
-  await controller.refresh();
-  assert.equal(singleEntries.length, 1);
-  assert.equal(singleEntries[0], nativeEntry);
-
-  await controller.update({ sidebarBottom: { settingsGear: true } });
+  assert.equal(mod.mountInToolkit(rootCtx), undefined);
   assert.equal(singleEntries.length, 2);
   assert.ok(singleEntries[0].priority < 0, "gear launcher must have priority < 0 so lowest-renders shadows native");
   assert.equal(singleEntries[0].id, undefined);
   assert.equal(singleEntries[0].order, undefined);
-
-  await controller.update({ sidebarBottom: { settingsGear: false } });
-  assert.equal(singleEntries.length, 1);
-  assert.equal(singleEntries[0], nativeEntry);
+  assert.ok(!/settingsGear|spig-general\.(get|update)|settings\.section/.test(src), "the gear has no toggle and General Configs no Settings page");
 
   rootCtx._dispose();
-});
+  assert.equal(singleEntries.length, 1);
+  assert.equal(singleEntries[0], nativeEntry);});

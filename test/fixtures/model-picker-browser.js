@@ -45,13 +45,17 @@
   client.apply(ctxFor());
   const controller=entries.get('spig-dsh-toolkit').entry.inject().controller;
   const ids=['spig-compaction-selector','spig-subagent-selection'];
+  const tabIds=['compaction','subagent'];
+  const tabOf=id=>controller.settingsTabs.getSnapshot().find(tab=>tab.id===id);
   let root;
   const mount=async()=>{
     if(root)root.unmount();root=require('react-dom/client').createRoot(document.querySelector('main'));
-    const panels=await Promise.all(ids.map(id=>wait(()=>entries.get(id),id+' registered without Config')));
-    require('react-dom').flushSync(()=>root.render(h(React.Fragment,null,...panels.map(({entry,C},i)=>{
-      assert(entry.name==='settings.section' && entry.order===86,'settings position: '+ids[i]);
-      return h('article',{id:ids[i],key:ids[i]},h(C,{...entry.inject(),useSessions:selector=>selector({byId:{s:{id:'s',retainedBy:{mainView:1}}}})}));
+    const host=entries.get('spig-toolkit')?.entry;
+    assert(host?.name==='settings.section' && host.order===85,'single toolkit settings entry');
+    assert(!entries.has('spig-compaction-selector') && !entries.has('spig-subagent-selection'),'components must not register their own settings entries');
+    const panels=await Promise.all(tabIds.map(id=>wait(()=>tabOf(id),id+' tab registered without Config')));
+    require('react-dom').flushSync(()=>root.render(h(React.Fragment,null,...panels.map((tab,i)=>{
+      return h('article',{id:ids[i],key:ids[i]},h(tab.component,{...tab.inject(),useSessions:selector=>selector({byId:{s:{id:'s',retainedBy:{mainView:1}}}})}));
     }))));
   };
   await mount();
@@ -84,9 +88,9 @@
   button(subPanel(),/^Save$/).click();
   await wait(()=>writes.length===2,'subagent fallback Save');
   assert(writes[1].method==='spig-subagent.set' && writes[1].payload.sessionId==='s' && writes[1].payload.role==='fallback' && writes[1].payload.selection.model==='beta' && writes[1].payload.selection.reasoningEffort==='high','wrong subagent fallback RPC');
-  const original=ids.map(id=>entries.get(id));
+  const original=tabIds.map(tabOf);
   await controller.setEnabled('thinking-provider',false);
-  assert(ids.every((id,i)=>entries.get(id)!==original[i]),'Thinking OFF did not remount both settings registrations');
+  assert(tabIds.every((id,i)=>tabOf(id)!==original[i]),'Thinking OFF did not remount both settings tabs');
   await mount();
   await wait(()=>comp() && subPanel(),'settings visible after remount');
   const nativeTrigger=box=>box.querySelector('button.spig-native-model-picker_trigger:not(:disabled)');

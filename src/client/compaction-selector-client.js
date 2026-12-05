@@ -921,7 +921,7 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
 
   const mountedContexts = new WeakSet();
 
-  function mountInToolkit(ctx, connection) {
+  function mountInToolkit(ctx, connection, host) {
     if (mountedContexts.has(ctx)) return;
     mountedContexts.add(ctx);
     mountLocales(ctx);
@@ -951,17 +951,25 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
         return undefined;
       }
     };
-    ctx.slots.inject("settings.section", () => ctx.slots.register({
-      name: "settings.section",
-      id: "spig-compaction-selector",
-      order: 86,
-      label: () => t("nav"),
-      inject: () => ({ connection, t }),
-    }, function CompactionSelectorPage({ connection: conn, t: tt }) {
+    const CompactionSelectorPage = function CompactionSelectorPage({ connection: conn, t: tt }) {
       const React = require("react");
       const h = React.createElement;
       return h(SelectorCard, { ctx, connection: conn, t: tt, sessionId: undefined });
-    }));
+    };
+    if (host?.registerSettingsTab) {
+      ctx.effect(() => host.registerSettingsTab({
+        id: "compaction", order: 20, label: "Compaction",
+        inject: () => ({ connection, t }), component: CompactionSelectorPage,
+      }), "spig-dsh-toolkit: compaction settings tab");
+    } else {
+      ctx.slots.inject("settings.section", () => ctx.slots.register({
+        name: "settings.section",
+        id: "spig-compaction-selector",
+        order: 86,
+        label: () => t("nav"),
+        inject: () => ({ connection, t }),
+      }, CompactionSelectorPage));
+    }
     ctx.slots.inject("conversation.chat.turnTail", () => ctx.slots.register({
       name: "conversation.chat.turnTail",
       id: "compaction-notice",
@@ -1000,8 +1008,8 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
     CompactionChatNotice,
     mountLocales,
     mountInToolkit,
-    apply(ctx) {
-      mountInToolkit(ctx, ctx.get("connection"));
+    apply(ctx, host) {
+      mountInToolkit(ctx, ctx.get("connection"), host);
     },
   };
 }

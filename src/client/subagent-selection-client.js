@@ -713,9 +713,16 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
     return useThinking || ModelSelect ? require("react").createElement(LocalizedSection, { ...props, useThinking }) : null;
   }
 
-  function apply(ctx) {
+  function apply(ctx, host) {
     mountLocales(ctx);
     const t = ctx.locale.bind(namespace);
+    if (host?.registerSettingsTab) {
+      ctx.effect(() => host.registerSettingsTab({
+        id: "subagent", order: 30, label: "Subagent",
+        inject: () => ({ ctx, connection: ctx.get("connection") }), component: Section,
+      }), "spig-dsh-toolkit: subagent settings tab");
+      return;
+    }
     ctx.slots.inject("settings.section", () => ctx.slots.register({
       name: "settings.section", id: "spig-subagent-selection", order: 86,
       label: () => t("title"), inject: () => ({ ctx, connection: ctx.get("connection") }),

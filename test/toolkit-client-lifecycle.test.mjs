@@ -25,7 +25,7 @@ function harness(ids = [], pending = {}, overrides = {}) {
     const cleanups = [];
     const ctx = { locale, get: name => ({locale, connection})[name], effect(fn, label) { if (label?.startsWith('spig: ')) return; /* DOM-only search effects */ const off = fn(); if (off) cleanups.push(off); },
       slots: { inject: (_, cb) => ctx.effect(cb), register(options, component) {
-        const key = options.id ?? options.key; slots.set(key, {options, component}); return () => slots.delete(key);
+        const key = options.id ?? options.key ?? options.name; slots.set(key, {options, component}); return () => slots.delete(key);
       }}, plugin(def) { const child = context(); def.apply(child); cleanups.push(child.dispose); return child; },
       dispose() { while (cleanups.length) cleanups.pop()(); }, inject() {} };
     return ctx;
@@ -42,7 +42,8 @@ function harness(ids = [], pending = {}, overrides = {}) {
   }).apply(root);
   const list = slots.get('spig-dsh-toolkit');
   const {controller} = list.options.inject();
-  return { slots, locales, calls, list, resources, dispose: root.dispose, async status(...rows) {components = rows; await controller.refresh();} };
+  const tabs = () => controller.settingsTabs.getSnapshot().map(tab => tab.id);
+  return { slots, locales, calls, list, resources, tabs, dispose: root.dispose, async status(...rows) {components = rows; await controller.refresh();} };
 }
 
 test('the Installed page renders one switch for every registry row, including general settings', async () => {
@@ -61,7 +62,7 @@ test('the Installed page renders one switch for every registry row, including ge
   h.dispose();
 });
 
-test('new settings shortcuts target the matching settings navigation button, not a global label', async t => {
+test('settings shortcuts open the single toolkit entry, never a removed section', async t => {
   const h = harness();
   const clicked = [];
   const labels = ['Spig Toolkit', 'Modelo e raciocínio dos subagentes'];
@@ -80,7 +81,10 @@ test('new settings shortcuts target the matching settings navigation button, not
     }
   }
   clickLinks(h.list.component(h.list.options.inject()));
-  assert.deepEqual(clicked, labels);
+  // General Configs has no page anymore; the subagent shortcut opens the toolkit entry on its tab.
+  assert.deepEqual(clicked, ['Spig Toolkit']);
+  const page = h.slots.get('spig-toolkit');
+  assert.ok(page.component({...page.options.inject()}), 'toolkit page renders');
 });
 
 function deferred() { let resolve; const promise = new Promise(r => {resolve = r;}); return {promise, resolve}; }
@@ -92,20 +96,36 @@ test('a late status response cannot reactivate a component after a newer snapsho
     if (dispose) h.dispose(); else await h.status();
     slow.resolve({ok:true, value:{components:[active('general-configs')]}});
     await tick();
-    assert.ok(!h.slots.has('spig-toolkit'));
+    assert.ok(!h.slots.has('settings.launcher'));
     h.dispose();
   }
 });
 
-test('a late settings read cannot reinstall the gear after general configs is disabled', async () => {
-  const slow = deferred();
-  const h = harness([], {'spig-general.get': [slow.promise]});
+test('the settings gear has no toggle: it follows General Configs and never reads a preference', async () => {
+  const h = harness();
   await h.status(active('general-configs'));
+  assert.ok(h.slots.has('settings.launcher'), 'gear is always on while General Configs is active');
+  assert.equal(h.slots.get('settings.launcher').options.priority, -100);
   await h.status();
-  slow.resolve({ok:true,value:{settings:{sidebarBottom:{settingsGear:true}}}});
-  await tick();
-  assert.deepEqual([...h.slots.keys()], ['spig-dsh-toolkit']);
+  assert.deepEqual([...h.slots.keys()].sort(), ['spig-dsh-toolkit', 'spig-toolkit']);
+  assert.equal(h.calls.includes('spig-general.get'), false);
   h.dispose();
+});
+
+test('the toolkit owns one Settings entry whose tabs follow active components in a fixed order', async () => {
+  const h = harness();
+  const section = h.slots.get('spig-toolkit');
+  assert.equal(section.options.name, 'settings.section');
+  assert.deepEqual(h.tabs(), []);
+  const archive = {apply(ctx, host) { ctx.effect(() => host.registerSettingsTab({id: 'archive', order: 40, label: 'Archive', component: () => null})); }};
+  const compaction = {apply(ctx, host) { ctx.effect(() => host.registerSettingsTab({id: 'compaction', order: 20, label: 'Compaction', component: () => null})); }};
+  const h2 = harness([], {}, {'archive-manager': () => archive, 'compaction-selector': () => compaction});
+  await h2.status(active('archive-manager'), active('subagent-selection'), active('compaction-selector'));
+  assert.deepEqual(h2.tabs(), ['compaction', 'subagent', 'archive']);
+  assert.ok(![...h2.slots.values()].some(entry => entry.options.name === 'settings.section' && entry.options.id !== 'spig-toolkit'), 'no component registers its own Settings entry');
+  await h2.status(active('archive-manager'));
+  assert.deepEqual(h2.tabs(), ['archive']);
+  h.dispose(); h2.dispose();
 });
 
 test('the independent search client mounts once and tears down without general configs', async () => {
@@ -137,19 +157,19 @@ test('suppress only the adjacent healthy, sole toolkit orchestrator row in its o
 test('optional settings and selector locales follow active components independently', async () => {
   const h = harness();
   await h.status();
-  assert.deepEqual([...h.slots.keys()], ['spig-dsh-toolkit']);
+  assert.deepEqual([...h.slots.keys()].sort(), ['spig-dsh-toolkit', 'spig-toolkit']);
   assert.equal(h.calls.includes('spig-general.get'), false);
   assert.deepEqual([...h.locales], ['settings.spigToolkit']);
   await h.status(active('subagent-selection'));
-  assert.ok(h.slots.has('spig-subagent-selection'));
+  assert.deepEqual(h.tabs(), ['subagent']);
   assert.ok(!h.locales.has('selector'));
-  assert.ok(!h.slots.has('spig-toolkit'));
+  assert.ok(!h.slots.has('settings.launcher'));
   await h.status(active('thinking-provider'), active('subagent-selection'), active('general-configs'));
   assert.deepEqual(h.resources, ['composer']);
-  assert.ok(h.slots.has('spig-toolkit'));
+  assert.ok(h.slots.has('settings.launcher'));
   await h.status(active('thinking-provider'));
-  assert.ok(!h.slots.has('spig-subagent-selection'));
-  assert.ok(!h.slots.has('spig-toolkit'));
+  assert.deepEqual(h.tabs(), []);
+  assert.ok(!h.slots.has('settings.launcher'));
   assert.ok(h.locales.has('selector'));
   await h.status({...active('thinking-provider'), conflict: {message:'duplicate'}});
   assert.deepEqual(h.resources, []);
@@ -225,7 +245,7 @@ test('disabled Thinking factory is not loaded for native settings pickers', asyn
   const h=harness([],{}, {'thinking-provider':()=>{loads++;throw new Error('optional module unavailable');}});
   await h.status(active('subagent-selection'),active('general-configs'));
   assert.equal(loads,0);
-  assert.ok(h.slots.has('spig-subagent-selection'));
-  assert.ok(h.slots.has('spig-toolkit'));
+  assert.deepEqual(h.tabs(), ['subagent']);
+  assert.ok(h.slots.has('settings.launcher'));
   h.dispose();
 });
