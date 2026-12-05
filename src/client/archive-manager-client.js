@@ -53,14 +53,9 @@ function createArchiveManagerClient(require) {
       confirmAction: 'Remove forever',
       cancel: 'Cancel',
       errorPrefix: 'Error: {error}',
-      tabSafe: 'Safe',
       safeNote: 'Safe: important conversations kept out of every search. They can never be deleted here.',
       emptySafe: 'The Safe is empty.',
-      moveToSafe: 'Move to Safe',
-      movingToSafe: 'Saving…',
       movedToSafe: 'Moved to the Safe.',
-      moveToArchive: 'Move to archive',
-      movingToArchive: 'Moving…',
       movedToArchive: 'Moved back to the archived list.',
     },
     pt: {
@@ -114,14 +109,9 @@ function createArchiveManagerClient(require) {
       confirmAction: 'Remover para sempre',
       cancel: 'Cancelar',
       errorPrefix: 'Erro: {error}',
-      tabSafe: 'Safe',
       safeNote: 'Safe: conversas importantes fora de todas as buscas. Aqui elas nunca podem ser excluídas.',
       emptySafe: 'O Safe está vazio.',
-      moveToSafe: 'Mover para o Safe',
-      movingToSafe: 'Guardando…',
       movedToSafe: 'Movida para o Safe.',
-      moveToArchive: 'Mover para o arquivo',
-      movingToArchive: 'Movendo…',
       movedToArchive: 'Devolvida à lista de arquivadas.',
     },
   };
@@ -164,6 +154,12 @@ function createArchiveManagerClient(require) {
   });
   // The Safe is the opposite of the trash: blue, protective, never destructive.
   const SAFE_BLUE = '#3b82f6';
+  // Safe labels stay in English in every locale.
+  const SAFE_LABELS = Object.freeze({
+    tabSafe: 'Safe', moveToSafe: 'Move to Safe', movingToSafe: 'Saving…',
+    moveToArchive: 'Move to archive', movingToArchive: 'Moving…',
+    safeUnarchive: 'Unarchive', safeUnarchiving: 'Unarchiving…',
+  });
   const safeBtnStyle = (disabled = false) => ({
     ...btnStyle(false, disabled),
     border: '1px solid rgba(59,130,246,0.45)', background: 'rgba(59,130,246,0.1)', color: SAFE_BLUE,
@@ -476,7 +472,7 @@ function createArchiveManagerClient(require) {
       h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
         h('button', { type: 'button', style: tabStyle(tab === 'archived'), disabled: busy, onClick: () => setTab('archived') }, t('tabArchived')),
         h('button', { type: 'button', style: tabStyle(tab === 'trash'), disabled: busy, onClick: () => setTab('trash') }, t('tabTrash')),
-        h('button', { type: 'button', 'data-spig-archive-tab': 'safe', style: tabStyle(tab === 'safe', SAFE_BLUE), disabled: busy, onClick: () => setTab('safe') }, t('tabSafe')),
+        h('button', { type: 'button', 'data-spig-archive-tab': 'safe', style: tabStyle(tab === 'safe', SAFE_BLUE), disabled: busy, onClick: () => setTab('safe') }, SAFE_LABELS.tabSafe),
         tab === 'archived' && h('label', { style: { display: 'flex', alignItems: 'center', gap: '6px', marginLeft: 'auto', fontSize: '12px' } },
           t('projectLabel'),
           h('select', {
@@ -572,7 +568,7 @@ function createArchiveManagerClient(require) {
                     rowBusy && busyRow.action === 'unarchive' ? t('unarchiving') : t('unarchive'),
                   ),
                   h('button', { type: 'button', 'data-spig-archive-action': 'move-to-safe', style: safeBtnStyle(busy), disabled: busy, onClick: () => void handleMoveToSafe(item) },
-                    rowBusy && busyRow.action === 'safe' ? t('movingToSafe') : t('moveToSafe'),
+                    rowBusy && busyRow.action === 'safe' ? SAFE_LABELS.movingToSafe : SAFE_LABELS.moveToSafe,
                   ),
                   h('button', { type: 'button', style: btnStyle(true, busy), disabled: busy, onClick: () => void handleTrash(item) },
                     rowBusy && busyRow.action === 'trash' ? t('movingToTrash') : t('moveToTrash'),
@@ -595,10 +591,10 @@ function createArchiveManagerClient(require) {
                 ),
                 h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
                   h('button', { type: 'button', 'data-spig-archive-action': 'safe-to-archive', style: btnStyle(false, busy), disabled: busy, onClick: () => void handleSafeToArchive(entry) },
-                    rowBusy && busyRow.action === 'toArchive' ? t('movingToArchive') : t('moveToArchive'),
+                    rowBusy && busyRow.action === 'toArchive' ? SAFE_LABELS.movingToArchive : SAFE_LABELS.moveToArchive,
                   ),
                   h('button', { type: 'button', 'data-spig-archive-action': 'safe-unarchive', style: btnStyle(false, busy), disabled: busy, onClick: () => void handleSafeUnarchive(entry) },
-                    rowBusy && busyRow.action === 'unarchive' ? t('unarchiving') : t('unarchive'),
+                    rowBusy && busyRow.action === 'unarchive' ? SAFE_LABELS.safeUnarchiving : SAFE_LABELS.safeUnarchive,
                   ),
                 ),
               );

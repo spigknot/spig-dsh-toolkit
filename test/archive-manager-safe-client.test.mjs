@@ -6,7 +6,7 @@ const source = readFileSync(new URL('../src/client/archive-manager-client.js', i
 const createArchiveManagerClient = new Function(`${source}\nreturn createArchiveManagerClient;`)();
 
 // A tiny hook runtime: enough state/effect semantics to drive one panel.
-function mountPanel(rpc) {
+function mountPanel(rpc, ctx) {
   const state = [];
   let cursor = 0;
   let effects = [];
@@ -28,7 +28,7 @@ function mountPanel(rpc) {
   const { ArchiveManagerPanel } = createArchiveManagerClient(() => react);
   const render = () => {
     cursor = 0;
-    const tree = ArchiveManagerPanel({ ctx: undefined, rpc });
+    const tree = ArchiveManagerPanel({ ctx, rpc });
     const run = effects; effects = [];
     for (const fn of run) fn();
     return tree;
@@ -45,7 +45,7 @@ function find(node, predicate, out = []) {
 const text = (node) => (node.children ?? []).map((c) => (typeof c === 'object' ? text(c) : String(c ?? ''))).join('');
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-test('the Safe tab is blue and its rows offer only Move to archive and Unarchive', async () => {
+for (const lang of ['en', 'pt']) test(`the Safe tab is blue and its rows offer only Move to archive and Unarchive in English (${lang})`, async () => {
   const calls = [];
   const safeEntry = { entryId: 'e1', sessionId: 's1', revision: 1, title: 'Keep me', projectTitle: 'Alpha', savedAt: 1 };
   const rpc = async (method, payload) => {
@@ -55,12 +55,15 @@ test('the Safe tab is blue and its rows offer only Move to archive and Unarchive
     if (method === 'spig-archive.listSafe') return { items: [safeEntry] };
     return {};
   };
-  const render = mountPanel(rpc);
+  // A real locale: the pt dictionary must not translate any Safe label.
+  const locale = { bind: () => (key) => lang === 'pt' && key === 'unarchive' ? 'Desarquivar' : undefined, subscribe: () => () => {}, getSnapshot: () => lang };
+  const render = mountPanel(rpc, { get: (k) => (k === 'locale' ? locale : undefined) });
   render(); await flush();
   let tree = render();
 
   const archivedRow = find(tree, (n) => n.props['data-spig-archive-action'] === 'move-to-safe');
   assert.equal(archivedRow.length, 1, 'archived rows offer Move to Safe');
+  assert.equal(text(archivedRow[0]), 'Move to Safe');
   const safeTab = find(tree, (n) => n.props['data-spig-archive-tab'] === 'safe')[0];
   assert.equal(text(safeTab), 'Safe');
   assert.equal(safeTab.props.style.color, '#3b82f6', 'the Safe label is blue');
