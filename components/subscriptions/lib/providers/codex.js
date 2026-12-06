@@ -914,12 +914,15 @@ export class CodexAdapter extends LlmAdapter {
     async *streamCore(options, account) {
         const watchdog = idleWatchdog(options.signal, this.options.streamIdleTimeoutMs);
         try {
-            let session = await this.options.tokens.session(account);
-            let response = await this.request(options, session, watchdog.signal);
+            // Bind credentials and tier entitlement to the same local account, including the 401 retry.
+            const key = account ?? await this.options.tokens.defaultAccount();
+            if (key === undefined) throw new LlmError('No Codex account is signed in', 'MISSING_CREDENTIAL');
+            let session = await this.options.tokens.session(key);
+            let response = await this.request(options, session, watchdog.signal, key);
             if (response.status === 401) {
-                // One forced refresh + retry on an unexpired-but-rejected token.
-                session = await this.options.tokens.session(account, true);
-                response = await this.request(options, session, watchdog.signal);
+                watchdog.signal.throwIfAborted();
+                session = await this.options.tokens.session(key, true);
+                response = await this.request(options, session, watchdog.signal, key);
             }
             if (!response.ok) {
                 throw await httpLlmError(response, 'codex API', {
@@ -939,10 +942,10 @@ export class CodexAdapter extends LlmAdapter {
             watchdog.stop();
         }
     }
-    async request(options, session, signal) {
+    async request(options, session, signal, account) {
         const messages = await resolveImages(projectCodexMessages(options.messages), this.options.resolveAttachments?.(), signal);
         const fast = this.options.speedFor !== undefined
-            && await this.options.speedFor(options.sessionId, options.model);
+            && await this.options.speedFor(options.sessionId, options.model, account);
         const body = codexRequestBody(options, toResponsesInput(messages, options.system), fast);
         return proxiedFetch(CODEX_API_URL, {
             method: 'POST',
