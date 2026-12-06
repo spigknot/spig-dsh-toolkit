@@ -186,6 +186,45 @@ test('subagent section exposes independent named groups and role-specific resets
   const tabs=nodes.filter(n=>n.props?.role==='tab');assert.deepEqual(tabs.map(n=>n.props['data-spig-subagent-scope']),['session','global']);
 });
 
+for (const thinking of [true, false]) test(`a new session shows the saved global fallback in the ${thinking ? 'Thinking' : 'native'} picker without saving a session override`, async () => {
+  const h = (type, props, ...children) => ({ type, props: props ?? {}, children });
+  const effects = [];
+  const react = { createElement: h, Fragment: 'fragment', useEffect: fn => effects.push(fn), useMemo: fn => fn(), useSyncExternalStore: (_, get) => get() };
+  const factory = new Function(`${source('src/client/subagent-selection-client.js')}\nreturn createSubagentSelectionClient;`)();
+  const Picker = () => null;
+  const mod = factory(() => react, () => {}, () => {}, { SettingsPicker: Picker });
+  const global = { provider: 'p', model: 'primary' };
+  const globalFallback = { provider: 'q', model: 'backup', reasoningEffort: 'high' };
+  const calls = [];
+  const connection = { rpc: { async call(_, method, payload) {
+    calls.push({ method, payload });
+    return { ok: true, value: { selection: null, fallback: null, global, globalFallback, supported: true } };
+  } } };
+  const locale = { bind: () => key => key, resolveText: text => text, getSnapshot: () => null };
+  const ctx = { locale, get: key => key === 'locale' ? locale : undefined };
+  function render() {
+    const nodes = [];
+    function visit(node) {
+      if (Array.isArray(node)) return node.forEach(visit);
+      if (!node?.type) return;
+      nodes.push(node);
+      if (typeof node.type !== 'function') visit(node.children);
+      else if (node.type !== Picker) visit(node.type(node.props));
+    }
+    visit(mod.Section({ ctx, connection, useSessions: () => 'new-session', useThinkingPicker: () => thinking }));
+    return nodes;
+  }
+  render(); effects.splice(0).forEach(run => run()); await new Promise(resolve => setImmediate(resolve));
+  const nodes = render();
+  const fallbackField = nodes.filter(node => node.type === 'fieldset')[1];
+  const picker = fallbackField.children.find(node => node?.type === Picker);
+  assert.equal(picker.props.useThinking, thinking);
+  assert.equal(fallbackField.children.find(node => node?.props.role === 'status').children[0], 'usingGlobal');
+  assert.deepEqual(picker.props.directory.getSnapshot().current, globalFallback);
+  assert.ok(!calls.some(call => call.method === 'spig-subagent.set'));
+  assert.ok(!fallbackField.children.some(node => node?.type === 'button'), 'an inherited fallback is not a local override to clear');
+});
+
 test('subagent section switches to global scope and shows profile default status in session scope', async () => {
   const h=(type,props,...children)=>({type,props:props??{},children});
   const effects=[];
