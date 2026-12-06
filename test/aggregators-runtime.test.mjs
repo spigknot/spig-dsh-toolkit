@@ -51,6 +51,30 @@ if (executable) {
       const url = String(typeof input === 'string' ? input : input.url);
       const auth = init.headers?.Authorization ?? init.headers?.authorization ?? '';
       const key = String(auth).replace(/^Bearer\s+/u, '');
+      if (url === 'https://auth.meta.com/oidc/device/authorization/') {
+        return Response.json({ device_code: 'fixture-device', user_code: 'TEST-CODE', verification_uri: 'https://auth.meta.com/device', interval: 0.01, expires_in: 60 });
+      }
+      if (url === 'https://auth.meta.com/oidc/device/token/') {
+        return Response.json({ access_token: 'dca:fixture-muse-device' });
+      }
+      if (url === 'https://api.meta.ai/muse-code/key') {
+        assert.equal(key, 'dca:fixture-muse-device');
+        return Response.json({ api_key: 'LLM|fixture-muse-oauth', is_subs_active: true, subs_usage: { weekly: { used_percent: 12 } } });
+      }
+      if (url === 'https://api.meta.ai/v1/models') {
+        assert.match(key, /^LLM\|fixture-muse-(?:oauth|api)$/u);
+        return Response.json({ data: [{ id: 'muse-spark-1.3-contributor' }] });
+      }
+      if (url === 'https://api.meta.ai/v1/responses') {
+        const { model, stream } = JSON.parse(init.body);
+        assert.equal(model, 'muse-spark-1.3-contributor');
+        assert.equal(stream, true);
+        inferences.push({ route: 'muse', key: redact(key), url });
+        return sse([
+          JSON.stringify({ type: 'response.output_text.delta', item_id: 'muse-item', delta: 'hello muse' }),
+          JSON.stringify({ type: 'response.completed', response: { output: [], usage: { input_tokens: 2, output_tokens: 2 } } }),
+        ]);
+      }
       if (url === 'https://api.commandcode.ai/provider/v1/models') {
         return Response.json({ object: 'list', data: [{ id: 'cmd-model', name: 'Cmd', context_length: 200_000, max_output_tokens: 8192, supported_endpoints: ['/chat/completions'] }] });
       }
@@ -112,7 +136,10 @@ if (executable) {
     fibers.push(fiber);
     await fiber;
 
-    const ids = (await ctx.llm.listProviders()).map((p) => p.id);
+    const providers = await ctx.llm.listProviders();
+    assert.equal(providers.find((p) => p.id === 'muse')?.name, 'Muse (Spig Toolkit)');
+    const ids = providers.map((p) => p.id);
+    assert.ok(!ids.includes('meta'), 'the standalone Meta route is not required');
     assert.ok(ids.includes('spig-commandcode'), `spig-commandcode mounted, got [${ids.join(', ')}]`);
     assert.ok(ids.includes('spig-opencode'), `spig-opencode mounted, got [${ids.join(', ')}]`);
 
@@ -185,6 +212,29 @@ if (executable) {
       }
       return { text, finish };
     };
+
+    const museLogin = await call('/api/subscriptions-auth.login', 'subscriptions-auth.login', { provider: 'muse' });
+    assert.equal(museLogin.userCode, 'TEST-CODE');
+    let museStatus;
+    for (let i = 0; i < 100; i++) {
+      museStatus = (await call('/api/subscriptions-auth.statusAccounts', 'subscriptions-auth.statusAccounts')).providers.muse;
+      if (museStatus.accounts.length || !museStatus.busy) break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    const museAccounts = museStatus.accounts;
+    assert.equal(museAccounts.length, 1, `Muse saves its own OAuth account: ${museStatus.detail ?? 'no error reported'}`);
+    const museQuota = await call('/api/subscriptions-auth.usage', 'subscriptions-auth.usage', { provider: 'muse', account: museAccounts[0].key });
+    assert.equal(museQuota.windows.find((w) => w.kind === 'weekly')?.usedPercent, 12);
+    assert.ok((await ctx.llm.listModels('muse')).some((m) => m.id === 'muse-spark-1.3-contributor' && m.provider === 'muse'));
+    assert.deepEqual(await streamFull('muse', 'muse-spark-1.3-contributor'), { text: 'hello muse', finish: { kind: 'stop' } });
+    assert.deepEqual(inferences.pop(), { route: 'muse', key: redact('LLM|fixture-muse-oauth'), url: 'https://api.meta.ai/v1/responses' });
+    await call('/api/subscriptions-auth.loginApiKey', 'subscriptions-auth.loginApiKey', { provider: 'muse', apiKey: 'LLM|fixture-muse-api', label: 'Fixture API key' });
+    const keyedMuse = (await call('/api/subscriptions-auth.statusAccounts', 'subscriptions-auth.statusAccounts')).providers.muse.accounts.find((a) => a.account === 'Fixture API key');
+    assert.ok(keyedMuse);
+    await call('/api/subscriptions-auth.setProviderSettings', 'subscriptions-auth.setProviderSettings', { provider: 'muse', settings: { accounts: { [keyedMuse.key]: { independentEntry: true } } } });
+    const pinnedMuse = `~account:${encodeURIComponent(keyedMuse.key)}:muse-spark-1.3-contributor`;
+    assert.equal((await streamFull('muse', pinnedMuse)).text, 'hello muse');
+    assert.deepEqual(inferences.pop(), { route: 'muse', key: redact('LLM|fixture-muse-api'), url: 'https://api.meta.ai/v1/responses' });
 
     await call('/api/subscriptions-auth.setAccountRotation', 'subscriptions-auth.setAccountRotation', { provider: 'commandcode', value: false });
     assert.equal((await call('/api/subscriptions-auth.status', 'subscriptions-auth.status', {})).providers.commandcode.rotationAllowed, false);

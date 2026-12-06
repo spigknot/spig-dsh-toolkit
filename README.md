@@ -23,6 +23,12 @@ Plugin modular para o DeepSeek Harness (DSH) que centraliza os plugins `spig-dsh
 
 > **Nota:** Todas as credenciais e preferências do Subscriptions (`$DSH_HOME/plugins/subscriptions/`) são preservadas automaticamente. Caso algum plugin legado ainda esteja ativo, o Toolkit detecta o conflito automaticamente e evita registro duplicado.
 
+### Muse sem plugin auxiliar
+
+1. Com **Subscriptions** ativado, abra **Settings → Spig Toolkit → Subscriptions → Direct → Muse**. Conecte a assinatura Meta pelo login da aba ou use **Use API key** para cadastrar uma chave Meta Model API.
+2. No seletor do chat, escolha o modelo em **Muse (Spig Toolkit)** (rota `muse`). O Toolkit gerencia a credencial, descobre os modelos e envia as chamadas diretamente à API da Meta. O fluxo não requer `dsh-muse-code`, uma rota em **Settings → Models**, um proxy local nem outro componente do Toolkit.
+3. Se uma conversa, preset, subagente ou compactação ainda usa a rota `meta` (por exemplo, **muse-code-oauth**), selecione novamente o modelo no provedor **Muse (Spig Toolkit)**. `meta` é uma rota distinta; o Toolkit não a intercepta nem importa as credenciais do plugin externo. Contas já salvas na aba Muse do Toolkit continuam valendo.
+
 ### Android / SIG Harness
 
 No DSH `0.2.1-rc.5`, o Toolkit `2.0.1` podia derrubar o chat ao ativar ou desativar o bundle enquanto o servidor rodava. O bundle alterava a configuração do serviço global de busca que o controlador de sessões também usa. Se o erro mencionar `sessionController` indisponível e `file-upload: Agent resolver is already registered`, desative o **bundle inteiro** em **Plugins**, não só os componentes individuais, e reinicie o **servidor DSH** do Android. Recarregar a página não reinicia esse processo. Não limpe dados nem apague as sessões.
