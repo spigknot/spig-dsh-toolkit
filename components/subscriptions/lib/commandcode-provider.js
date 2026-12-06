@@ -272,9 +272,8 @@ export function commandCodeWireFor(modelId, entry) {
  * max_output_tokens?,supported_endpoints?}]}`. Rows missing id, name, a
  * positive context window, or a known wire are dropped. The published
  * `max_output_tokens` (when present and positive) persists as
- * `maxOutputTokens`; `maxTokens` is always the conservative DSH metadata
- * default `min(4096, contextWindow)` — never an upstream ceiling claim, only
- * so `defaultMaxTokens` is never absent. Reasoning levels are the client
+ * `maxOutputTokens`; otherwise no default budget is advertised to DSH.
+ * The Messages wire supplies its required budget at dispatch. Reasoning levels are the client
  * view's `reasoningEfforts` only; anything else publishes none.
  */
 const COMMANDCODE_EFFORT_PATTERN = /^[a-z][a-z0-9]{0,15}$/;
@@ -326,7 +325,6 @@ function modelEntryFromCatalog(raw) {
     id: raw.id,
     name,
     contextWindow,
-    maxTokens: Math.min(COMMANDCODE_MESSAGES_DEFAULT_MAX_TOKENS, contextWindow),
     ...(publishedMax === undefined || publishedMax <= 0 ? {} : { maxOutputTokens: Math.min(contextWindow, publishedMax) }),
     ...(supportedEndpoints.length === 0 ? {} : { supportedEndpoints }),
     ...(reasoning === undefined ? {} : { reasoning }),

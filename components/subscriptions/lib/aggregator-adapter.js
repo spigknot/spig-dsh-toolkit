@@ -62,7 +62,7 @@ export function createAggregatorAdapterClass(deps, spec) {
       const reasoning = mergeReasoning(this.options.defaultEffortOf?.(model), row.reasoning);
       return { provider, id: model, name: row.name ?? model, inputModalities: row.inputModalities ?? ['text'],
         context: { contextWindow: row.contextWindow ?? spec.contextWindow },
-        defaultMaxTokens: row.maxOutputTokens ?? row.maxTokens ?? spec.maxTokens ?? Math.min(4096, row.contextWindow), ...(reasoning ? { reasoning } : {}) };
+        defaultMaxTokens: row.maxOutputTokens ?? row.maxTokens ?? spec.maxTokens, ...(reasoning ? { reasoning } : {}) };
     }
     resolveModel(provider, model) { return this.resolveOwnModel(provider, model); }
     async *stream(options) {

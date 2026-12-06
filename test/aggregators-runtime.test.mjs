@@ -52,7 +52,7 @@ if (executable) {
       const auth = init.headers?.Authorization ?? init.headers?.authorization ?? '';
       const key = String(auth).replace(/^Bearer\s+/u, '');
       if (url === 'https://api.commandcode.ai/provider/v1/models?view=client') {
-        return Response.json({ object: 'list', data: [{ id: 'cmd-model', name: 'Cmd', context_length: 200_000, max_output_tokens: 8192, supported_endpoints: ['/chat/completions'], reasoningEfforts: ['low', 'high'] }] });
+        return Response.json({ object: 'list', data: [{ id: 'cmd-model', name: 'Cmd', context_length: 200_000, supported_endpoints: ['/chat/completions'], reasoningEfforts: ['low', 'high'] }] });
       }
       if (url === 'https://opencode.ai/inference/go/v1/models' || url === 'https://opencode.ai/inference/v1/models') {
         return Response.json({ data: [{ id: 'gpt-5', recommended_api: 'chat-completions', name: 'Go', contextWindow: 256_000, maxTokens: 65_536, capabilities: { reasoning: { supported: true, effort: ['low', 'max'] } } }] });
@@ -73,6 +73,7 @@ if (executable) {
         return Response.json({});
       }
       if (url === 'https://api.commandcode.ai/provider/v1/chat/completions') {
+        assert.equal(JSON.parse(init.body).max_tokens, undefined, 'unpublished output budget must not be sent');
         inferences.push({ route: 'spig-commandcode', key: redact(key), url });
         if (key === 'cmd-key-one') return new Response('quota', { status: 429 });
         return sse([delta('hello '), delta('world'), done()]);
@@ -230,6 +231,7 @@ if (executable) {
       { route: 'spig-opencode', key: redact('opc-key-two'), url: 'https://opencode.ai/inference/go/openai/v1/chat/completions' },
     ]);
     const cmdInfo = await ctx.llm.resolveModelInfo('spig-commandcode', 'cmd-model');
+    assert.equal(cmdInfo.defaultMaxTokens, undefined);
     assert.deepEqual(cmdInfo.reasoning.efforts.map((effort) => effort.id), ['low', 'high']);
     const opcInfo = await ctx.llm.resolveModelInfo('spig-opencode', 'go/gpt-5');
     assert.deepEqual(opcInfo.reasoning.efforts.map((effort) => effort.id), ['low', 'max']);
