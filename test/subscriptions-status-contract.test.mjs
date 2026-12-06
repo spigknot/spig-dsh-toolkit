@@ -28,7 +28,7 @@ function bundledRegion(name) {
 	return bundle.slice(start + marker.length, end);
 }
 
-const providerIds = ['codex', 'claude', 'grok', 'copilot', 'antigravity'];
+const providerIds = ['codex', 'claude', 'grok', 'copilot', 'antigravity', 'muse', 'commandcode', 'opencode'];
 
 function loadDispatch() {
 	const factory = new Function('PROVIDER_IDS', 'agyTransport', 'setAgyTransport', 'agyPromptGuard', 'agyToolBridge', 'setAgyToolBridge',
@@ -73,11 +73,14 @@ test('statusAccounts is a registered endpoint answering accounts without CLI pro
 });
 
 test('statusAccounts degrades per provider instead of blinding the page', async () => {
-	const controller = fakeController({ fail: ['grok'] });
+	const controller = fakeController({ fail: ['grok', 'commandcode'] });
 	const res = await invoke(controller, 'statusAccounts', {});
 	assert.equal(res.ok, true);
 	const providers = res.value.providers;
 	assert.deepEqual(providers.grok, { busy: false, accounts: [], detail: 'grok store unreadable' });
+	assert.deepEqual(providers.commandcode.accounts, []);
+	assert.equal(providers.opencode.accounts.length, 1);
+	assert.equal(providers.muse.accounts.length, 1);
 	assert.equal(providers.codex.accounts.length, 1);
 	assert.equal(providers.antigravity.accounts[0].key, 'agy-cli');
 });

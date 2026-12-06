@@ -8,6 +8,11 @@ export declare function quotaPercent(used: unknown, mode: QuotaDisplayMode): num
 export declare function formatCreditBalance(value: string): string;
 /** Display line for a disclosed Codex credit balance; undefined when absent. */
 export declare function creditBalanceText(credits: CreditBalance | undefined, t: Translate): string | undefined;
+/**
+ * Monthly credit line: rendered ONLY when `credits.monthly` exists.
+ * Any `*Reported === false` balance shows an em-dash, never 0.
+ */
+export declare function monthlyCreditBalanceText(credits: CreditBalance | undefined, t: Translate): string | undefined;
 export declare function quotaText(used: unknown, mode: QuotaDisplayMode, t: Translate): string;
 export declare function quotaIsStale(usage: ProviderUsage, now?: number): boolean;
 /** Ticks only the local presentation clock; never fetches usage. */

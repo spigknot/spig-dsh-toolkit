@@ -201,14 +201,14 @@ test('Antigravity Settings renders the transport selector at the card bottom and
 	assert.deepEqual(acp.filter(({ props }) => props.role === 'switch').map(({ props }) => props['aria-label']), ['agyToolBridgeLabel']);
 	assert.ok(cli.some(({ props }) => props.children === 'agyTransportCompactionHint'));
 	assert.ok(acp.some(({ props }) => props.children === 'agyTransportAcpHint'));
-	assert.match(client, /agyTransportHint: "[^"\n]*permission[^"\n]*always restricted[^"\n]*fallback[^"\n]*compaction settings/iu);
+	assert.match(client, /agyTransportHint: "[^"\n]*permission[^"\n]*restricted[^"\n]*compaction settings/iu);
 	assert.match(client, /callSubscriptionsAuth\(rpc, "setAgyTransport", \{ value \}\)/u);
 	assert.match(client, /callSubscriptionsAuth\(rpc, "setAgyToolBridge", \{ value: enabled \}\)/u);
 	const label = Array.from(client.matchAll(/agyToolBridgeLabel: "([^"\n]+)"/gu));
 	const hint = Array.from(client.matchAll(/agyToolBridgeHint: "([^"\n]+)"/gu));
 	assert.equal(label.length, 2, 'en and zh labels');
 	assert.equal(hint.length, 2, 'en and zh hints');
-	assert.match(hint[0][1], /DSH.*shell.*files.*agy.*blocked/iu);
+	assert.match(hint[0][1], /DSH.*sandbox.*agy.*blocked/iu);
 });
 
 test('both locales explain when each Antigravity transport sends history', () => {

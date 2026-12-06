@@ -60,6 +60,9 @@ export interface Config {
         grok?: ModelEntry[];
         copilot?: ModelEntry[];
         antigravity?: ModelEntry[];
+        muse?: ModelEntry[];
+        commandcode?: ModelEntry[];
+        opencode?: ModelEntry[];
     };
     /** Antigravity-specific OAuth and endpoint configuration. */
     antigravity?: AntigravityRuntimeConfig & {

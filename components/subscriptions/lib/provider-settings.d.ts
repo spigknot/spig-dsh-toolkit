@@ -5,6 +5,9 @@ export declare const PROVIDER_TOOLS: {
     readonly grok: readonly ["image_generate", "video_generate", "x_search"];
     readonly copilot: readonly [];
     readonly antigravity: readonly [];
+    readonly muse: readonly [];
+    readonly commandcode: readonly [];
+    readonly opencode: readonly [];
 };
 export type SubscriptionTool = 'image_generate' | 'video_generate' | 'x_search' | 'web_search';
 /** Mirrors `PromptCacheTtl` in translate/anthropic.ts; kept here so the client bundle needs no translate import. */
@@ -51,7 +54,7 @@ export interface ProviderPreferences {
     agyToolBridge?: boolean;
     /** Codex only: allow the fast tier (`service_tier: priority`). Absent means off. */
     fastAllowed?: boolean;
-    /** Codex only: allow automatic account rotation across pooled accounts. Absent means off. */
+    /** Codex/CommandCode/OpenCode: allow automatic account rotation across pooled accounts. Absent means off. */
     rotationAllowed?: boolean;
 }
 export declare function validatePreferences(provider: ProviderId, input: unknown): ProviderPreferences;
@@ -81,6 +84,13 @@ export declare class ProviderSettingsStore {
     codexFastAllowed(): boolean;
     /** Codex account rotation; off unless the user turned it on in Settings. */
     codexRotationAllowed(): boolean;
+    /**
+     * Per-provider account rotation opt-in (Codex + CommandCode/OpenCode).
+     * Absent means off. Codex delegates to `codexRotationAllowed`.
+     */
+    rotationAllowedFor(provider: ProviderId): boolean;
+    /** Alias used by generic pool gating (preserves codexRotationAllowed verbatim). */
+    accountRotationAllowed(provider: ProviderId): boolean;
     /** Creation-time policy survives restarts and never changes an existing session. */
     toolEnabled(provider: ProviderId, tool: SubscriptionTool, createdAt?: number): boolean;
     set(provider: ProviderId, input: unknown): Promise<void>;

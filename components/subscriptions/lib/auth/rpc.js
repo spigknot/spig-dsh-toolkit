@@ -20,9 +20,9 @@ export const SUBSCRIPTIONS_AUTH_PREFIX = 'subscriptions-auth.';
  */
 export const SUBSCRIPTIONS_AUTH_ENDPOINTS = [
     'providerSettings', 'setProviderSettings',
-    'status', 'statusAccounts', 'login', 'manual', 'cancel', 'logout', 'setDefault', 'usage',
+    'status', 'statusAccounts', 'login', 'loginApiKey', 'manual', 'cancel', 'logout', 'setDefault', 'usage',
     'image', 'video', 'prepareReset', 'consumeReset',
-    'speed', 'setSpeed',
+    'speed', 'setSpeed', 'setAccountRotation',
     'proxyGet', 'proxySet', 'proxyTest',
     'modelDefaults', 'setModelDefault',
 ];
@@ -245,6 +245,51 @@ function readSessionId(payload) {
         throw new BadRequest('payload must be an object');
     return readString(payload, 'sessionId');
 }
+/** Validate one boolean toggle payload field (`setAccountRotation.value`). */
+function readToggleValue(payload, field) {
+    if (typeof payload !== 'object' || payload === null)
+        throw new BadRequest('payload must be an object');
+    const value = payload[field];
+    if (typeof value !== 'boolean')
+        throw new BadRequest(`payload.${field} must be a boolean`);
+    return value;
+}
+/**
+ * Validate a `setAccountRotation` target: per-provider opt-in for the new
+ * aggregator routes only. Codex keeps its own `setCodexRotation` endpoint.
+ */
+function readAccountRotationProvider(payload) {
+    if (typeof payload !== 'object' || payload === null)
+        throw new BadRequest('payload must be an object');
+    const provider = payload.provider;
+    if (provider !== 'commandcode' && provider !== 'opencode')
+        throw new BadRequest('payload.provider must be "commandcode" or "opencode" (codex rotation stays on setCodexRotation)');
+    return provider;
+}
+/**
+ * Validate an optional `loginApiKey` lane/mode: `commandcode` chooses which key
+ * was pasted, `opencode` pins the single lane the key is validated against.
+ */
+function readLoginApiKeyMode(payload, provider) {
+    if (typeof payload !== 'object' || payload === null)
+        throw new BadRequest('payload must be an object');
+    const mode = payload.mode;
+    if (provider === 'opencode') {
+        if (mode !== 'go' && mode !== 'zen')
+            throw new BadRequest('payload.mode must be "go" or "zen" for opencode');
+        return mode;
+    }
+    if (provider === 'commandcode') {
+        if (mode === undefined)
+            return undefined;
+        if (mode === 'api-key' || mode === 'subscription')
+            return mode;
+        throw new BadRequest('payload.mode must be "api-key" or "subscription" for commandcode');
+    }
+    if (mode !== undefined)
+        throw new BadRequest('payload.mode is not supported for muse');
+    return undefined;
+}
 /** Validate a `proxySet` payload into a shape `ProxyInput` accepts. */
 function readProxyInput(payload) {
     if (typeof payload !== 'object' || payload === null)
@@ -353,7 +398,9 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
                     const displayName = providerSettings?.displayName?.(provider);
                     const visibleModels = providerSettings?.visibleModels?.(provider);
                     return [provider, { ...status, ...(displayName ? { displayName } : {}),
-                            ...(visibleModels === undefined ? {} : { visibleModels }) }];
+                            ...(visibleModels === undefined ? {} : { visibleModels }),
+                            ...(provider === 'commandcode' || provider === 'opencode' ? {
+                                rotationAllowed: providerSettings?.rotationAllowedFor?.(provider) === true } : {}) }];
                 })) });
         }
         case 'statusAccounts': {
@@ -376,6 +423,20 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
             const provider = readProvider(payload);
             return ok(await controller.login(provider, readLoginMethod(payload, provider)));
         }
+        case 'loginApiKey': {
+            const provider = readProvider(payload);
+            if (provider !== 'muse' && provider !== 'commandcode' && provider !== 'opencode')
+                throw new BadRequest('API key login is only supported for muse, commandcode and opencode');
+            const apiKey = readString(payload, 'apiKey');
+            let label;
+            if (payload.label !== undefined) {
+                if (typeof payload.label !== 'string')
+                    throw new BadRequest('payload.label must be a string when present');
+                label = payload.label;
+            }
+            await controller.loginApiKey(provider, apiKey, label, signal, readLoginApiKeyMode(payload, provider));
+            return ok({ ok: true });
+        }
         case 'manual': {
             const provider = readProvider(payload);
             await controller.manual(provider, readString(payload, 'input'));
@@ -393,6 +454,14 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
             const provider = readProvider(payload);
             await controller.setDefault(provider, readString(payload, 'account'));
             return ok({ ok: true });
+        }
+        case 'setAccountRotation': {
+            if (!providerSettings)
+                throw new BadRequest('provider settings are unavailable');
+            const provider = readAccountRotationProvider(payload);
+            const enabled = readToggleValue(payload, 'value');
+            await providerSettings.patch(provider, { rotationAllowed: enabled });
+            return ok({ ok: true, provider, rotationAllowed: enabled });
         }
         case 'usage': {
             const provider = readProvider(payload);

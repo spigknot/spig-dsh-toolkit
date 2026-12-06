@@ -292,6 +292,8 @@ export interface DiscoveredModel {
     };
     /** Codex-specific: the catalog advertises a fast (priority) service tier. */
     fastTier?: boolean;
+    /** Explicit protocol from an aggregator's gateway catalog (never an arbitrary URL). */
+    aggregatorWire?: 'chat-completions' | 'responses' | 'messages';
     /** Copilot-specific: which upstream protocol the model's endpoints speak. */
     copilotWire?: 'chat-completions' | 'responses';
     /**

@@ -25,7 +25,7 @@ export declare const SUBSCRIPTIONS_AUTH_PREFIX = "subscriptions-auth.";
  * Every endpoint {@link dispatch} answers; each gets one exact Fetch route.
  * Kept in one place so the route table and the switch cannot drift apart.
  */
-export declare const SUBSCRIPTIONS_AUTH_ENDPOINTS: readonly ["providerSettings", "setProviderSettings", "status", "login", "manual", "cancel", "logout", "setDefault", "usage", "image", "video", "prepareReset", "consumeReset", "speed", "setSpeed", "proxyGet", "proxySet", "proxyTest", "modelDefaults", "setModelDefault"];
+export declare const SUBSCRIPTIONS_AUTH_ENDPOINTS: readonly ["providerSettings", "setProviderSettings", "setAgyTransport", "setAgyFix", "setAgyPromptGuard", "setAgyToolBridge", "setCodexRotation", "setCodexFast", "setAccountRotation", "status", "statusAccounts", "login", "loginApiKey", "manual", "cancel", "logout", "setDefault", "usage", "image", "video", "prepareReset", "consumeReset", "speed", "setSpeed", "proxyGet", "proxySet", "proxyTest", "modelDefaults", "setModelDefault"];
 /** Decoded image bytes returned by the `image` endpoint. */
 export interface ImageBytesResult {
     mediaType: string;
@@ -62,6 +62,8 @@ export interface AccountStatus {
     expiresAt?: number;
     /** Plan name the session carries (codex planType / claude subscriptionType), when known. */
     plan?: string;
+    /** OpenCode lane scope of this account (`go`, `zen`, or both fail-open). */
+    lanes?: ('go' | 'zen')[];
     /** Whether direct (non-pool) routes serve this account. */
     isDefault: boolean;
 }
@@ -165,6 +167,14 @@ export interface AuthController {
      * @throws when no attempt is pending or the input is unusable.
      */
     manual(provider: ProviderId, input: string): Promise<void>;
+    /**
+     * Save an API key (or subscription key) as one account's session.
+     * @param apiKey - the raw pasted key.
+     * @param label - optional user label; defaults to a masked key tail.
+     * @param mode - commandcode: `"api-key"` (default) or `"subscription"`;
+     *   opencode: mandatory `"go"` or `"zen"` lane the key is validated against.
+     */
+    loginApiKey(provider: ProviderId, apiKey: string, label?: string, signal?: AbortSignal, mode?: string): Promise<void>;
     /** Abort the pending attempt; a no-op when none is pending. */
     cancel(provider: ProviderId): Promise<void>;
     /** Delete one account's stored session. */

@@ -92,6 +92,8 @@ function sanitizeModel(value) {
     const fastTier = raw.fastTier;
     if (fastTier !== undefined && typeof fastTier !== 'boolean')
         return undefined;
+    const aggregatorWire = raw.aggregatorWire;
+    if (aggregatorWire !== undefined && !['chat-completions', 'responses', 'messages'].includes(aggregatorWire)) return undefined;
     const copilotWire = raw.copilotWire;
     if (copilotWire !== undefined && copilotWire !== 'chat-completions' && copilotWire !== 'responses') {
         return undefined;
@@ -131,6 +133,7 @@ function sanitizeModel(value) {
         ...thinkingType === undefined ? {} : { thinkingType: thinkingType },
         ...antigravity === undefined ? {} : { antigravity },
         ...fastTier === undefined ? {} : { fastTier },
+        ...aggregatorWire === undefined ? {} : { aggregatorWire },
         ...copilotWire === undefined ? {} : { copilotWire: copilotWire },
         ...copilotResponses === undefined ? {} : { copilotResponses },
         ...inputModalities === undefined ? {} : { inputModalities: [...inputModalities] },

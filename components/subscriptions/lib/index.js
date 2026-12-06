@@ -4,6 +4,9 @@ import { installAdapterRecovery } from "./antigravity-cli-recovery.js";
 import { agyBudgetLog, registerAdapterWithJournal } from "./lifecycle-journal.js";
 import { agyPromptGuard, agyRouteFix, agyToolBridge, setAgyToolBridge, agyTransport, debugLog, listAgyModels, readAgyUsage, readAgyVersion, onAgyTransportChange, setAgyPromptGuard, setAgyRouteFix, setAgyTransport } from "./antigravity-cli-local.js";
 import { MUSE_DEFAULT_MODELS, MUSE_PREEMPT_MS, completeMuseLogin, createMuseAdapterClass, createMuseApiKeySession, fetchMuseUsage, isMusePermanentRefreshError, museDeviceFlow, refreshMuse } from "./muse-provider.js";
+import { CommandCodeLoginListener } from "./commandcode-login.js";
+import { COMMANDCODE_DISPLAY_NAME, COMMANDCODE_PREEMPT_MS, createCommandCodeAdapterClass, createCommandCodeApiKeySession, createCommandCodeSubscriptionSession, fetchCommandCodeModels, fetchCommandCodeUsage, isCommandCodeApiKey, isCommandCodePermanentAuthError, parseLoginCallback, refreshCommandCode } from "./commandcode-provider.js";
+import { OPENCODE_DISPLAY_NAME, OPENCODE_PREEMPT_MS, createOpenCodeAdapterClass, createOpenCodeApiKeySession, fetchOpenCodeModels, fetchOpenCodeUsage } from "./opencode-provider.js";
 import z from "@deepseek-ai/schemastery";
 import * as llm from "@deepseek-ai/dsh-llm";
 import { CONTEXT_WINDOW_EXCEEDED_CODE, EMPTY_RESPONSE_CODE, LlmAdapter, LlmError, QUOTA_EXCEEDED_CODE, ReasoningEffortId, attributionHeaders, errorChain, isContextWindowExceededError, isQuotaExceededError, resolveRetryPolicy } from "@deepseek-ai/dsh-llm";
@@ -1109,8 +1112,47 @@ const PROVIDER_IDS = [
 	"grok",
 	"copilot",
 	"antigravity",
-	"muse"
+	"muse",
+	"commandcode",
+	"opencode"
 ];
+/**
+* Isolated LLM route for one internal provider id. New providers never reuse
+* the bare internal id on `ctx.llm` so an active plugin (including an eventual
+* standalone opencode route) cannot collide: `commandcode` → `spig-commandcode`,
+* `opencode` → `spig-opencode`. Established providers keep `route === provider`.
+*/
+const LLM_ROUTE_FOR = {
+	commandcode: "spig-commandcode",
+	opencode: "spig-opencode"
+};
+/** Internal provider id for one LLM route (inverse of `LLM_ROUTE_FOR`). */
+function internalProviderForRoute(route) {
+	for (const [provider, mapped] of Object.entries(LLM_ROUTE_FOR)) {
+		if (mapped === route) return provider;
+	}
+	return route;
+}
+/** LLM route to register for one internal provider id. */
+function llmRouteFor(provider) {
+	return LLM_ROUTE_FOR[provider] ?? provider;
+}
+/**
+* OpenCode lane prefix (`go/<id>` vs `zen/<id>`) applied BEFORE the pool so the
+* two PAYG lanes never mix in rotation/fallback, even when upstream ids coincide.
+* The adapter strips the prefix only at the wire boundary.
+*/
+function splitLaneModelId(id) {
+	const slash = id.indexOf("/");
+	if (slash <= 0) return void 0;
+	const lane = id.slice(0, slash);
+	const rest = id.slice(slash + 1);
+	if (lane !== "go" && lane !== "zen" || !rest) return void 0;
+	return {
+		lane,
+		model: rest
+	};
+}
 /**
 * The stable identity of one session's account: Codex keys on workspace AND
 * user (email fallback, workspace-only for unidentified legacy sessions),
@@ -1121,6 +1163,12 @@ const PROVIDER_IDS = [
 * miss that dedup once for a legacy session re-logged with a now-known
 * identity — the duplicate is visible on the Settings page and can simply
 * be logged out.)
+*
+* Key-based providers never use the display identity: CommandCode hashes the
+* credential itself (`cc-` + SHA256 of the key) and OpenCode hashes lane +
+* key (`oc-` + SHA256 of mode and key), so a user label can never merge
+* distinct keys, one key saved for Go and Zen stays two accounts, and the
+* constant API-key sentinel cannot collapse every key into one entry.
 * @param provider - the provider route.
 * @param session - the session to key.
 * @returns the account map key.
@@ -1146,6 +1194,23 @@ function accountKeyOf(provider, session) {
 		case "antigravity": return session.account ?? tokenHash(session.refreshToken);
 		case "copilot": return session.account ?? tokenHash(session.refreshToken);
 		case "muse": return session.authMode === "api_key" ? `api-key-${createHash("sha256").update(session.accessToken).digest("hex").slice(0, 16)}` : session.account ?? tokenHash(session.refreshToken);
+		case "commandcode": {
+			// The key itself is the credential: hash it so distinct keys never
+			// share an entry and a relabel never forks one. Never the user
+			// label (collides), never the sentinel refresh token (constant).
+			const fingerprint = credentialFingerprint(session.accessToken);
+			if (fingerprint !== void 0) return `cc-${fingerprint}`;
+			return session.account ?? tokenHash(session.refreshToken);
+		}
+		case "opencode": {
+			// One Console key may serve Go, Zen, or be saved twice with a lane
+			// each: the lane is part of the identity (SHA256 of lane + key) so
+			// Go/Zen never share rotation/quota state and a label collision
+			// never merges distinct credentials. Relogin with the same key and
+			// lane lands on the same entry.
+			if (typeof session.accessToken === "string" && session.accessToken.length > 0) return `oc-${sha256Hex(JSON.stringify([laneKeyOf(session), session.accessToken])).slice(0, 16)}`;
+			return session.account ?? tokenHash(session.refreshToken);
+		}
 	}
 }
 function nonEmpty(value) {
@@ -1242,6 +1307,29 @@ function migrateCodex(entry) {
 /** Short stable hash for sessions without an identity field. */
 function tokenHash(refreshToken) {
 	return `token-${createHash("sha256").update(refreshToken).digest("hex").slice(0, 16)}`;
+}
+/** Hex SHA256 of one non-empty string, or undefined when missing. */
+function sha256Hex(value) {
+	if (typeof value !== "string" || value.length === 0) return void 0;
+	return createHash("sha256").update(value, "utf8").digest("hex");
+}
+/** Credential fingerprint: hash of the key itself, never the user label. */
+function credentialFingerprint(accessToken) {
+	const hex = sha256Hex(accessToken);
+	return hex === void 0 ? void 0 : hex.slice(0, 16);
+}
+/**
+* Normalized lane identity of one OpenCode session: the single `mode` the key
+* was saved with (`go` or `zen`); legacy sessions without a mode stay
+* fail-open to both, matching the adapter's catalog confinement.
+*/
+function laneKeyOf(session) {
+	if (session?.mode === "go" || session?.mode === "zen") return session.mode;
+	if (Array.isArray(session?.lanes)) {
+		const lanes = session.lanes.filter((lane) => lane === "go" || lane === "zen");
+		if (lanes.length > 0) return [...new Set(lanes)].sort().join(",");
+	}
+	return "go,zen";
 }
 /**
 * Absolute path of the auth store file.
@@ -1528,6 +1616,7 @@ const SUBSCRIPTIONS_AUTH_ENDPOINTS = [
 	"setAgyToolBridge",
 	"setCodexRotation",
 	"setCodexFast",
+	"setAccountRotation",
 	"status",
 	"statusAccounts",
 	"login",
@@ -1765,6 +1854,38 @@ function readToggleValue(payload, field) {
 	if (typeof value !== "boolean") throw new BadRequest(`payload.${field} must be a boolean`);
 	return value;
 }
+/**
+* Validate a `setAccountRotation` target: per-provider opt-in for the new
+* aggregator routes only. Codex keeps its own `setCodexRotation` endpoint so
+* existing clients never change shape.
+*/
+function readAccountRotationProvider(payload) {
+	if (typeof payload !== "object" || payload === null) throw new BadRequest("payload must be an object");
+	const provider = payload.provider;
+	if (provider !== "commandcode" && provider !== "opencode") throw new BadRequest("payload.provider must be \"commandcode\" or \"opencode\" (codex rotation stays on setCodexRotation)");
+	return provider;
+}
+/**
+* Validate an optional `loginApiKey` lane/mode: `commandcode` chooses which key
+* was pasted (`api-key` pay-as-you-go or `subscription` sign-in key),
+* `opencode` pins the single lane the key is validated against (`go`/`zen`).
+* Anything else rejects fail-closed instead of guessing a credential kind.
+*/
+function readLoginApiKeyMode(payload, provider) {
+	if (typeof payload !== "object" || payload === null) throw new BadRequest("payload must be an object");
+	const mode = payload.mode;
+	if (provider === "opencode") {
+		if (mode !== "go" && mode !== "zen") throw new BadRequest("payload.mode must be \"go\" or \"zen\" for opencode");
+		return mode;
+	}
+	if (provider === "commandcode") {
+		if (mode === void 0) return void 0;
+		if (mode === "api-key" || mode === "subscription") return mode;
+		throw new BadRequest("payload.mode must be \"api-key\" or \"subscription\" for commandcode");
+	}
+	if (mode !== void 0) throw new BadRequest("payload.mode is not supported for muse");
+	return void 0;
+}
 /** Validate a `proxySet` payload into a shape `ProxyInput` accepts. */
 function readProxyInput(payload) {
 	if (typeof payload !== "object" || payload === null) throw new BadRequest("payload must be an object");
@@ -1882,6 +2003,13 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
 			await providerSettings.patch("codex", { fastAllowed: enabled });
 			return ok({ ok: true, fastAllowed: enabled });
 		}
+		case "setAccountRotation": {
+			if (!providerSettings) throw new BadRequest("provider settings are unavailable");
+			const provider = readAccountRotationProvider(payload);
+			const enabled = readToggleValue(payload, "value");
+			await providerSettings.patch(provider, { rotationAllowed: enabled });
+			return ok({ ok: true, provider, rotationAllowed: enabled });
+		}
 		case "status": {
 			const entries = await Promise.all(PROVIDER_IDS.map(async (provider) => [provider, await controller.status(provider).catch((error) => ({
 				busy: false,
@@ -1898,6 +2026,9 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
 					...provider === "codex" ? {
 						fastAllowed: providerSettings?.codexFastAllowed?.() === true,
 						rotationAllowed: providerSettings?.codexRotationAllowed?.() === true
+					} : {},
+					...provider === "commandcode" || provider === "opencode" ? {
+						rotationAllowed: providerSettings?.rotationAllowedFor?.(provider) === true
 					} : {},
 					...provider === "antigravity" ? { agyTransport: agyTransport(), agyPromptGuard: agyPromptGuard(), agyToolBridge: agyToolBridge() } : {}
 				}];
@@ -1926,14 +2057,14 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
 		}
 		case "loginApiKey": {
 			const provider = readProvider(payload);
-			if (provider !== "muse") throw new BadRequest("API key login is only supported for muse");
+			if (provider !== "muse" && provider !== "commandcode" && provider !== "opencode") throw new BadRequest("API key login is only supported for muse, commandcode and opencode");
 			const apiKey = readString(payload, "apiKey");
 			let label;
 			if (payload.label !== void 0) {
 				if (typeof payload.label !== "string") throw new BadRequest("payload.label must be a string when present");
 				label = payload.label;
 			}
-			await controller.loginApiKey(provider, apiKey, label, signal);
+			await controller.loginApiKey(provider, apiKey, label, signal, readLoginApiKeyMode(payload, provider));
 			return ok({ ok: true });
 		}
 		case "manual": {
@@ -4249,6 +4380,8 @@ function sanitizeModel(value) {
 	if (thinkingType !== void 0 && thinkingType !== "enabled" && thinkingType !== "adaptive") return void 0;
 	const fastTier = raw.fastTier;
 	if (fastTier !== void 0 && typeof fastTier !== "boolean") return void 0;
+	const aggregatorWire = raw.aggregatorWire;
+	if (aggregatorWire !== undefined && !["chat-completions", "responses", "messages"].includes(aggregatorWire)) return;
 	const copilotWire = raw.copilotWire;
 	if (copilotWire !== void 0 && copilotWire !== "chat-completions" && copilotWire !== "responses") return;
 	const copilotResponses = raw.copilotResponses;
@@ -4282,6 +4415,7 @@ function sanitizeModel(value) {
 		...thinkingType === void 0 ? {} : { thinkingType },
 		...antigravity === void 0 ? {} : { antigravity },
 		...fastTier === void 0 ? {} : { fastTier },
+		...aggregatorWire === undefined ? {} : { aggregatorWire },
 		...copilotWire === void 0 ? {} : { copilotWire },
 		...copilotResponses === void 0 ? {} : { copilotResponses },
 		...inputModalities === void 0 ? {} : { inputModalities: [...inputModalities] }
@@ -7755,13 +7889,20 @@ var AccountPreferencesAdapter = class extends LlmAdapter {
 		for (const model of await this.options.pool()?.modelsForProvider(this.options.provider) ?? []) {
 			if (model.id.startsWith(ACCOUNT_MODEL_PREFIX) || !this.options.settings.visible(this.options.provider, model.id)) continue;
 			try {
-				await this.options.pool().resolveModel(provider, model.id);
+				// Pool keys are internal provider ids, never the isolated `spig-*`
+				// route this adapter was registered under: resolve through the
+				// internal name so Go/Zen-style lanes keep their own pools.
+				await this.options.pool().resolveModel(this.options.provider, model.id);
 				result.set(model.id, model);
 			} catch {}
 		}
 		const priority = (model) => model.priority ?? Number.MAX_SAFE_INTEGER;
+		// Present every entry under the registered route: pool/member lookups
+		// speak the internal id, but the runtime validates exact metadata
+		// against the route it asked for (`spig-*` for aggregator providers).
 		return [...result.values()].map((model) => ({
 			...model,
+			provider,
 			name: this.options.settings.modelName(this.options.provider, model.id, model.name)
 		})).sort((left, right) => priority(left) - priority(right));
 	}
@@ -7773,10 +7914,10 @@ var AccountPreferencesAdapter = class extends LlmAdapter {
 		const independent = parseAccountModelId(id);
 		const pool = this.options.pool();
 		if (!independent && pool && await withAbortSignal(() => pool.owns(this.options.provider, id), signal)) {
-			const prepared = await pool.prepareCall(provider, id, signal);
+			const prepared = await pool.prepareCall(this.options.provider, id, signal);
 			return {
 				...prepared,
-				model: this.present(id, prepared.model)
+				model: { ...this.present(id, prepared.model), provider }
 			};
 		}
 		const account = independent?.account ?? await this.fallback(id, signal);
@@ -7816,7 +7957,7 @@ var AccountPreferencesAdapter = class extends LlmAdapter {
 		}
 		const pool = this.options.pool();
 		if (pool && await withAbortSignal(() => pool.owns(this.options.provider, options.model), options.signal)) {
-			yield* pool.stream(options);
+			yield* pool.stream({ ...options, provider: this.options.provider });
 			return;
 		}
 		const account = await this.fallback(options.model, options.signal);
@@ -12314,7 +12455,9 @@ const PROVIDER_TOOLS = {
 	],
 	copilot: [],
 	antigravity: [],
-	muse: []
+	muse: [],
+	commandcode: [],
+	opencode: []
 };
 /** Mirrors `PromptCacheTtl` in translate/anthropic.ts; kept here so the client bundle needs no translate import. */
 const PROMPT_CACHE_TTLS = ["5m", "1h"];
@@ -12392,7 +12535,7 @@ function validatePreferences(provider, input) {
 		result.fastAllowed = raw.fastAllowed;
 	}
 	if (raw.rotationAllowed !== void 0) {
-		if (provider !== "codex") throw new Error("rotationAllowed is currently supported only for Codex");
+		if (provider !== "codex" && provider !== "commandcode" && provider !== "opencode") throw new Error("rotationAllowed is currently supported only for Codex, CommandCode and OpenCode");
 		if (typeof raw.rotationAllowed !== "boolean") throw new Error("rotationAllowed must be a boolean");
 		result.rotationAllowed = raw.rotationAllowed;
 	}
@@ -12516,6 +12659,20 @@ var ProviderSettingsStore = class {
 		return this.current.providers.codex?.rotationAllowed === true;
 	}
 	/**
+	 * Per-provider account rotation opt-in (Codex + CommandCode/OpenCode).
+	 * Absent means off. Codex delegates to `codexRotationAllowed` so the
+	 * existing RPC/behavior stays verbatim; new providers read their own flag.
+	 */
+	rotationAllowedFor(provider) {
+		if (provider === "codex") return this.codexRotationAllowed();
+		const entry = this.current.providers[provider];
+		return entry?.rotationAllowed === true;
+	}
+	/** Alias used by generic pool gating (preserves codexRotationAllowed verbatim). */
+	accountRotationAllowed(provider) {
+		return this.rotationAllowedFor(provider);
+	}
+	/**
 	 * The account label shown for the Antigravity route.
 	 *
 	 * The `agy` CLI never discloses the signed-in identity outside its own
@@ -12626,7 +12783,9 @@ const providerIdSchema = z.union([
 	"grok",
 	"copilot",
 	"antigravity",
-	"muse"
+	"muse",
+	"commandcode",
+	"opencode"
 ]);
 const modelEntrySchema = z.object({
 	id: z.string().required(),
@@ -12634,7 +12793,7 @@ const modelEntrySchema = z.object({
 	contextWindow: z.number().step(1).min(1),
 	maxTokens: z.number().step(1).min(1),
 	inputModalities: z.array(z.union(["text", "image"])),
-	wire: z.union(["chat-completions", "responses"])
+	wire: z.union(["chat-completions", "responses", "messages"])
 });
 const poolMemberSchema = z.object({
 	provider: providerIdSchema.required(),
@@ -12648,7 +12807,9 @@ const Config = z.object({
 		"grok",
 		"copilot",
 		"antigravity",
-		"muse"
+		"muse",
+		"commandcode",
+		"opencode"
 	]),
 	codexClientVersion: z.string(),
 	streamIdleTimeoutMs: z.number().min(1).default(DEFAULT_STREAM_IDLE_TIMEOUT_MS),
@@ -12664,7 +12825,9 @@ const Config = z.object({
 		grok: z.array(modelEntrySchema),
 		copilot: z.array(modelEntrySchema),
 		antigravity: z.array(modelEntrySchema),
-		muse: z.array(modelEntrySchema)
+		muse: z.array(modelEntrySchema),
+		commandcode: z.array(modelEntrySchema),
+		opencode: z.array(modelEntrySchema)
 	}),
 	antigravity: z.object({
 		clientId: z.string(),
@@ -12792,7 +12955,9 @@ const DEFAULT_MODELS = {
 			inputModalities: ["text", "image"]
 		}
 	],
-	muse: MUSE_DEFAULT_MODELS
+	muse: MUSE_DEFAULT_MODELS,
+	commandcode: [],
+	opencode: []
 };
 /** Validate and detach the model catalog for every provider. */
 function resolveCatalog(models) {
@@ -12806,7 +12971,9 @@ function resolveCatalog(models) {
 		grok: resolve$1("grok"),
 		copilot: resolve$1("copilot"),
 		antigravity: resolve$1("antigravity"),
-		muse: resolve$1("muse")
+		muse: resolve$1("muse"),
+		commandcode: resolve$1("commandcode"),
+		opencode: resolve$1("opencode")
 	};
 }
 /** The display account of a stored session, for the status endpoint. */
@@ -12822,6 +12989,10 @@ function accountOf(provider, session) {
 		case "copilot": return session.account;
 		case "antigravity": return session.account;
 		case "muse": return session.account;
+		// Key-based providers surface only the safe label the user typed or the
+		// masked key tail the provider module stored — never key material.
+		case "commandcode": return session.account;
+		case "opencode": return session.account;
 	}
 }
 /** The plan name a stored session carries, when the provider told us. */
@@ -12831,8 +13002,25 @@ function planOf(provider, session) {
 		case "claude": return session.subscriptionType;
 		case "grok": return;
 		case "copilot": return;
+		case "commandcode": return session.plan;
 		case "muse": return session.plan;
+		// Go/Zen entitlement is lane-scoped, not a plan name; lanes ride along
+		// separately so quota windows never park the wrong lane.
+		case "opencode": return;
 	}
+}
+/** Lane scope of a stored session for the Settings page (`opencode` only).
+ * Fail closed: a session without a valid single-lane `mode` advertises no
+ * lanes (the adapter serves nothing for it either). Unknown shapes never
+ * claim both lanes. */
+function lanesOf(provider, session) {
+	if (provider !== "opencode" || session === void 0) return void 0;
+	if (session.mode === "go" || session.mode === "zen") return [session.mode];
+	if (Array.isArray(session.lanes)) {
+		const lanes = session.lanes.filter((lane) => lane === "go" || lane === "zen");
+		if (lanes.length > 0) return [...new Set(lanes)].sort();
+	}
+	return void 0;
 }
 /**
 * Auth operations behind the `/subscriptions-auth` RPC channel: start/complete
@@ -12873,6 +13061,27 @@ var SubscriptionsAuthController = class {
 	}
 	/** In-flight OAuth completions, one per provider at most. */
 	completions = /* @__PURE__ */ new Map();
+	/**
+	* In-flight CommandCode studio-loopback attempts, one at most. Tracked
+	* separately from OAuth/device flows because the loopback carries its own
+	* state token and callback server instead of an authorization code.
+	*/
+	commandCodeAttempts = /* @__PURE__ */ new Map();
+	/**
+	* Seam for the delegated CommandCode callback server: when set, it handles
+	* the browser authorization step and resolves with validated credentials
+	* (or a ready session). Absent, the built-in loopback below serves it.
+	*/
+	onCommandCodeLogin = void 0;
+	/** Whether a CommandCode studio-loopback attempt is waiting for its callback. */
+	commandCodeBusy(provider) {
+		return this.commandCodeAttempts.has(provider);
+	}
+	/** Abort a pending CommandCode loopback; a no-op when none is pending. */
+	cancelCommandCodeAttempt(provider) {
+		this.commandCodeAttempts.get(provider)?.cancel();
+		this.commandCodeAttempts.delete(provider);
+	}
 	/**
 	* Per-provider claim counter. Everything that takes ownership of a
 	* provider's session — starting a login, importing Claude Code credentials,
@@ -12973,16 +13182,20 @@ var SubscriptionsAuthController = class {
 		const detail = this.lastError.get(provider);
 		const clientVersion = await this.clientVersions[provider]?.();
 		return {
-			busy: this.flows.isBusy(provider) || this.deviceFlows.isBusy(provider) || this.finalizing.has(provider),
+			busy: this.flows.isBusy(provider) || this.deviceFlows.isBusy(provider) || this.finalizing.has(provider) || this.commandCodeBusy(provider),
 			accounts: entries.map(({ key, session }, index) => {
 				const account = accountOf(provider, session);
 				const plan = planOf(provider, session);
+				const lanes = lanesOf(provider, session);
 				return {
 					key,
 					isDefault: index === 0,
+					// API-key sessions never expire: omit expiresAt instead of
+					// serializing a sentinel (Number.MAX_SAFE_INTEGER has no date).
 					...session.authMode === "api_key" ? {} : { expiresAt: session.expiresAt },
 					...account === void 0 ? {} : { account },
-					...plan === void 0 ? {} : { plan }
+					...plan === void 0 ? {} : { plan },
+					...lanes === void 0 ? {} : { lanes }
 				};
 			}),
 			...detail === void 0 ? {} : { detail },
@@ -12995,7 +13208,7 @@ var SubscriptionsAuthController = class {
 	* instantly while the full `status` (versions, model counts) still runs.
 	*/
 	async statusAccounts(provider) {
-		const busy = this.flows.isBusy(provider) || this.deviceFlows.isBusy(provider) || this.finalizing.has(provider);
+		const busy = this.flows.isBusy(provider) || this.deviceFlows.isBusy(provider) || this.finalizing.has(provider) || this.commandCodeBusy(provider);
 		if (provider === "antigravity") {
 			const label = agyAccountLabelValue ?? "Antigravity CLI";
 			return {
@@ -13014,12 +13227,16 @@ var SubscriptionsAuthController = class {
 			accounts: entries.map(({ key, session }, index) => {
 				const account = accountOf(provider, session);
 				const plan = planOf(provider, session);
+				const lanes = lanesOf(provider, session);
 				return {
 					key,
 					isDefault: index === 0,
+					// API-key sessions never expire: omit expiresAt instead of
+					// serializing a sentinel (Number.MAX_SAFE_INTEGER has no date).
 					...session.authMode === "api_key" ? {} : { expiresAt: session.expiresAt },
 					...account === void 0 ? {} : { account },
-					...plan === void 0 ? {} : { plan }
+					...plan === void 0 ? {} : { plan },
+					...lanes === void 0 ? {} : { lanes }
 				};
 			}),
 			...detail === void 0 ? {} : { detail }
@@ -13027,6 +13244,11 @@ var SubscriptionsAuthController = class {
 	}
 	async login(provider, method) {
 		if (provider === "antigravity") throw new BadRequest("Sign in with the official agy CLI on the Harness host.");
+		if (provider === "commandcode") {
+			this.cancelCommandCodeAttempt(provider);
+			return this.loginCommandCode(this.claim(provider));
+		}
+		if (provider === "opencode") throw new BadRequest("opencode uses API-key login: save a Console key via loginApiKey with mode \"go\" or \"zen\".");
 		if (provider === "claude" && method !== "oauth") {
 			const imported = this.readClaudeCreds();
 			if (imported !== void 0) {
@@ -13066,14 +13288,123 @@ var SubscriptionsAuthController = class {
 		this.completions.set(provider, this.complete(provider, attempt, this.claim(provider)));
 		return { authorizeUrl: attempt.authorizeUrl };
 	}
-	async loginApiKey(provider, apiKey, label, signal) {
-		if (provider !== "muse") throw new BadRequest(`API key login is not supported for ${provider}`);
-		const session = await createMuseApiKeySession(apiKey, label, proxiedFetch, signal);
-		this.claim(provider);
-		this.deviceFlows.pending(provider)?.cancel();
-		await this.persist(provider, session);
-		this.lastError.delete(provider);
-		this.onAuthChanged(provider, accountKeyOf(provider, session));
+	async loginApiKey(provider, apiKey, label, signal, mode) {
+		if (provider === "muse") {
+			if (mode !== void 0) throw new BadRequest("payload.mode is not supported for muse");
+			const session = await createMuseApiKeySession(apiKey, label, proxiedFetch, signal);
+			this.claim(provider);
+			this.deviceFlows.pending(provider)?.cancel();
+			await this.persist(provider, session);
+			this.lastError.delete(provider);
+			this.onAuthChanged(provider, accountKeyOf(provider, session));
+			return;
+		}
+		if (provider === "commandcode") {
+			// Payload mode selects which key the user pasted: an explicit
+			// pay-as-you-go key (default) or the subscription sign-in key.
+			if (mode !== void 0 && mode !== "api-key" && mode !== "subscription") throw new BadRequest("payload.mode must be \"api-key\" or \"subscription\" for commandcode");
+			const session = mode === "subscription" ? await createCommandCodeSubscriptionSession(apiKey, label, proxiedFetch, signal) : await createCommandCodeApiKeySession(apiKey, label, proxiedFetch, signal);
+			this.claim(provider);
+			this.deviceFlows.pending(provider)?.cancel();
+			this.cancelCommandCodeAttempt(provider);
+			await this.persist(provider, session);
+			this.lastError.delete(provider);
+			this.onAuthChanged(provider, accountKeyOf(provider, session));
+			return;
+		}
+		if (provider === "opencode") {
+			// Mode is mandatory and single-lane: the key is validated against
+			// that lane only and the session serves exactly it. Anything else
+			// rejects fail-closed instead of guessing a lane.
+			if (mode !== "go" && mode !== "zen") throw new BadRequest("payload.mode must be \"go\" or \"zen\" for opencode");
+			const created = await createOpenCodeApiKeySession(apiKey, label, mode, proxiedFetch, signal);
+			// The module session carries no tokens/expiry (the key never
+			// expires): pin the credential as its own refresh token and mark
+			// it non-expiring. Status omits expiresAt for api_key sessions.
+			const session = {
+				...created,
+				refreshToken: created.accessToken,
+				expiresAt: Number.MAX_SAFE_INTEGER
+			};
+			this.claim(provider);
+			this.deviceFlows.pending(provider)?.cancel();
+			await this.persist(provider, session);
+			this.lastError.delete(provider);
+			this.onAuthChanged(provider, accountKeyOf(provider, session));
+			return;
+		}
+		throw new BadRequest(`API key login is not supported for ${provider}`);
+	}
+	/**
+	* Start a CommandCode studio-loopback login: serve the provider's
+	* `/callback` on 127.0.0.1 + ::1, hand the studio URL to the Settings
+	* page, and persist the subscription session the studio posts back.
+	* A function assigned to {@link onCommandCodeLogin} takes over this whole
+	* step when present (delegated callback server); the built-in loopback
+	* below stays as the working default so login needs no extra module.
+	*/
+	async loginCommandCode(claim) {
+		const provider = "commandcode";
+		if (typeof this.onCommandCodeLogin === "function") {
+			const session = await this.onCommandCodeLogin(provider);
+			if (this.claims.get(provider) !== claim) return { authorizeUrl: "" };
+			await this.persist(provider, session);
+			this.lastError.delete(provider);
+			this.onAuthChanged(provider, accountKeyOf(provider, session));
+			return { authorizeUrl: "" };
+		}
+		return this.startCommandCodeLoopback(claim);
+	}
+	/** The listener owns the callback; the controller validates and persists its result. */
+	async startCommandCodeLoopback(claim) {
+		const provider = "commandcode";
+		const listener = new CommandCodeLoginListener();
+		const { authUrl, state } = await listener.start();
+		if (this.claims.get(provider) !== claim) {
+			listener.dispose();
+			throw new BadRequest("login cancelled");
+		}
+		let finishManual;
+		const manualResult = new Promise(resolve => { finishManual = resolve; });
+		const attempt = {
+			cancel: () => listener.cancel(),
+			manual(raw) {
+				if (listener.status().state !== "waiting") throw new BadRequest("login already finished");
+				const value = raw.trim();
+				let credentials;
+				if (value.startsWith("{")) {
+					let payload;
+					try { payload = JSON.parse(value); } catch { throw new BadRequest("invalid callback JSON"); }
+					const result = parseLoginCallback(payload, state);
+					if (!result.ok) throw new BadRequest("login callback rejected");
+					credentials = result.credentials;
+				} else {
+					if (!isCommandCodeApiKey(value)) throw new BadRequest("invalid CommandCode key");
+					credentials = { apiKey: value };
+				}
+				finishManual({ ok: true, credentials });
+				listener.cancel();
+			}
+		};
+		this.commandCodeAttempts.set(provider, attempt);
+		this.beginFinalizing(provider);
+		Promise.race([listener.waitResult(), manualResult]).then(async result => {
+			if (this.claims.get(provider) !== claim || result.reason === "cancelled") return;
+			if (!result.ok) throw new Error(result.error);
+			const { apiKey, userName, keyName } = result.credentials;
+			const session = await createCommandCodeSubscriptionSession(apiKey, userName ?? keyName, proxiedFetch);
+			if (this.claims.get(provider) !== claim) return;
+			await this.persist(provider, session);
+			this.lastError.delete(provider);
+			this.onAuthChanged(provider, accountKeyOf(provider, session));
+		}).catch(error => {
+			if (this.claims.get(provider) === claim) this.lastError.set(provider, errorChain(error));
+		}).finally(() => {
+			listener.dispose();
+			this.endFinalizing(provider);
+			if (this.commandCodeAttempts.get(provider) === attempt) this.commandCodeAttempts.delete(provider);
+		});
+		return { authorizeUrl: authUrl };
 	}
 	/**
 	* Take ownership of a provider's session, superseding every older claim.
@@ -13147,6 +13478,12 @@ var SubscriptionsAuthController = class {
 		await this.completions.get(provider);
 	}
 	manual(provider, input) {
+		if (provider === "commandcode") {
+			const commandCodeAttempt = this.commandCodeAttempts.get(provider);
+			if (commandCodeAttempt === void 0) return Promise.reject(/* @__PURE__ */ new Error("no commandcode login attempt is in progress"));
+			commandCodeAttempt.manual(input);
+			return Promise.resolve();
+		}
 		const attempt = this.flows.pending(provider);
 		if (attempt === void 0) return Promise.reject(/* @__PURE__ */ new Error(`no ${provider} login attempt is in progress`));
 		attempt.manual(input);
@@ -13156,6 +13493,7 @@ var SubscriptionsAuthController = class {
 		this.claim(provider);
 		this.flows.pending(provider)?.cancel();
 		this.deviceFlows.pending(provider)?.cancel();
+		this.cancelCommandCodeAttempt(provider);
 		return Promise.resolve();
 	}
 	async logout(provider, account) {
@@ -13163,6 +13501,7 @@ var SubscriptionsAuthController = class {
 		this.claim(provider);
 		this.flows.pending(provider)?.cancel();
 		this.deviceFlows.pending(provider)?.cancel();
+		this.cancelCommandCodeAttempt(provider);
 		await deleteAccountSession(provider, account);
 		this.lastError.delete(provider);
 		this.onAuthChanged(provider, account);
@@ -13287,6 +13626,68 @@ function apply(ctx, config) {
 		});
 		memberAdapters.set(provider, route.poolMember());
 		return ctx.llm.registerAdapter([provider], route);
+	};
+	/**
+	* Register one aggregator route under its isolated `spig-*` id so a bare
+	* id can never collide with an installed plugin. Pools, catalogs and the
+	* store keep speaking the internal id (see internalProviderForRoute); only
+	* the `ctx.llm` route uses the isolated name. Rotation stays opt-in per
+	* provider exactly like Codex.
+	*/
+	const registerRouted = (provider, adapter) => {
+		const route = new AccountPreferencesAdapter({
+			provider,
+			adapter,
+			settings: preferences,
+			pool: () => preferences.rotationAllowedFor(provider) ? poolAdapter : void 0,
+			accounts: async () => (await accountTokens.get(provider)?.list() ?? []).map(({ key, session }) => ({
+				key,
+				label: accountOf(provider, session) ?? key
+			}))
+		});
+		memberAdapters.set(provider, route.poolMember());
+		return ctx.llm.registerAdapter([llmRouteFor(provider)], route);
+	};
+	/**
+	* Translator + plumbing deps for the aggregator adapters. Every symbol is
+	* defined in this bundle's scope: `toAnthropicMessages` does not exist as
+	* a bundle symbol (tree-shaken), so it is derived from the bundled
+	* `assembleAnthropicMessages` instead of referenced directly — a missing
+	* name here would throw at apply time and take every provider down.
+	*/
+	const aggregatorTranslatorDeps = {
+		LlmAdapter,
+		LlmError,
+		EMPTY_RESPONSE_CODE,
+		ModelCatalogCache,
+		ReasoningEffortId,
+		attributionHeaders,
+		errorChain,
+		httpLlmError,
+		idleWatchdog,
+		mapFetchFailure,
+		mergeReasoning,
+		discoverAcrossAccounts,
+		discoverOrRetryAuth,
+		isDiscoveryAborted,
+		isMissingOrInvalidCredential,
+		proxiedFetch,
+		resolveImages,
+		unionAccountCatalogs,
+		toChatMessages,
+		toChatTools,
+		streamChatCompletions,
+		toResponsesInput,
+		toResponsesTools,
+		streamResponses,
+		toAnthropicMessages: (messages) => assembleAnthropicMessages(messages).messages,
+		toAnthropicSystem,
+		toAnthropicTools,
+		streamAnthropic,
+		subscriptionRetryPolicy,
+		DEFAULT_RETRY,
+		DEFAULT_RATE_LIMIT_WAIT,
+		DISCOVERY_TIMEOUT_MS
 	};
 	for (const provider of providers) switch (provider) {
 		case "codex": {
@@ -13558,6 +13959,74 @@ function apply(ctx, config) {
 			handles.set("muse", register("muse", adapter));
 			break;
 		}
+		case "commandcode": {
+			const tokens = new AccountTokenManager({
+				provider: "commandcode",
+				displayName: COMMANDCODE_DISPLAY_NAME,
+				makeOptions: () => ({
+					preemptMs: COMMANDCODE_PREEMPT_MS,
+					refresh: (session) => refreshCommandCode(session, proxiedFetch),
+					isPermanent: isCommandCodePermanentAuthError
+				}),
+				onAccountRemoved: (account) => {
+					authChanged("commandcode", account);
+				}
+			});
+			accountTokens.set("commandcode", tokens);
+			usageFetchers.commandcode = async (account, signal) => fetchCommandCodeUsage(await tokens.session(account), proxiedFetch, signal);
+			const CommandCodeAdapter = createCommandCodeAdapterClass(aggregatorTranslatorDeps);
+			const adapter = new CommandCodeAdapter({
+				models: catalog.commandcode,
+				streamIdleTimeoutMs,
+				rateLimit,
+				tokens,
+				discovery: !overridden.has("commandcode"),
+				onWarn,
+				resolveAttachments,
+				catalogStore: catalogStore("commandcode"),
+				onCatalogChanged: catalogChanged,
+				accountCatalogStore: (account) => accountCatalogStore("commandcode", account),
+				defaultEffortOf: (model) => defaultEffortOf("commandcode", model),
+				pool: () => preferences.rotationAllowedFor("commandcode") ? poolAdapter : void 0
+			});
+			adapters.set("commandcode", adapter);
+			handles.set(llmRouteFor("commandcode"), registerRouted("commandcode", adapter));
+			break;
+		}
+		case "opencode": {
+			const tokens = new AccountTokenManager({
+				provider: "opencode",
+				displayName: OPENCODE_DISPLAY_NAME,
+				makeOptions: () => ({
+					preemptMs: OPENCODE_PREEMPT_MS,
+					refresh: async (session) => session,
+					isPermanent: (error) => error instanceof LlmError && error.code === "INVALID_CREDENTIAL"
+				}),
+				onAccountRemoved: (account) => {
+					authChanged("opencode", account);
+				}
+			});
+			accountTokens.set("opencode", tokens);
+			usageFetchers.opencode = async (account, signal) => fetchOpenCodeUsage(await tokens.session(account), proxiedFetch, signal);
+			const OpenCodeAdapter = createOpenCodeAdapterClass(aggregatorTranslatorDeps);
+			const adapter = new OpenCodeAdapter({
+				models: catalog.opencode,
+				streamIdleTimeoutMs,
+				rateLimit,
+				tokens,
+				discovery: !overridden.has("opencode"),
+				onWarn,
+				resolveAttachments,
+				catalogStore: catalogStore("opencode"),
+				onCatalogChanged: catalogChanged,
+				accountCatalogStore: (account) => accountCatalogStore("opencode", account),
+				defaultEffortOf: (model) => defaultEffortOf("opencode", model),
+				pool: () => preferences.rotationAllowedFor("opencode") ? poolAdapter : void 0
+			});
+			adapters.set("opencode", adapter);
+			handles.set(llmRouteFor("opencode"), registerRouted("opencode", adapter));
+			break;
+		}
 	}
 	const poolConfig = config.pool;
 	const autoAccounts = poolConfig?.autoAccounts ?? poolConfig?.autoFamilies ?? true;
@@ -13578,6 +14047,14 @@ function apply(ctx, config) {
 				}
 				case "muse": {
 					const fetcher = usageFetchers.muse;
+					return fetcher === void 0 ? void 0 : () => fetcher(account, AbortSignal.timeout(POOL_USAGE_TIMEOUT_MS));
+				}
+				case "commandcode": {
+					const fetcher = usageFetchers.commandcode;
+					return fetcher === void 0 ? void 0 : () => fetcher(account, AbortSignal.timeout(POOL_USAGE_TIMEOUT_MS));
+				}
+				case "opencode": {
+					const fetcher = usageFetchers.opencode;
 					return fetcher === void 0 ? void 0 : () => fetcher(account, AbortSignal.timeout(POOL_USAGE_TIMEOUT_MS));
 				}
 				case "antigravity": return async () => ({
@@ -13760,6 +14237,7 @@ function apply(ctx, config) {
 		visibleModels: (provider) => preferences.get(provider).visibleModels,
 		codexFastAllowed: () => preferences.codexFastAllowed(),
 		codexRotationAllowed: () => preferences.codexRotationAllowed(),
+		rotationAllowedFor: (provider) => preferences.rotationAllowedFor(provider),
 		/** Merge one toggle into the stored provider document (`set` replaces it whole). */
 		async patch(provider, partial) {
 			await this.set(provider, {

@@ -13,9 +13,29 @@
  * survive the upgrade untouched.
  */
 /** Provider routes this plugin can serve. */
-export type ProviderId = 'codex' | 'claude' | 'grok' | 'copilot' | 'antigravity';
+export type ProviderId = 'codex' | 'claude' | 'grok' | 'copilot' | 'antigravity' | 'muse' | 'commandcode' | 'opencode';
 /** Every provider route, in display order. */
 export declare const PROVIDER_IDS: readonly ProviderId[];
+/**
+ * Isolated LLM route for one internal provider id. New providers never reuse
+ * the bare internal id on `ctx.llm` so an active plugin (including an eventual
+ * standalone opencode route) cannot collide: `commandcode` → `spig-commandcode`,
+ * `opencode` → `spig-opencode`. Established providers keep `route === provider`.
+ */
+export declare const LLM_ROUTE_FOR: Partial<Record<ProviderId, string>>;
+/** Internal provider id for one LLM route (inverse of {@link LLM_ROUTE_FOR}). */
+export declare function internalProviderForRoute(route: string): string;
+/** LLM route to register for one internal provider id. */
+export declare function llmRouteFor(provider: ProviderId): string;
+/**
+ * OpenCode lane prefix (`go/<id>` vs `zen/<id>`) applied BEFORE the pool so the
+ * two PAYG lanes never mix in rotation/fallback, even when upstream ids coincide.
+ * The adapter strips the prefix only at the wire boundary.
+ */
+export declare function splitLaneModelId(id: string): {
+    lane: 'go' | 'zen';
+    model: string;
+} | undefined;
 /** Stored ChatGPT/Codex subscription session. */
 export interface CodexSession {
     accessToken: string;
@@ -98,6 +118,37 @@ export interface ProviderAccounts<S> {
     /** Old keys remain bound to their migrated account, never a workspace sibling. */
     aliases?: Record<string, string>;
 }
+/** Stored Meta Muse Code subscription session (OAuth device-flow or API key). */
+export interface MuseSession {
+    accessToken: string;
+    refreshToken: string;
+    /** Epoch milliseconds at which the access token expires. */
+    expiresAt: number;
+    /** Display account (email or alias), for the status display. */
+    account?: string;
+    /** Plan name disclosed by `/muse-code/key`, when present. */
+    plan?: string;
+    /** `oauth` (device-flow) or `api_key` (pay-as-you-go). */
+    authMode?: 'oauth' | 'api_key';
+}
+/** Stored CommandCode session (API key, refresh on demand / post-401). */
+export interface CommandCodeSession {
+    accessToken: string;
+    refreshToken: string;
+    /** Epoch milliseconds at which the access token expires. */
+    expiresAt: number;
+    /** Display account, for the status display. */
+    account?: string;
+}
+/** Stored OpenCode session (Go vs Zen PAYG lanes share the account). */
+export interface OpenCodeSession {
+    accessToken: string;
+    refreshToken: string;
+    /** Epoch milliseconds at which the access token expires. */
+    expiresAt: number;
+    /** Display account, for the status display. */
+    account?: string;
+}
 /** The durable store shape: per provider, its accounts. */
 export interface SessionMap {
     codex?: ProviderAccounts<CodexSession>;
@@ -105,9 +156,12 @@ export interface SessionMap {
     grok?: ProviderAccounts<GrokSession>;
     copilot?: ProviderAccounts<CopilotSession>;
     antigravity?: ProviderAccounts<AntigravitySession>;
+    muse?: ProviderAccounts<MuseSession>;
+    commandcode?: ProviderAccounts<CommandCodeSession>;
+    opencode?: ProviderAccounts<OpenCodeSession>;
 }
 /** Any stored session, for provider-agnostic plumbing. */
-export type StoredSession = CodexSession | ClaudeSession | GrokSession | CopilotSession | AntigravitySession;
+export type StoredSession = CodexSession | ClaudeSession | GrokSession | CopilotSession | AntigravitySession | MuseSession | CommandCodeSession | OpenCodeSession;
 /** The session type one provider stores. */
 export type SessionOf<K extends ProviderId> = NonNullable<SessionMap[K]>['accounts'][string];
 /** One account entry as returned by {@link listAccounts} (default first). */

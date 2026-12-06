@@ -1,0 +1,233 @@
+/** Mounted Subscriptions routes end to end (offline, fixture DSH_HOME). */
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { dshIntegrationRuntime, runDshIntegrationFile } from '../scripts/strict-integration.mjs';
+
+const packages = [
+  'llm', 'agent', 'agent-loop', 'tools', 'system-prompt', 'session-projection',
+  'session', 'token-meter', 'tool-executor-native', 'compaction-basic',
+];
+const { executable, requireDsh, skip } = dshIntegrationRuntime([
+  '@deepseek-ai/cordis', ...packages.map((name) => `@deepseek-ai/dsh-${name}`),
+]);
+
+function sse(events) {
+  const enc = new TextEncoder();
+  const body = events.map((d) => `data: ${d}\n\n`).join('') + 'data: [DONE]\n\n';
+  return new Response(new ReadableStream({
+    start(c) { c.enqueue(enc.encode(body)); c.close(); },
+  }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+}
+const delta = (text) => JSON.stringify({ choices: [{ delta: { content: text } }] });
+const done = () => JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] });
+const redact = (key) => `…${String(key).slice(-4)}`;
+
+if (executable) {
+  test('aggregators runtime (re-run under Electron)', () => {
+    runDshIntegrationFile(executable, import.meta.url, 90_000);
+  });
+} else {
+  test('mounted routes: register via RPC, rotation off/on, quota, pinned', { skip, timeout: 30_000 }, async (t) => {
+    const { subscriptionsComponent } = await import('../src/components/subscriptions.js');
+    const dsh = (name) => requireDsh(`@deepseek-ai/dsh-${name}`);
+
+    const home = await mkdtemp(join(tmpdir(), 'dsh-aggregators-'));
+    const prevHome = process.env.DSH_HOME;
+    const prevFetch = globalThis.fetch;
+    process.env.DSH_HOME = home;
+    assert.notEqual(home, prevHome ?? '');
+    t.after(async () => {
+      globalThis.fetch = prevFetch;
+      if (prevHome === undefined) delete process.env.DSH_HOME;
+      else process.env.DSH_HOME = prevHome;
+      await rm(home, { recursive: true, force: true });
+    });
+
+    const inferences = [];
+    globalThis.fetch = async (input, init = {}) => {
+      const url = String(typeof input === 'string' ? input : input.url);
+      const auth = init.headers?.Authorization ?? init.headers?.authorization ?? '';
+      const key = String(auth).replace(/^Bearer\s+/u, '');
+      if (url === 'https://api.commandcode.ai/provider/v1/models') {
+        return Response.json({ object: 'list', data: [{ id: 'cmd-model', name: 'Cmd', context_length: 200_000, max_output_tokens: 8192, supported_endpoints: ['/chat/completions'] }] });
+      }
+      if (url === 'https://opencode.ai/inference/go/v1/models' || url === 'https://opencode.ai/inference/v1/models') {
+        return Response.json({ data: [{ id: 'gpt-5', recommended_api: 'chat-completions', name: 'Go', contextWindow: 256_000, maxTokens: 65_536 }] });
+      }
+      if (url === 'https://api.commandcode.ai/v1/whoami') {
+        return Response.json({ user: { name: 'Fixture' }, org: { id: 'org-1' } });
+      }
+      if (url.startsWith('https://api.commandcode.ai/v1/billing/credits')) {
+        return Response.json({ credits: { monthlyCredits: 100, purchasedCredits: 0, freeCredits: 0 }, windowLimits: { fiveHour: { used: 10, cap: 100 }, weekly: { used: 20, cap: 100 } } });
+      }
+      if (url.startsWith('https://api.commandcode.ai/v1/billing/subscriptions')) {
+        return Response.json({ data: { planId: 'pro' } });
+      }
+      if (url === 'https://opencode.ai/inference/go/v1/usage') {
+        return Response.json({ usage: { rolling: { percent: 11, status: 'ok' }, weekly: { percent: 22, status: 'ok' } } });
+      }
+      if (url === 'https://opencode.ai/console/api/v1/models') {
+        return Response.json({});
+      }
+      if (url === 'https://api.commandcode.ai/provider/v1/chat/completions') {
+        inferences.push({ route: 'spig-commandcode', key: redact(key), url });
+        if (key === 'cmd-key-one') return new Response('quota', { status: 429 });
+        return sse([delta('hello '), delta('world'), done()]);
+      }
+      if (url === 'https://opencode.ai/inference/go/openai/v1/chat/completions') {
+        inferences.push({ route: 'spig-opencode', key: redact(key), url });
+        if (key === 'opc-key-one') return new Response('quota', { status: 429 });
+        return sse([delta('hello '), delta('world'), done()]);
+      }
+      throw new Error(`fail-closed: unexpected fetch ${init.method ?? 'GET'} ${url}`);
+    };
+
+    const { proxiedFetch } = await import('../components/subscriptions/lib/http.js');
+    const probe = await proxiedFetch('https://api.commandcode.ai/provider/v1/models');
+    assert.equal(probe.status, 200);
+
+    const { Context } = requireDsh('@deepseek-ai/cordis');
+    const ctx = new Context();
+    const fibers = [];
+    t.after(async () => { for (const f of fibers.reverse()) { try { await f.dispose(); } catch {} } });
+    const routes = new Map();
+    ctx.reflect.provide('connection', { fetch: { register(r) { routes.set(r.path, r); return () => routes.delete(r.path); } } });
+    for (const name of packages.filter((n) => !['agent-loop', 'compaction-basic'].includes(n))) {
+      const fiber = ctx.plugin(dsh(name).default ?? dsh(name));
+      fibers.push(fiber);
+      await fiber;
+    }
+    for (const name of ['agent-loop', 'compaction-basic']) {
+      const fiber = ctx.plugin(dsh(name).default ?? dsh(name), name === 'compaction-basic' ? { auto: false } : undefined);
+      fibers.push(fiber);
+      await fiber;
+    }
+    const fiber = ctx.plugin(
+      { name: subscriptionsComponent.hostPlugin.name, inject: subscriptionsComponent.hostPlugin.inject, apply: (c, cfg) => subscriptionsComponent.hostPlugin.apply(c, cfg) },
+      {},
+    );
+    fibers.push(fiber);
+    await fiber;
+
+    const ids = (await ctx.llm.listProviders()).map((p) => p.id);
+    assert.ok(ids.includes('spig-commandcode'), `spig-commandcode mounted, got [${ids.join(', ')}]`);
+    assert.ok(ids.includes('spig-opencode'), `spig-opencode mounted, got [${ids.join(', ')}]`);
+
+    const call = async (path, method, payload = {}) => {
+      const route = routes.get(path);
+      assert.ok(route, path);
+      const res = await route.fetch(new Request(`http://offline.invalid${path}`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ type: 'client-request', rpcId: 'offline', method, payload }),
+      }));
+      const { result } = await res.json();
+      assert.equal(result.ok, true, JSON.stringify(result).slice(0, 500));
+      return result.value;
+    };
+
+    await call('/api/subscriptions-auth.loginApiKey', 'subscriptions-auth.loginApiKey', { provider: 'commandcode', apiKey: 'cmd-key-one', label: 'alice' });
+    await call('/api/subscriptions-auth.loginApiKey', 'subscriptions-auth.loginApiKey', { provider: 'commandcode', apiKey: 'cmd-key-two', label: 'bob' });
+    await call('/api/subscriptions-auth.loginApiKey', 'subscriptions-auth.loginApiKey', { provider: 'opencode', apiKey: 'opc-key-one', mode: 'go', label: 'carol' });
+    await call('/api/subscriptions-auth.loginApiKey', 'subscriptions-auth.loginApiKey', { provider: 'opencode', apiKey: 'opc-key-two', mode: 'go', label: 'dave' });
+
+    const listed = (await call('/api/subscriptions-auth.statusAccounts', 'subscriptions-auth.statusAccounts', {})).providers;
+    assert.equal(listed.commandcode.accounts.length, 2);
+    assert.equal(listed.opencode.accounts.length, 2);
+    for (const account of [...listed.commandcode.accounts, ...listed.opencode.accounts]) {
+      assert.ok(!JSON.stringify(account).includes('-key-'), 'status must not leak secrets');
+    }
+    assert.deepEqual(listed.commandcode.accounts.map((a) => a.account).sort(), ['alice', 'bob']);
+    assert.deepEqual(listed.opencode.accounts.map((a) => a.account).sort(), ['carol', 'dave']);
+    for (const a of listed.commandcode.accounts) assert.match(a.key, /^cc-[0-9a-f]{16}$/u);
+    for (const a of listed.opencode.accounts) {
+      assert.match(a.key, /^oc-[0-9a-f]{16}$/u);
+      assert.deepEqual(a.lanes, ['go']);
+    }
+    const cmdKeys = Object.fromEntries(listed.commandcode.accounts.map((a) => [a.account, a.key]));
+    const opcKeys = Object.fromEntries(listed.opencode.accounts.map((a) => [a.account, a.key]));
+    assert.equal(Object.keys(cmdKeys).length, 2);
+    assert.equal(Object.keys(opcKeys).length, 2);
+
+    await call('/api/subscriptions-auth.loginApiKey', 'subscriptions-auth.loginApiKey', { provider: 'commandcode', apiKey: 'cmd-key-one', label: 'alice' });
+    const relogged = (await call('/api/subscriptions-auth.statusAccounts', 'subscriptions-auth.statusAccounts', {})).providers.commandcode.accounts;
+    assert.equal(relogged.length, 2, 'same key relogged lands on the same entry');
+    assert.equal(relogged.find((a) => a.account === 'alice')?.key, cmdKeys.alice);
+
+    await call('/api/subscriptions-auth.loginApiKey', 'subscriptions-auth.loginApiKey', { provider: 'opencode', apiKey: 'opc-key-one', mode: 'zen', label: 'carol-zen' });
+    const lanes = (await call('/api/subscriptions-auth.statusAccounts', 'subscriptions-auth.statusAccounts', {})).providers.opencode.accounts;
+    assert.equal(lanes.length, 3, 'same key in go vs zen stays apart');
+    const zenEntry = lanes.find((a) => a.account === 'carol-zen');
+    assert.ok(zenEntry && zenEntry.key !== opcKeys.carol);
+    assert.deepEqual(zenEntry.lanes, ['zen']);
+
+    await call('/api/subscriptions-auth.setDefault', 'subscriptions-auth.setDefault', { provider: 'commandcode', account: cmdKeys.alice });
+    const afterPin = (await call('/api/subscriptions-auth.statusAccounts', 'subscriptions-auth.statusAccounts', {})).providers.commandcode.accounts;
+    assert.equal(afterPin.find((a) => a.isDefault)?.key, cmdKeys.alice);
+
+    const cmdQuota = await call('/api/subscriptions-auth.usage', 'subscriptions-auth.usage', { provider: 'commandcode', account: cmdKeys.bob });
+    assert.equal(cmdQuota.supported, true);
+    assert.deepEqual(cmdQuota.windows.map((w) => w.kind).sort(), ['session', 'weekly']);
+    for (const w of cmdQuota.windows) assert.ok(typeof w.usedPercent === 'number' && w.usedPercent >= 0 && w.usedPercent <= 100);
+    const opcQuota = await call('/api/subscriptions-auth.usage', 'subscriptions-auth.usage', { provider: 'opencode', account: opcKeys.dave });
+    assert.equal(opcQuota.supported, true);
+    assert.deepEqual(opcQuota.windows.map((w) => w.kind).sort(), ['session', 'weekly']);
+
+    const streamFull = async (route, model) => {
+      const prepared = await ctx.llm.prepareCall({ provider: route, model });
+      let text = '';
+      let finish;
+      for await (const chunk of prepared.stream({ ...prepared.config, sessionId: 'fixture', messages: [{ role: 'user', content: [{ type: 'text', text: 'ping' }] }] })) {
+        if (chunk.type === 'text-delta') text += chunk.text;
+        if (chunk.type === 'finish') finish = chunk.reason;
+      }
+      return { text, finish };
+    };
+
+    await call('/api/subscriptions-auth.setAccountRotation', 'subscriptions-auth.setAccountRotation', { provider: 'commandcode', value: false });
+    assert.equal((await call('/api/subscriptions-auth.status', 'subscriptions-auth.status', {})).providers.commandcode.rotationAllowed, false);
+    inferences.length = 0;
+    const off = await streamFull('spig-commandcode', 'cmd-model');
+    assert.equal(off.text, '');
+    assert.equal(off.finish?.kind, 'error', `off must surface the 429, got ${JSON.stringify(off.finish)}`);
+    assert.match(JSON.stringify(off.finish), /429|quota|rate|throttl/i);
+    assert.deepEqual(inferences, [{ route: 'spig-commandcode', key: redact('cmd-key-one'), url: 'https://api.commandcode.ai/provider/v1/chat/completions' }]);
+
+    await call('/api/subscriptions-auth.setAccountRotation', 'subscriptions-auth.setAccountRotation', { provider: 'commandcode', value: true });
+    assert.equal((await call('/api/subscriptions-auth.status', 'subscriptions-auth.status', {})).providers.commandcode.rotationAllowed, true);
+    inferences.length = 0;
+    const on = await streamFull('spig-commandcode', 'cmd-model');
+    assert.equal(on.text, 'hello world');
+    assert.equal(on.finish?.kind, 'stop');
+    assert.deepEqual(inferences, [
+      { route: 'spig-commandcode', key: redact('cmd-key-one'), url: 'https://api.commandcode.ai/provider/v1/chat/completions' },
+      { route: 'spig-commandcode', key: redact('cmd-key-two'), url: 'https://api.commandcode.ai/provider/v1/chat/completions' },
+    ]);
+
+    await call('/api/subscriptions-auth.setProviderSettings', 'subscriptions-auth.setProviderSettings', { provider: 'commandcode', settings: { rotationAllowed: true, accounts: { [cmdKeys.bob]: { independentEntry: true } } } });
+    inferences.length = 0;
+    const pinnedModel = `~account:${encodeURIComponent(cmdKeys.bob)}:${encodeURIComponent('cmd-model')}`;
+    const pinned = await streamFull('spig-commandcode', pinnedModel);
+    assert.equal(pinned.text, 'hello world');
+    assert.equal(pinned.finish?.kind, 'stop');
+    assert.deepEqual(inferences, [
+      { route: 'spig-commandcode', key: redact('cmd-key-two'), url: 'https://api.commandcode.ai/provider/v1/chat/completions' },
+    ]);
+
+    await call('/api/subscriptions-auth.setDefault', 'subscriptions-auth.setDefault', { provider: 'opencode', account: opcKeys.carol });
+    const opcQuotaPinned = await call('/api/subscriptions-auth.usage', 'subscriptions-auth.usage', { provider: 'opencode', account: opcKeys.carol });
+    assert.equal(opcQuotaPinned.supported, true);
+    await call('/api/subscriptions-auth.setAccountRotation', 'subscriptions-auth.setAccountRotation', { provider: 'opencode', value: true });
+    assert.equal((await call('/api/subscriptions-auth.status', 'subscriptions-auth.status', {})).providers.opencode.rotationAllowed, true);
+    inferences.length = 0;
+    const opc = await streamFull('spig-opencode', 'go/gpt-5');
+    assert.equal(opc.text, 'hello world');
+    assert.equal(opc.finish?.kind, 'stop');
+    assert.deepEqual(inferences, [
+      { route: 'spig-opencode', key: redact('opc-key-one'), url: 'https://opencode.ai/inference/go/openai/v1/chat/completions' },
+      { route: 'spig-opencode', key: redact('opc-key-two'), url: 'https://opencode.ai/inference/go/openai/v1/chat/completions' },
+    ]);
+  });
+}

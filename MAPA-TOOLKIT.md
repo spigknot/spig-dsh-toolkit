@@ -50,7 +50,7 @@ Status: `refresh()` inicial + `EventSource('/api/spig-toolkit.events')` (com res
 
 Descritor: `id="subscriptions"`, `defaultEnabled:true`, `settingsSectionId:"subscriptions"`, legados `spig-dsh-subscriptions`/`dsh-plugin-subscriptions`, `hostPlugin.inject = subscriptionsModule.inject ?? ["llm"]`, montado por `mountWithLifecycleJournal` preservando `$DSH_HOME/plugins/subscriptions/`.
 
-Providers (ordem das abas): **Codex → Claude → Google/Antigravity → Muse → Grok → Copilot** (`PROVIDER_IDS = codex, claude, grok, copilot, antigravity, muse`).
+Settings → Subscriptions: **Direct** (Codex → Claude → Google/Antigravity → Muse → Grok → Copilot) e **Providers** (CommandCode → OpenCode). As categorias não fazem parte das chaves de conta; nenhum dado dos seis serviços Direct precisa ser migrado. Veja [acesso, cotas e faturamento](docs/SUBSCRIPTION-AGGREGATORS.md).
 
 ### 3.1 Núcleo
 
@@ -74,6 +74,17 @@ Providers (ordem das abas): **Codex → Claude → Google/Antigravity → Muse �
 |---|---|---|
 | `muse-provider.js` | `MUSE_CLIENT_ID`, `MUSE_DEVICE_AUTH_URL/TOKEN_URL`, `MUSE_KEY_MINT_URL`, `MUSE_API_URL/MODELS_URL`, `MUSE_KEY_LIFETIME_MS` (24 h), `MUSE_PREEMPT_MS` (6 h), `MUSE_CONTEXT_WINDOW` (1 048 576), `MUSE_DEFAULT_MAX_TOKENS` (131 072), `MUSE_API_KEY_SENTINEL`, `MUSE_DEFAULT_MODELS`, `MusePermanentRefreshError`, `museDeviceFlow`, `mintMuseKey`, `completeMuseLogin`, `refreshMuse`, `createMuseApiKeySession`, `parseMuseUsage`, `fetchMuseUsage`, `fetchMuseModels`, `isMuseChatModelId`, `prettifyMuseModelName`, `museModelReasoning`, `createMuseAdapterClass` | Provider Meta Muse Code: device-flow OIDC em `auth.meta.com` cunha chaves `LLM|` de ~24 h em `api.meta.ai/muse-code/key`; modo API key (pay-as-you-go) com sentinel; quota 5 h + semanal. |
 | `muse-wire.js` | `MUSE_API_VERSION`, `MUSE_CLIENT_RESTRICTED_CODE/MESSAGE`, `MUSE_COLLIDING_TOOL_NAMES`, `planMuseToolAliases`, `adaptMuseResponsesBody`, `createMuseSseTransform`, `isMuseClientAttestationDenied` | Regras puras do wire Responses da Meta: renomeia tools colidentes com builtins (`client_*`), força `tool_choice:auto`/`max_output_tokens>=16`, adiciona `reasoning.encrypted_content`, repara `arguments` vazios. |
+
+### Provedores agregadores (Providers)
+
+| Arquivo | Função |
+|---|---|
+| `aggregator-adapter.js` | Ciclo comum dos catálogos por conta, resolução de modelo e delegação para o protocolo de inferência. O protocolo (`aggregatorWire`) é preservado pelo cache de catálogo. |
+| `commandcode-provider.js` | Cadastro de chave e autorização local do CommandCode, catálogo público, cotas privadas e inferência via protocolo anunciado pelo gateway (`parseLoginCallback`, `createCommandCode*Session`, `fetchCommandCode*`, `createCommandCodeAdapterClass`). |
+| `commandcode-login.js` | Listener loopback real do login (`POST /callback` em `127.0.0.1`, `Host`/`Origin https://commandcode.ai`/`state`/corpo 10 KB/one-use, fecha em todo caminho; `CommandCodeLoginListener`, `createCommandCodeLoginState`). Sem validação/persistência: o host controla, valida via whoami e persiste após `waitResult()`. |
+| `opencode-provider.js` | Go (assinatura) e Zen (por uso). Modelos incluem a modalidade de cobrança no ID, antes da formação dos pools; cotas da assinatura são exclusivas do Go. |
+
+As rotas LLM `spig-commandcode` e `spig-opencode` são distintas das rotas dos plugins de referência. O store/RPC usa `commandcode` e `opencode`.
 
 ### 3.3 Antigravity (CLI/ACP)
 
