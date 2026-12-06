@@ -520,7 +520,7 @@ export function createMuseAdapterClass(deps) {
 		}
 
 		providerInfo(provider) {
-			return { id: provider, name: "Muse" };
+			return { id: provider, name: "Muse (Spig Toolkit)" };
 		}
 
 		providerRetryPolicy(provider) {
