@@ -1,0 +1,280 @@
+/**
+ * Host glue integration contract for `commandcode` / `opencode`.
+ *
+ * Owned by the host agent: covers auth/store identity, provider-settings
+ * rotation opt-in, isolated LLM routes (`spig-*`), OpenCode Go/Zen lane
+ * isolation before the pool, and internal-name pool lookups. Uses standalone
+ * modules plus string parity on the `lib/index.js` bundle (which the host
+ * executes) so a parallel-only fix cannot ship silently.
+ *
+ * Offline only: tmp dirs, mocked adapters/tokens, no profile, no quota.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import {
+  PROVIDER_IDS,
+  accountKeyOf,
+  llmRouteFor,
+  internalProviderForRoute,
+  splitLaneModelId,
+} from '../components/subscriptions/lib/auth/store.js';
+import {
+  PROVIDER_TOOLS,
+  validatePreferences,
+  ProviderSettingsStore,
+} from '../components/subscriptions/lib/provider-settings.js';
+import { poolKey, buildAccountPools } from '../components/subscriptions/lib/providers/pool-family.js';
+import { PoolAdapter } from '../components/subscriptions/lib/providers/pool.js';
+
+const bundle = readFileSync(new URL('../components/subscriptions/lib/index.js', import.meta.url), 'utf8');
+
+test('internal provider ids are preserved and LLM routes are isolated with spig- prefix', () => {
+  for (const id of ['codex', 'claude', 'grok', 'copilot', 'antigravity', 'muse']) {
+    assert.equal(llmRouteFor(id), id, `established provider keeps route === provider (${id})`);
+    assert.equal(internalProviderForRoute(id), id);
+  }
+  assert.equal(llmRouteFor('commandcode'), 'spig-commandcode');
+  assert.equal(llmRouteFor('opencode'), 'spig-opencode');
+  assert.equal(internalProviderForRoute('spig-commandcode'), 'commandcode');
+  assert.equal(internalProviderForRoute('spig-opencode'), 'opencode');
+  // No collision with a bare route or a standalone opencode plugin.
+  assert.notEqual(llmRouteFor('opencode'), 'opencode');
+  assert.notEqual(llmRouteFor('commandcode'), 'commandcode');
+  assert.ok(PROVIDER_IDS.includes('commandcode'), 'store carries internal commandcode id');
+  assert.ok(PROVIDER_IDS.includes('opencode'), 'store carries internal opencode id');
+  assert.ok(PROVIDER_IDS.includes('muse'), 'store carries muse (bundle parity)');
+  // Bundle mirrors the mapping (host executes the bundle, not the parallel).
+  assert.match(bundle, /commandcode: "spig-commandcode"/u);
+  assert.match(bundle, /opencode: "spig-opencode"/u);
+  assert.match(bundle, /function internalProviderForRoute\(route\)/u);
+  assert.match(bundle, /function llmRouteFor\(provider\)/u);
+});
+
+test('account identity for new providers hashes the credential, never the label', () => {
+  const keyA = { accessToken: 'key-aaa', refreshToken: 'commandcode-api-key', expiresAt: Number.MAX_SAFE_INTEGER, authMode: 'api_key', account: 'Shared Label' };
+  const keyB = { accessToken: 'key-bbb', refreshToken: 'commandcode-api-key', expiresAt: Number.MAX_SAFE_INTEGER, authMode: 'api_key', account: 'Shared Label' };
+  const ka = accountKeyOf('commandcode', keyA);
+  const kb = accountKeyOf('commandcode', keyB);
+  // Distinct keys with the same user label must never share an entry ...
+  assert.match(ka, /^cc-[0-9a-f]{16}$/u);
+  assert.match(kb, /^cc-[0-9a-f]{16}$/u);
+  assert.notEqual(ka, kb, 'label collision must not merge distinct credentials');
+  // ... and the constant api-key sentinel must not collapse every key into one.
+  // Relogin with the same key under another label lands on the same entry.
+  assert.equal(accountKeyOf('commandcode', { ...keyA, account: 'Renamed' }), ka, 'relogin dedup');
+  const ocGo = { accessToken: 'oc-key', refreshToken: 'oc-key', expiresAt: Number.MAX_SAFE_INTEGER, authMode: 'api_key', account: 'Desk', mode: 'go' };
+  const ocZen = { ...ocGo, mode: 'zen' };
+  const goKey = accountKeyOf('opencode', ocGo);
+  const zenKey = accountKeyOf('opencode', ocZen);
+  assert.match(goKey, /^oc-[0-9a-f]{16}$/u);
+  assert.notEqual(goKey, zenKey, 'same Console key saved for Go and Zen stays two accounts');
+  assert.equal(accountKeyOf('opencode', { ...ocGo, account: 'Other Label' }), goKey, 'relogin dedup within a lane');
+  // Legacy sessions without a mode fail open to both lanes, identically.
+  assert.equal(
+    accountKeyOf('opencode', { accessToken: 'oc-key', refreshToken: 'oc-key', expiresAt: 1 }),
+    accountKeyOf('opencode', { accessToken: 'oc-key', refreshToken: 'oc-key', expiresAt: 1, lanes: ['go', 'zen'] }),
+  );
+});
+
+test('api-key sessions omit expiresAt in status (sentinels have no date)', () => {
+  const occurrences = Array.from(bundle.matchAll(/\.\.\.session\.authMode === "api_key" \? \{\} : \{ expiresAt: session\.expiresAt \}/gu));
+  assert.equal(occurrences.length, 2, 'status + statusAccounts both omit expiresAt for api_key sessions');
+  assert.doesNotMatch(bundle, /expiresAt[^;]{0,200}toISOString/u, 'expiry is passed through as a number, never formatted');
+  assert.doesNotMatch(bundle, /toISOString\(\)[^;]{0,200}expiresAt/u);
+});
+
+test('bundle registers both isolated routes with rotation-gated pools', () => {
+  assert.match(bundle, /case "commandcode": \{/u);
+  assert.match(bundle, /case "opencode": \{/u);
+  assert.match(bundle, /handles\.set\(llmRouteFor\("commandcode"\), registerRouted\("commandcode", adapter\)\)/u);
+  assert.match(bundle, /handles\.set\(llmRouteFor\("opencode"\), registerRouted\("opencode", adapter\)\)/u);
+  assert.match(bundle, /usageFetchers\.commandcode = async \(account, signal\) => fetchCommandCodeUsage\(/u);
+  assert.match(bundle, /usageFetchers\.opencode = async \(account, signal\) => fetchOpenCodeUsage\(/u);
+  assert.match(bundle, /pool: \(\) => preferences\.rotationAllowedFor\("commandcode"\) \? poolAdapter : void 0/u);
+  assert.match(bundle, /pool: \(\) => preferences\.rotationAllowedFor\("opencode"\) \? poolAdapter : void 0/u);
+  // Translator deps only reference bundle-defined symbols (lead's ReferenceError guard).
+  assert.match(bundle, /toAnthropicMessages: \(messages\) => assembleAnthropicMessages\(messages\)\.messages/u);
+  assert.doesNotMatch(bundle, /[^.]toAnthropicMessages\(resolved\)/u, 'no direct bundle reference to the tree-shaken symbol');
+});
+
+test('rotationAllowed extends to new providers as boolean opt-in, Codex message preserved', () => {
+  // Codex-only callers keep matching /only for Codex/ (substring of the extended message).
+  assert.throws(() => validatePreferences('claude', { rotationAllowed: true }), /only for Codex/u);
+  assert.throws(() => validatePreferences('codex', { rotationAllowed: 'yes' }), /must be a boolean/u);
+  for (const provider of ['codex', 'commandcode', 'opencode']) {
+    assert.deepEqual(validatePreferences(provider, { rotationAllowed: true }), { rotationAllowed: true });
+    assert.deepEqual(validatePreferences(provider, { rotationAllowed: false }), { rotationAllowed: false });
+    assert.throws(() => validatePreferences(provider, { rotationAllowed: 1 }), /must be a boolean/u);
+  }
+  assert.ok(PROVIDER_TOOLS.commandcode !== undefined && PROVIDER_TOOLS.opencode !== undefined);
+  assert.deepEqual([...PROVIDER_TOOLS.commandcode], []);
+  assert.deepEqual([...PROVIDER_TOOLS.opencode], []);
+  assert.match(bundle, /commandcode: \[\]/u);
+  assert.match(bundle, /opencode: \[\]/u);
+  assert.match(bundle, /rotationAllowed is currently supported only for Codex, CommandCode and OpenCode/u);
+});
+
+test('rotation defaults off, persists per provider, and Codex delegates without behavior change', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'host-rotation-'));
+  try {
+    const path = join(dir, 'provider-settings.json');
+    const store = new ProviderSettingsStore(path);
+    assert.equal(store.codexRotationAllowed(), false);
+    assert.equal(store.rotationAllowedFor('commandcode'), false);
+    assert.equal(store.rotationAllowedFor('opencode'), false);
+    assert.equal(store.accountRotationAllowed('opencode'), false);
+    await store.set('commandcode', { rotationAllowed: true });
+    assert.equal(store.rotationAllowedFor('commandcode'), true);
+    assert.equal(store.accountRotationAllowed('commandcode'), true);
+    assert.equal(new ProviderSettingsStore(path).rotationAllowedFor('commandcode'), true, 'persists across reload');
+    // Codex path stays verbatim and delegates.
+    await store.set('codex', { rotationAllowed: true });
+    assert.equal(store.codexRotationAllowed(), true);
+    assert.equal(store.rotationAllowedFor('codex'), true);
+    await store.set('codex', { rotationAllowed: false });
+    assert.equal(store.rotationAllowedFor('codex'), false);
+    await store.set('opencode', { rotationAllowed: false });
+    assert.equal(new ProviderSettingsStore(path).rotationAllowedFor('opencode'), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  // Bundle keeps the Codex lines verbatim (see provider-settings-contract) and adds the generic helper.
+  assert.match(bundle, /codexRotationAllowed\(\) \{\s*return this\.current\.providers\.codex\?\.rotationAllowed === true;/u);
+  assert.match(bundle, /rotationAllowedFor\(provider\)/u);
+  assert.match(bundle, /accountRotationAllowed\(provider\)/u);
+});
+
+test('opencode Go vs Zen lanes are distinct pool keys even when upstream ids coincide', () => {
+  assert.deepEqual(splitLaneModelId('go/gpt-5'), { lane: 'go', model: 'gpt-5' });
+  assert.deepEqual(splitLaneModelId('zen/gpt-5'), { lane: 'zen', model: 'gpt-5' });
+  assert.equal(splitLaneModelId('gpt-5'), undefined);
+  assert.equal(splitLaneModelId('other/gpt-5'), undefined);
+  assert.notEqual(poolKey('opencode', 'go/gpt-5'), poolKey('opencode', 'zen/gpt-5'));
+  const pools = buildAccountPools({
+    opencode: {
+      catalogs: [
+        { account: 'a1', models: [{ id: 'go/gpt-5', name: 'Go GPT-5' }, { id: 'zen/gpt-5', name: 'Zen GPT-5' }] },
+        { account: 'a2', models: [{ id: 'go/gpt-5', name: 'Go GPT-5' }] },
+      ],
+    },
+  });
+  const go = pools.get(poolKey('opencode', 'go/gpt-5'));
+  const zen = pools.get(poolKey('opencode', 'zen/gpt-5'));
+  assert.ok(go && zen, 'both lanes survive as separate pools');
+  assert.deepEqual(go.members.map((m) => m.account).sort(), ['a1', 'a2']);
+  assert.deepEqual(zen.members.map((m) => m.account), ['a1']);
+  assert.ok(!go.members.some((m) => m.model === 'zen/gpt-5'), 'go pool never carries zen members');
+  assert.ok(!zen.members.some((m) => m.model === 'go/gpt-5'), 'zen pool never carries go members');
+  assert.match(bundle, /function splitLaneModelId\(id\)/u);
+});
+
+test('pool lookups use the internal provider name, never the spig- route', async () => {  const adapters = {
+    opencode: {
+      async resolveOwnModel(provider, model, account) {
+        assert.equal(provider, 'opencode', 'member resolution uses the internal name');
+        return { provider, id: model, name: model };
+      },
+    },
+  };
+  const pool = new PoolAdapter({
+    adapters,
+    health: { markUnavailable() {} },
+    usage: { expire() {} },
+    defaultAccount: async () => 'a1',
+    resolveAccount: async (_provider, account) => account,
+    families: async () => buildAccountPools({
+      opencode: { catalogs: [{ account: 'a1', models: [{ id: 'go/gpt-5', name: 'Go' }] }] },
+    }),
+    tiers: {},
+    onWarn() {},
+  });
+  assert.equal(await pool.owns('opencode', 'go/gpt-5'), true);
+  assert.equal(await pool.owns('spig-opencode', 'go/gpt-5'), false, 'spig- route must not own a pool key');
+  const prepared = await pool.prepareCall('opencode', 'go/gpt-5');
+  assert.equal(prepared.model.id, 'go/gpt-5');
+  assert.equal(prepared.model.provider, 'opencode');
+  await assert.rejects(() => pool.prepareCall('spig-opencode', 'go/gpt-5'), /unknown pool model/u);
+});
+
+function loadBundleDispatch() {
+  const marker = '//#region src/auth/rpc.ts';
+  const start = bundle.indexOf(marker);
+  assert.notEqual(start, -1, 'bundle region src/auth/rpc.ts must exist');
+  const end = bundle.indexOf('//#endregion', start);
+  const source = bundle.slice(start + marker.length, end);
+  const factory = new Function('PROVIDER_IDS', 'agyTransport', 'setAgyTransport', 'agyPromptGuard', 'agyToolBridge', 'setAgyToolBridge',
+    `${source}\nreturn { dispatch, failure, endpoints: SUBSCRIPTIONS_AUTH_ENDPOINTS };`);
+  return factory(
+    ['codex', 'claude', 'grok', 'copilot', 'antigravity', 'muse', 'commandcode', 'opencode'],
+    () => 'compaction', () => {}, () => true, () => true, () => {},
+  );
+}
+
+test('setAccountRotation validates provider and merges into the stored document', async () => {
+  const { dispatch, failure, endpoints } = loadBundleDispatch();
+  assert.ok(endpoints.includes('setAccountRotation'), 'exact rotation RPC route must be registered');
+  assert.ok(endpoints.includes('loginApiKey'), 'api-key RPC route must be registered');
+  const invoke = (providerSettings, controller, endpoint, payload) =>
+    dispatch(controller, undefined, undefined, undefined, endpoint, payload, undefined, providerSettings).catch(failure);
+  const patched = [];
+  const providerSettings = {
+    async patch(provider, partial) {
+      patched.push([provider, partial]);
+    },
+  };
+  const controller = {};
+  for (const payload of [undefined, {}, { provider: 'codex', value: true }, { provider: 'muse', value: true }, { provider: 'opencode' }, { provider: 'opencode', value: 'yes' }]) {
+    const res = await invoke(providerSettings, controller, 'setAccountRotation', payload);
+    assert.equal(res.ok, false, `must reject ${JSON.stringify(payload)}`);
+    assert.equal(res.error.code, 'bad-request');
+  }
+  assert.deepEqual(await invoke(providerSettings, controller, 'setAccountRotation', { provider: 'commandcode', value: true }), {
+    ok: true, value: { ok: true, provider: 'commandcode', rotationAllowed: true },
+  });
+  assert.deepEqual(await invoke(providerSettings, controller, 'setAccountRotation', { provider: 'opencode', value: false }), {
+    ok: true, value: { ok: true, provider: 'opencode', rotationAllowed: false },
+  });
+  assert.deepEqual(patched, [
+    ['commandcode', { rotationAllowed: true }],
+    ['opencode', { rotationAllowed: false }],
+  ]);
+  // Unavailable settings surface like every other patch endpoint.
+  const failing = await invoke(undefined, controller, 'setAccountRotation', { provider: 'opencode', value: true });
+  assert.equal(failing.ok, false);
+  assert.equal(failing.error.code, 'bad-request');
+});
+
+test('loginApiKey accepts mode per provider and rejects everything else', async () => {
+  const { dispatch, failure } = loadBundleDispatch();
+  const invoke = (controller, payload) =>
+    dispatch(controller, undefined, undefined, undefined, 'loginApiKey', payload, undefined, undefined).catch(failure);
+  const calls = [];
+  const controller = {
+    async loginApiKey(provider, apiKey, label, signal, mode) {
+      calls.push({ provider, apiKey, label, mode });
+    },
+  };
+  assert.deepEqual(await invoke(controller, { provider: 'opencode', apiKey: 'k', label: 'L', mode: 'go' }), { ok: true, value: { ok: true } });
+  assert.deepEqual(calls.at(-1), { provider: 'opencode', apiKey: 'k', label: 'L', mode: 'go' });
+  assert.deepEqual(await invoke(controller, { provider: 'commandcode', apiKey: 'k', mode: 'subscription' }), { ok: true, value: { ok: true } });
+  assert.deepEqual(calls.at(-1), { provider: 'commandcode', apiKey: 'k', label: undefined, mode: 'subscription' });
+  // Mode omitted: opencode fails closed, commandcode defaults to api-key.
+  assert.equal((await invoke(controller, { provider: 'opencode', apiKey: 'k' })).ok, false);
+  assert.deepEqual(await invoke(controller, { provider: 'commandcode', apiKey: 'k' }), { ok: true, value: { ok: true } });
+  assert.equal(calls.at(-1).mode, undefined);
+  for (const payload of [
+    { provider: 'opencode', apiKey: 'k', mode: 'api-key' },
+    { provider: 'opencode', apiKey: 'k', mode: 'pro' },
+    { provider: 'commandcode', apiKey: 'k', mode: 'go' },
+    { provider: 'muse', apiKey: 'k', mode: 'go' },
+    { provider: 'codex', apiKey: 'k' },
+  ]) {
+    const res = await invoke(controller, payload);
+    assert.equal(res.ok, false, `must reject ${JSON.stringify(payload)}`);
+    assert.equal(res.error.code, 'bad-request');
+  }
+});

@@ -65,6 +65,18 @@ export declare function createCurrentModelReader(models: () => ModelDirectoriesL
  * Falls back to the scope/kind abbreviation when no reset time is known.
  */
 export declare function windowLabel(w: UsageWindow): string;
+/** Exclusive LLM routes (`spig-commandcode`/`spig-opencode`); bare external routes never map. */
+export declare const PROVIDER_ROUTE_ALIASES: Record<string, SubscriptionProvider>;
+/** Unwrap an independent `~account:account:model` model id to its underlying model. */
+export declare function accountRouteModel(model: string | undefined): string | undefined;
+/**
+ * Normalize any LLM route provider to its account/RPC provider id.
+ * Only `spig-*` resolves for new providers; bare `commandcode`/`opencode`
+ * (external plugins) return undefined so the badge hides.
+ */
+export declare function normalizeSubscriptionProvider(provider: string | undefined): SubscriptionProvider | undefined;
+/** Badge compositor: one collapsed label for the current subscription. */
+export declare function composeBadgeLabel(d: ProviderUsageDisplay, model?: string, t?: Translate, mode?: QuotaDisplayMode): string;
 /** Keep model quotas separate: matching percentages do not imply a shared pool. */
 export declare function prioritizeWindows(windows: readonly UsageWindow[], model?: string, provider?: SubscriptionProvider): UsageWindow[];
 /** Small previews keep a live model catalog from taking over the dialog. */

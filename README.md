@@ -4,7 +4,7 @@ Plugin modular para o DeepSeek Harness (DSH) que centraliza os plugins `spig-dsh
 
 ## Componentes incluídos
 
-- **Subscriptions** (`subscriptions`): provedores por assinatura (Codex, Claude, Grok, Copilot e Google Antigravity via CLI `agy`), pools de contas, proxy HTTP e ferramentas (`image_generate`, `video_generate`, `x_search`).
+- **Subscriptions** (`subscriptions`): em **Settings → Spig Toolkit → Subscriptions**, **Direct** reúne Codex, Claude, Google, Muse, Grok e Copilot; **Providers** reúne CommandCode e OpenCode. Os dois grupos usam o mesmo gerenciador de contas e o mesmo indicador de cota do composer. Veja [acesso, faturamento e rotação dos agregadores](docs/SUBSCRIPTION-AGGREGATORS.md).
 - **Thinking Provider** (`thinking-provider`): seletor de modelos e slider de raciocínio (*reasoning effort*) no composer do chat, níveis para modelos de terceiros, política de compactação e headers OpenCode (a antiga aba `Model capabilities and effort` e o roteamento legado de subagentes foram removidos).
 - **Busca em sessões** (`session-search`): busca no conteúdo e lupa na conversa. Desligada por padrão, sem índice ou rota de busca montados enquanto inativa.
 - **Seleção de Subagentes** (`subagent-selection`, painel próprio em Configurações): escolha principal e reserva, cada uma com seu nível de raciocínio, por sessão raiz. Antes de criar um `spawn`/`fork`, se o principal estiver indisponível, o Toolkit tenta a reserva e depois o modelo da sessão. Sem principal vale **Herdar do chat**. Depois de iniciada a chamada ao modelo, erros (por exemplo, HTTP 429) seguem a política de retry do DSH, sem trocar de modelo no meio do passo. Consulte [o contrato e seus limites](docs/SUBAGENT-MODEL-DESIGN.md).

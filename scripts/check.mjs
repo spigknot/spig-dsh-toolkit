@@ -32,7 +32,7 @@ const syntaxTargets = [
 	join(ROOT, 'components', 'subscriptions', 'lib', 'index.js'),
 	...collectJsFiles(
 		join(ROOT, 'components', 'subscriptions', 'lib'),
-		(name) => /^(?:antigravity-.*|muse-.*|lifecycle-journal)\.js$/u.test(name),
+		(name) => /^(?:antigravity-.*|muse-.*|commandcode-.*|opencode-.*|lifecycle-journal)\.js$/u.test(name),
 	),
 	join(ROOT, 'components', 'subscriptions', 'lib', 'translate', 'anthropic.js'),
 	join(ROOT, 'components', 'subscriptions', 'lib', 'providers', 'rate-limit.js'),
@@ -59,6 +59,10 @@ const importTargets = [
 	'components/subscriptions/lib/lifecycle-journal.js',
 	'components/subscriptions/lib/muse-wire.js',
 	'components/subscriptions/lib/muse-provider.js',
+	'components/subscriptions/lib/aggregator-adapter.js',
+	'components/subscriptions/lib/commandcode-provider.js',
+	'components/subscriptions/lib/commandcode-login.js',
+	'components/subscriptions/lib/opencode-provider.js',
 	'src/components/general-configs/compaction-model.js',
 ];
 

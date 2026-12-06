@@ -2,7 +2,20 @@ import type { ConnectionHandle } from '@deepseek-ai/dsh-api-remotes/client';
 import type { SubscriptionsKey } from './locales.js';
 export { callSubscriptionsAuth } from './subscriptions-rpc.js';
 /** Subscription provider ids, fixed by the node half's OAuth adapters. */
-export type SubscriptionProvider = 'codex' | 'claude' | 'grok' | 'copilot' | 'antigravity';
+export type SubscriptionProvider = 'codex' | 'claude' | 'grok' | 'copilot' | 'antigravity' | 'muse' | 'commandcode' | 'opencode';
+/** Provider categories: primary tabs Providers vs Direct, providers nested. */
+export type ProviderCategory = 'providers' | 'direct' | 'subscription';
+export interface ProviderCatalogEntry {
+    id: SubscriptionProvider;
+    name: string;
+    category: ProviderCategory;
+}
+export declare const PROVIDER_CATEGORIES: Record<ProviderCategory, {
+    id: ProviderCategory;
+    labelKey: string;
+}>;
+export declare function providerCategoryOf(id: string): ProviderCategory;
+export declare function providersByCategory(category: ProviderCategory): ProviderCatalogEntry[];
 /** One logged-in account as answered by the `status` endpoint. */
 export interface AccountStatus {
     key: string;
@@ -19,6 +32,13 @@ export interface ProviderStatus {
     busy: boolean;
     accounts: AccountStatus[];
     detail?: string;
+    cliManaged?: boolean;
+    rotationAllowed?: boolean;
+    fastAllowed?: boolean;
+    agyTransport?: string;
+    agyFix?: boolean;
+    agyPromptGuard?: boolean;
+    agyToolBridge?: boolean;
     /** The CLI version the route presents (Codex, Claude), and where it came from. */
     clientVersion?: {
         version: string;
@@ -30,14 +50,24 @@ export type ClientVersionSource = 'npm' | 'local' | 'fallback' | 'config';
 export interface CreditBalance {
     hasCredits: boolean;
     unlimited: boolean;
-    balance?: string;
+    balance?: string | number;
+    balanceReported?: boolean;
+    reported?: boolean;
     overageLimitReached?: boolean;
+    monthly?: {
+        balance?: string | number;
+        remaining?: string | number;
+        value?: string | number;
+        reported?: boolean;
+        balanceReported?: boolean;
+    } | string | number;
 }
 /** One rate-limit window as answered by the `usage` endpoint. */
 export interface UsageWindow {
-    kind: 'session' | 'weekly' | 'other';
+    kind: 'session' | 'weekly' | 'monthly' | 'other';
     scope?: string;
     usedPercent: number;
+    durationMs?: number;
     resetsAt?: number;
 }
 /** `usage` endpoint value: the node half owns this shape. */

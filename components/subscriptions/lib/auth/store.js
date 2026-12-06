@@ -19,7 +19,41 @@ import { dirname } from 'node:path';
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths';
 import { parseJsonText } from '../json-text.js';
 /** Every provider route, in display order. */
-export const PROVIDER_IDS = ['codex', 'claude', 'grok', 'copilot', 'antigravity', 'muse'];
+export const PROVIDER_IDS = ['codex', 'claude', 'grok', 'copilot', 'antigravity', 'muse', 'commandcode', 'opencode'];
+/**
+ * Isolated LLM route for one internal provider id. New providers never reuse
+ * the bare internal id on `ctx.llm` so an active plugin (including an eventual
+ * standalone opencode route) cannot collide: `commandcode` → `spig-commandcode`,
+ * `opencode` → `spig-opencode`. Established providers keep `route === provider`.
+ */
+export const LLM_ROUTE_FOR = { commandcode: 'spig-commandcode', opencode: 'spig-opencode' };
+/** Internal provider id for one LLM route (inverse of {@link LLM_ROUTE_FOR}). */
+export function internalProviderForRoute(route) {
+    for (const [provider, mapped] of Object.entries(LLM_ROUTE_FOR)) {
+        if (mapped === route)
+            return provider;
+    }
+    return route;
+}
+/** LLM route to register for one internal provider id. */
+export function llmRouteFor(provider) {
+    return LLM_ROUTE_FOR[provider] ?? provider;
+}
+/**
+ * OpenCode lane prefix (`go/<id>` vs `zen/<id>`) applied BEFORE the pool so the
+ * two PAYG lanes never mix in rotation/fallback, even when upstream ids coincide.
+ * The adapter strips the prefix only at the wire boundary.
+ */
+export function splitLaneModelId(id) {
+    const slash = id.indexOf('/');
+    if (slash <= 0)
+        return undefined;
+    const lane = id.slice(0, slash);
+    const rest = id.slice(slash + 1);
+    if ((lane !== 'go' && lane !== 'zen') || !rest)
+        return undefined;
+    return { lane, model: rest };
+}
 /**
  * The stable identity of one session's account: Codex keys on workspace AND
  * user (email fallback, workspace-only for unidentified legacy sessions),
@@ -30,6 +64,12 @@ export const PROVIDER_IDS = ['codex', 'claude', 'grok', 'copilot', 'antigravity'
  * miss that dedup once for a legacy session re-logged with a now-known
  * identity — the duplicate is visible on the Settings page and can simply
  * be logged out.)
+ *
+ * Key-based providers never use the display identity: CommandCode hashes the
+ * credential itself (`cc-` + SHA256 of the key) and OpenCode hashes lane +
+ * key (`oc-` + SHA256 of mode and key), so a user label can never merge
+ * distinct keys, one key saved for Go and Zen stays two accounts, and the
+ * constant API-key sentinel cannot collapse every key into one entry.
  * @param provider - the provider route.
  * @param session - the session to key.
  * @returns the account map key.
@@ -56,6 +96,27 @@ export function accountKeyOf(provider, session) {
             return session.account ?? tokenHash(session.refreshToken);
         case 'copilot':
             return session.account ?? tokenHash(session.refreshToken);
+        case 'muse':
+            return session.authMode === 'api_key' ? `api-key-${createHash('sha256').update(session.accessToken).digest('hex').slice(0, 16)}` : session.account ?? tokenHash(session.refreshToken);
+        case 'commandcode': {
+            // The key itself is the credential: hash it so distinct keys never
+            // share an entry and a relabel never forks one. Never the user
+            // label (collides), never the sentinel refresh token (constant).
+            const fingerprint = credentialFingerprint(session.accessToken);
+            if (fingerprint !== undefined)
+                return `cc-${fingerprint}`;
+            return session.account ?? tokenHash(session.refreshToken);
+        }
+        case 'opencode': {
+            // One Console key may serve Go, Zen, or be saved twice with a lane
+            // each: the lane is part of the identity (SHA256 of lane + key) so
+            // Go/Zen never share rotation/quota state and a label collision
+            // never merges distinct credentials. Relogin with the same key and
+            // lane lands on the same entry.
+            if (typeof session.accessToken === 'string' && session.accessToken.length > 0)
+                return `oc-${sha256Hex(JSON.stringify([laneKeyOf(session), session.accessToken])).slice(0, 16)}`;
+            return session.account ?? tokenHash(session.refreshToken);
+        }
     }
 }
 function nonEmpty(value) {
@@ -162,6 +223,32 @@ function migrateCodex(entry) {
 /** Short stable hash for sessions without an identity field. */
 function tokenHash(refreshToken) {
     return `token-${createHash('sha256').update(refreshToken).digest('hex').slice(0, 16)}`;
+}
+/** Hex SHA256 of one non-empty string, or undefined when missing. */
+function sha256Hex(value) {
+    if (typeof value !== 'string' || value.length === 0)
+        return undefined;
+    return createHash('sha256').update(value, 'utf8').digest('hex');
+}
+/** Credential fingerprint: hash of the key itself, never the user label. */
+function credentialFingerprint(accessToken) {
+    const hex = sha256Hex(accessToken);
+    return hex === undefined ? undefined : hex.slice(0, 16);
+}
+/**
+ * Normalized lane identity of one OpenCode session: the single `mode` the key
+ * was saved with (`go` or `zen`); legacy sessions without a mode stay
+ * fail-open to both, matching the adapter's catalog confinement.
+ */
+function laneKeyOf(session) {
+    if (session?.mode === 'go' || session?.mode === 'zen')
+        return session.mode;
+    if (Array.isArray(session?.lanes)) {
+        const lanes = session.lanes.filter((lane) => lane === 'go' || lane === 'zen');
+        if (lanes.length > 0)
+            return [...new Set(lanes)].sort().join(',');
+    }
+    return 'go,zen';
 }
 /**
  * Absolute path of the auth store file.

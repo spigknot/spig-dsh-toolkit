@@ -125,13 +125,19 @@ export class AccountPreferencesAdapter extends LlmAdapter {
             if (model.id.startsWith(ACCOUNT_MODEL_PREFIX) || !this.options.settings.visible(this.options.provider, model.id))
                 continue;
             try {
-                await this.options.pool().resolveModel(provider, model.id);
+                // Pool keys are internal provider ids, never the isolated `spig-*`
+                // route this adapter was registered under: resolve through the
+                // internal name so Go/Zen-style lanes keep their own pools.
+                await this.options.pool().resolveModel(this.options.provider, model.id);
                 result.set(model.id, model);
             }
             catch { /* excluded tier */ }
         }
         const priority = (model) => model.priority ?? Number.MAX_SAFE_INTEGER;
-        return [...result.values()].map(model => ({ ...model,
+        // Present every entry under the registered route: pool/member lookups
+        // speak the internal id, but the runtime validates exact metadata
+        // against the route it asked for (`spig-*` for aggregator providers).
+        return [...result.values()].map(model => ({ ...model, provider,
             name: this.options.settings.modelName(this.options.provider, model.id, model.name),
         })).sort((left, right) => priority(left) - priority(right));
     }
@@ -143,8 +149,8 @@ export class AccountPreferencesAdapter extends LlmAdapter {
         const independent = parseAccountModelId(id);
         const pool = this.options.pool();
         if (!independent && pool && await withAbortSignal(() => pool.owns(this.options.provider, id), signal)) {
-            const prepared = await pool.prepareCall(provider, id, signal);
-            return { ...prepared, model: this.present(id, prepared.model) };
+            const prepared = await pool.prepareCall(this.options.provider, id, signal);
+            return { ...prepared, model: { ...this.present(id, prepared.model), provider } };
         }
         const account = independent?.account ?? await this.fallback(id, signal);
         const model = independent?.model ?? id;
@@ -178,7 +184,7 @@ export class AccountPreferencesAdapter extends LlmAdapter {
         }
         const pool = this.options.pool();
         if (pool && await withAbortSignal(() => pool.owns(this.options.provider, options.model), options.signal)) {
-            yield* pool.stream(options);
+            yield* pool.stream({ ...options, provider: this.options.provider });
             return;
         }
         const account = await this.fallback(options.model, options.signal);

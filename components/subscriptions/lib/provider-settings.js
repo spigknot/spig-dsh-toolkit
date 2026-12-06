@@ -12,6 +12,8 @@ export const PROVIDER_TOOLS = {
     copilot: [],
     antigravity: [],
     muse: [],
+    commandcode: [],
+    opencode: [],
 };
 /** Mirrors `PromptCacheTtl` in translate/anthropic.ts; kept here so the client bundle needs no translate import. */
 export const PROMPT_CACHE_TTLS = ['5m', '1h'];
@@ -150,8 +152,8 @@ export function validatePreferences(provider, input) {
         result.fastAllowed = raw.fastAllowed;
     }
     if (raw.rotationAllowed !== undefined) {
-        if (provider !== 'codex')
-            throw new Error('rotationAllowed is currently supported only for Codex');
+        if (provider !== 'codex' && provider !== 'commandcode' && provider !== 'opencode')
+            throw new Error('rotationAllowed is currently supported only for Codex, CommandCode and OpenCode');
         if (typeof raw.rotationAllowed !== 'boolean')
             throw new Error('rotationAllowed must be a boolean');
         result.rotationAllowed = raw.rotationAllowed;
@@ -263,6 +265,21 @@ export class ProviderSettingsStore {
     /** Codex account rotation; off unless the user turned it on in Settings. */
     codexRotationAllowed() {
         return this.current.providers.codex?.rotationAllowed === true;
+    }
+    /**
+     * Per-provider account rotation opt-in (Codex + CommandCode/OpenCode).
+     * Absent means off. Codex delegates to {@link codexRotationAllowed} so the
+     * existing RPC/behavior stays verbatim; new providers read their own flag.
+     */
+    rotationAllowedFor(provider) {
+        if (provider === 'codex')
+            return this.codexRotationAllowed();
+        const entry = this.current.providers[provider];
+        return entry?.rotationAllowed === true;
+    }
+    /** Alias used by generic pool gating (preserves codexRotationAllowed verbatim). */
+    accountRotationAllowed(provider) {
+        return this.rotationAllowedFor(provider);
     }
     /** Creation-time policy survives restarts and never changes an existing session. */
     toolEnabled(provider, tool, createdAt = Date.now()) {
