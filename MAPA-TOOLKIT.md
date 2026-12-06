@@ -1,30 +1,31 @@
-# MAPA-TOOLKIT — spig-dsh-toolkit v2.3.6
+# MAPA-TOOLKIT — spig-dsh-toolkit v2.3.7
 
 > Mapa objetivo do plugin e dos 7 componentes: arquivos, exports reais e função em 1 frase. Para consulta futura.
-> **Revisão 2026-12-05** (leitura completa: 47 `.js` em `src/`, 114 em `components/`, 70 testes). Substitui a versão de 2026-12-04, que veio de glob truncado e omitia arquivos (`settings-picker.js`, `route-attempt.js`).
-> Fonte da verdade arquitetural: `AGENTS.md` + `docs/ARCHITECTURE.md`. Design de subagentes: `docs/SUBAGENT-MODEL-DESIGN.md`. Rodadas/aceite: `docs/RODADAS-SELETORES-FALLBACK.md`.
+> **Revisão 2026-12-06** (HEAD `4d35f2a`; delta `f829981..HEAD`, 34 arquivos, 84 testes). Revisões anteriores: 2026-12-05 (leitura completa), 2026-12-04 (glob truncado — omitia `settings-picker.js`, `route-attempt.js`).
+> Fonte da verdade arquitetural: `AGENTS.md` + `docs/ARCHITECTURE.md`. Design de subagentes: `docs/SUBAGENT-MODEL-DESIGN.md`. Rodadas/aceite: `docs/RODADAS-SELETORES-FALLBACK.md`. Agregadores (CommandCode/OpenCode): `docs/SUBSCRIPTION-AGGREGATORS.md`.
 
 ## 0. Delta vs revisão anterior (o que mudou de fato)
 
 | Área | Mudança |
 |---|---|
-| Settings | Uma única entrada **Spig Toolkit** com abas `Subscriptions` (10) → `Compaction` (20) → `Subagent` (30) → `Archive` (40); antes cada componente registrava `settings.section` própria. |
-| Subscriptions | Provider novo **Muse Code** (Meta, device-flow OAuth + API key), 6 providers, aba Google renomeada, toggles no rodapé, tema por tokens. |
-| Subagentes | **Fallback por papel** + **padrão global do perfil** (sessão → reserva → global → reserva global), probe de admissão e edições *staged* (só gravam no Save). |
-| Compactação | Reserva (`fallback`) + `effort` por rota, `useAntigravity`, notificações com `failedAttempts`/`sessionEqualsPrimary`. |
-| Archive | **Safe** (`archive-safe.json`): sessões protegidas, fora de toda busca, sem purge. |
-| General Configs | Virou só a **engrenagem** em `settings.launcher` (priority −100); página e toggle removidos. |
-| Novo módulo | `src/components/route-attempt.js` — deadline de resolução (8 s) + abort ligado, compartilhado pelos dois seletores. |
-| Build | `lib/client.js` = 1.019.541 bytes, 9 factories (inclui `settings-picker` e `native-model-picker`). |
+| Busca (Contrato A) | `session-search` agora exige `workspaceRegistry` e lê `archivedSessionIds` nativo **antes** de abrir qualquer corpo — inclusive busca direta e retomada de cursor. Arquivada = `search/not-found` na direta, excluída do lote global. Nada de lixeira/Safe do Archive aqui: `src/` não importa mais `readHiddenSessionIds`; o teste congela a fronteira. Client filtra por `workspaces.list` (`archiveKnown/archiveReady`, modos `show`/`only`), Enter só envia ids não arquivados. |
+| OpenCode (gateway) | `x-opencode-session` sempre enviado (sessão cunhada quando ausente, antes era omitida → 400 `MissingSessionID`); `normalizeOpenCodeCallIds`/`normalizeOpenCodeChatMessages` encurtam `call_id` acima de 64 chars (Muse histórico); razão do gateway no erro (`openCodeErrorReason`, redigida). |
+| Orçamento saída | Removido o teto artificial `min(4096, contextWindow)` da base agregadora: sem teto publicado pelo gateway, `defaultMaxTokens` fica ausente (CommandCode: wire Messages supre `4096` no dispatch). CommandCode mostra levels só de `reasoningEfforts`. |
+| Codex (conta) | `streamCore`/`request` vinculam credencial + tier Fast à mesma conta local (inclui retry 401); rota passa por `registerAdapterWithJournal`; `speedFor(sessionId, model, account)` agora recebe a conta. Teste novo `codex-route-dsh`. |
+| Subagentes (UI) | Herança do global chega ao picker sem gravar override: `inheritedRoute()` mostra global/reserva na sessão nova (Thinking e nativo), sem `spig-subagent.set`. |
+| Muse | Nome de exibição vira `Muse (Spig Toolkit)`; rota `muse` ≠ rota `meta` (plugin externo). |
+| Docs/testes | `SESSION-SEARCH.md` + `archive-manager-design.md` documentam o Contrato A; 4 arquivos novos: 3 de `search-contract-a-*` (client/host/native) + `codex-route-dsh`. README ganha seção Muse. |
+| Settings | Sem mudança estrutural: página única **Spig Toolkit**, abas `subscriptions` (10) · `compaction` (20) · `subagent` (30) · `archive` (40). |
+| Build | `package.json` → `2.3.7`; `lib/client.js` = 1.038.382 bytes, 9 factories. |
 
 ## 1. Entrypoints e manifesto
 
 | Arquivo | Exports | Função |
 |---|---|---|
 | `lib/index.js` | `name`, `inject`, `Config`, `apply()` | Boot host: `registry` + `ComponentStateStore` + `ToolkitComponentManager`, registra RPC e monta só o habilitado (`mountEnabled()`); `ctx.effect` agenda `disposeAll()`. |
-| `lib/client.js` | bundle `__ModuleLoader__` | Bundle browser gerado por `scripts/build.mjs` (~1,0 MB). Nunca editar. |
+| `lib/client.js` | bundle `__ModuleLoader__` | Bundle browser gerado por `scripts/build.mjs` (1.038.382 bytes). Nunca editar. |
 | `src/components/index.js` | `DEFAULT_COMPONENTS` (7) | `subscriptions`, `thinking-provider`, `session-search`, `general-configs`, `subagent-selection`, `archive-manager`, `compaction-selector`. |
-| `package.json` | `2.3.6`, `main=lib/index.js`, `exports`, `dsh.client.inject` (5 remotes), `dsh.bundle.patch` (2 yml), `engines node>=22.15.0` | Manifesto do bundle + scripts `build/check/test/hooks:install/diagnose:antigravity`. |
+| `package.json` | `2.3.7`, `main=lib/index.js`, `exports`, `dsh.client.inject` (5 remotes), `dsh.bundle.patch` (2 yml), `engines node>=22.15.0` | Manifesto do bundle + scripts `build/check/test/hooks:install/diagnose:antigravity`. |
 | `cordis.patch.yml` | insert `spig-dsh-toolkit` | Registra só o orquestrador; componentes ligam/desligam via forks Cordis. |
 | `subagent-presets.patch.yml` | presets `standard`, `ptc`, `cordis` | Isola `subagents` no subgrupo `spig-subagent-routing` (bridge + `tool-subagent`, `tool-subagent-fork`, `workflow-ptc`). |
 | `icon.svg` | SVG 64×64 | Ícone do plugin. |
@@ -50,13 +51,13 @@ Status: `refresh()` inicial + `EventSource('/api/spig-toolkit.events')` (com res
 
 Descritor: `id="subscriptions"`, `defaultEnabled:true`, `settingsSectionId:"subscriptions"`, legados `spig-dsh-subscriptions`/`dsh-plugin-subscriptions`, `hostPlugin.inject = subscriptionsModule.inject ?? ["llm"]`, montado por `mountWithLifecycleJournal` preservando `$DSH_HOME/plugins/subscriptions/`.
 
-Settings → Subscriptions: **Direct** (Codex → Claude → Google/Antigravity → Muse → Grok → Copilot) e **Providers** (CommandCode → OpenCode). As categorias não fazem parte das chaves de conta; nenhum dado dos seis serviços Direct precisa ser migrado. Veja [acesso, cotas e faturamento](docs/SUBSCRIPTION-AGGREGATORS.md).
+Settings → Subscriptions: **Direct** (Codex → Claude → Google/Antigravity → Muse → Grok → Copilot) e **Providers** (CommandCode → OpenCode). `PROVIDER_IDS` = 8: `codex, claude, grok, copilot, antigravity, muse, commandcode, opencode`. As rotas LLM `spig-commandcode`/`spig-opencode` são distintas das dos plugins de referência; Muse usa a rota `muse` (≠ rota `meta`). As categorias não fazem parte das chaves de conta; nenhum dado dos seis serviços Direct precisa ser migrado. Veja [acesso, cotas e faturamento](docs/SUBSCRIPTION-AGGREGATORS.md).
 
 ### 3.1 Núcleo
 
 | Arquivo | Exports | Função |
 |---|---|---|
-| `index.js` (~13,9k linhas, bundle) | `apply`, `inject`, `name`, `Config`, `SubscriptionsAuthController`, `presentedVersion`, `withTimeout` | Bundle host versionado (regiões `//#region src/...`): registra 6 adapters (embrulhados em `AccountPreferencesAdapter` + `PoolAdapter`), rotas `subscriptions-auth.*`, tools, search provider Codex e Speed. |
+| `index.js` (~13,7k linhas, bundle) | `apply`, `inject`, `name`, `Config`, `SubscriptionsAuthController`, `presentedVersion`, `withTimeout` | Bundle host versionado (regiões `//#region src/...`): registra 8 adapters (embrulhados em `AccountPreferencesAdapter` + `PoolAdapter`), rotas `subscriptions-auth.*`, tools, search provider Codex e Speed. Codex passa por `registerAdapterWithJournal`; `speedFor(sessionId, model, account)` vincula tier à conta. |
 | `client.js` (~262 KB, bundle) | wrapper do browser | Bundle gerado do client (sourcemap `client.js.map`); não editar. |
 | `lifecycle-journal.js` | `DEFAULT_MAX_LOG_BYTES` (256 KB), `computeCodeFingerprint`, `loadedCodeFingerprint`, `newMountId`, `isRoutineBudgetFit`, `createLifecycleLogger`, `lifecycleLog`, `agyBudgetLog`, `flushLifecycleLogs`, `mountWithLifecycleJournal`, `registerAdapterWithJournal` | Journal rotativo always-on (`subscriptions-lifecycle.log`): mounts, donos de adapter/recovery, budget e fingerprint de código. |
 | `compat.js` | `ToolCallId` | Compat `CallId` (rc.2) × `ToolCallId` (alpha). |
@@ -72,17 +73,17 @@ Settings → Subscriptions: **Direct** (Codex → Claude → Google/Antigravity 
 
 | Arquivo | Exports | Função |
 |---|---|---|
-| `muse-provider.js` | `MUSE_CLIENT_ID`, `MUSE_DEVICE_AUTH_URL/TOKEN_URL`, `MUSE_KEY_MINT_URL`, `MUSE_API_URL/MODELS_URL`, `MUSE_KEY_LIFETIME_MS` (24 h), `MUSE_PREEMPT_MS` (6 h), `MUSE_CONTEXT_WINDOW` (1 048 576), `MUSE_DEFAULT_MAX_TOKENS` (131 072), `MUSE_API_KEY_SENTINEL`, `MUSE_DEFAULT_MODELS`, `MusePermanentRefreshError`, `museDeviceFlow`, `mintMuseKey`, `completeMuseLogin`, `refreshMuse`, `createMuseApiKeySession`, `parseMuseUsage`, `fetchMuseUsage`, `fetchMuseModels`, `isMuseChatModelId`, `prettifyMuseModelName`, `museModelReasoning`, `createMuseAdapterClass` | Provider Meta Muse Code: device-flow OIDC em `auth.meta.com` cunha chaves `LLM|` de ~24 h em `api.meta.ai/muse-code/key`; modo API key (pay-as-you-go) com sentinel; quota 5 h + semanal. |
+| `muse-provider.js` | `MUSE_CLIENT_ID`, `MUSE_DEVICE_AUTH_URL/TOKEN_URL`, `MUSE_KEY_MINT_URL`, `MUSE_API_URL/MODELS_URL`, `MUSE_KEY_LIFETIME_MS` (24 h), `MUSE_PREEMPT_MS` (6 h), `MUSE_CONTEXT_WINDOW` (1 048 576), `MUSE_DEFAULT_MAX_TOKENS` (131 072), `MUSE_API_KEY_SENTINEL`, `MUSE_DEFAULT_MODELS`, `MusePermanentRefreshError`, `museDeviceFlow`, `mintMuseKey`, `completeMuseLogin`, `refreshMuse`, `createMuseApiKeySession`, `parseMuseUsage`, `fetchMuseUsage`, `fetchMuseModels`, `isMuseChatModelId`, `prettifyMuseModelName`, `museModelReasoning`, `createMuseAdapterClass` | Provider Meta (não usa a base agregadora; `defaultMaxTokens` cai em 131 072). Device-flow OIDC cunha chaves `LLM|` de ~24 h; modo API key com sentinel; quota 5 h + semanal; `providerInfo` exibe `Muse (Spig Toolkit)`, rota `muse` ≠ `meta`. |
 | `muse-wire.js` | `MUSE_API_VERSION`, `MUSE_CLIENT_RESTRICTED_CODE/MESSAGE`, `MUSE_COLLIDING_TOOL_NAMES`, `planMuseToolAliases`, `adaptMuseResponsesBody`, `createMuseSseTransform`, `isMuseClientAttestationDenied` | Regras puras do wire Responses da Meta: renomeia tools colidentes com builtins (`client_*`), força `tool_choice:auto`/`max_output_tokens>=16`, adiciona `reasoning.encrypted_content`, repara `arguments` vazios. |
 
 ### Provedores agregadores (Providers)
 
 | Arquivo | Função |
 |---|---|
-| `aggregator-adapter.js` | Ciclo comum dos catálogos por conta, resolução de modelo e delegação para o protocolo de inferência. O protocolo (`aggregatorWire`) é preservado pelo cache de catálogo. |
-| `commandcode-provider.js` | Cadastro de chave e autorização local do CommandCode, catálogo público `?view=client`, cotas privadas e inferência via protocolo anunciado pelo gateway. Níveis de reasoning só de `reasoningEfforts`; o wire recebe o nível escolhido só se a linha o anunciou (`commandCodeReasoning`, `commandCodeWireEffort`). |
+| `aggregator-adapter.js` | Ciclo comum dos catálogos por conta, resolução de modelo e delegação para o protocolo de inferência. Sem clamp de 4096: sem teto publicado, `defaultMaxTokens` cai em `spec.maxTokens` (undefined no CommandCode). |
+| `commandcode-provider.js` | Cadastro de chave e autorização local do CommandCode, catálogo público `?view=client`, cotas privadas e inferência via protocolo anunciado (`supported_endpoints` autoritativo; prefixo `claude-` só fallback). Níveis de reasoning só de `reasoningEfforts` (`commandCodeReasoning`, `commandCodeWireEffort`); `maxTokens` não sintetizado (sem teto publicado = sem orçamento; Messages supre `max_tokens: 4096` no dispatch). Órfã: `COMMANDCODE_DEFAULT_MAX_TOKENS` (131 072) sem referência. |
 | `commandcode-login.js` | Listener loopback real do login (`POST /callback` em `127.0.0.1`, `Host`/`Origin https://commandcode.ai`/`state`/corpo 10 KB/one-use, fecha em todo caminho; `CommandCodeLoginListener`, `createCommandCodeLoginState`). Sem validação/persistência: o host controla, valida via whoami e persiste após `waitResult()`. |
-| `opencode-provider.js` | Go (assinatura) e Zen (por uso). Modelos incluem a modalidade de cobrança no ID, antes da formação dos pools; cotas da assinatura são exclusivas do Go. Níveis de reasoning só de `capabilities.reasoning.effort`; um booleano sem lista não publica dropdown (`openCodeReasoning`, `openCodeWireEffort`). |
+| `opencode-provider.js` | Go (assinatura) e Zen (por uso). Modelos incluem a modalidade de cobrança no ID; cotas da assinatura exclusivas do Go. Níveis de reasoning só de `capabilities.reasoning.effort`. `buildOpenCodeHeaders` cunha sessão `opencode-<hex>` quando ausente (antes omitia → 400 `MissingSessionID`); `normalizeOpenCodeCallIds`/`normalizeOpenCodeChatMessages` (`OPENCODE_CALL_ID_MAX_LENGTH`=64) encurtam `call_id` (histórico Muse); `openCodeErrorReason` + `sanitizedHttpError` propagam o motivo do gateway redigido. |
 
 As rotas LLM `spig-commandcode` e `spig-opencode` são distintas das rotas dos plugins de referência. O store/RPC usa `commandcode` e `opencode`.
 
@@ -108,7 +109,7 @@ As rotas LLM `spig-commandcode` e `spig-opencode` são distintas das rotas dos p
 
 | Arquivo | Exports | Função |
 |---|---|---|
-| `providers/codex.js` | `CODEX_CLIENT_ID`, `CODEX_*_URL`, `codexFlow`, `exchange/refreshCodex`, `CodexAdapter`, `fetchCodexModels/Usage/ResetCredits`, `consumeCodexResetCredit`, `codexCreditBalance`, `reconcileResponsesToolCalls`, `codexWireEffort`, `codexRequestBody`, `CODEX_FAST_SERVICE_TIER` | ChatGPT/Codex via OAuth (`auth.openai.com`) + Responses; Speed Fast = service tier `priority`. |
+| `providers/codex.js` (+ `.d.ts`) | `CODEX_CLIENT_ID`, `CODEX_*_URL`, `codexFlow`, `exchange/refreshCodex`, `CodexAdapter`, `fetchCodexModels/Usage/ResetCredits`, `consumeCodexResetCredit`, `codexCreditBalance`, `reconcileResponsesToolCalls`, `codexWireEffort`, `codexRequestBody`, `CODEX_FAST_SERVICE_TIER` | ChatGPT/Codex via OAuth (`auth.openai.com`) + Responses; Speed Fast = tier `priority`. `streamCore`/`request` vinculam credencial + tier à mesma conta (inclui retry 401); `speedFor(sessionId, model, account)` recebe a conta. |
 | `providers/claude.js` | `CLAUDE_CLIENT_ID`, `CLAUDE_*_URL`, `claudeFlow`, `exchangeClaudeCode`, `refreshClaude`, `ClaudeAdapter`, `fetchClaudeModels/Usage`, `claudeRequestBody/Request`, `withThinkingBinding`, `CLAUDE_IMAGE_LIMIT`, `CLAUDE_CLI_FALLBACK_VERSION`, `detectClaudeVersion` | Claude Pro/Max via OAuth + Messages API com identidade Claude Code; suporta conta keychain. |
 | `providers/grok.js` | `GROK_CLIENT_ID`, discover/API/billing, `grokFlow`, `exchange/refreshGrok`, `GrokAdapter`, `fetchGrokUsage/Models/CliCatalog`, `grokRequestBody`, `grokTierName` | Grok via OIDC `auth.x.ai` + Responses + billing em créditos. |
 | `providers/copilot.js` | `COPILOT_CLIENT_ID`, device/code/token URLs, `copilotDeviceFlow`, `exchange/completeCopilotLogin`, `refreshCopilot`, `CopilotAdapter`, `copilotWireFor`, `copilotChat/ResponsesRequestBody`, `CopilotResponsesItemNormalizer` | Copilot via device-flow GitHub + token interno; dual wire chat/responses. |
@@ -150,7 +151,7 @@ As rotas LLM `spig-commandcode` e `spig-opencode` são distintas das rotas dos p
 
 | Arquivo | Exports | Função |
 |---|---|---|
-| `auth/store.js` | `PROVIDER_IDS` (6), `accountKeyOf`, `resolveAccountKey`, `authFilePath`, `loadStore`, `listAccounts`, `get/save/deleteAccountSession`, `setDefaultAccount` | `auth.json` (0600): `{provider:{accounts,defaultAccount}}`, migra single→multi-conta. |
+| `auth/store.js` | `PROVIDER_IDS` (8), `accountKeyOf`, `resolveAccountKey`, `authFilePath`, `loadStore`, `listAccounts`, `get/save/deleteAccountSession`, `setDefaultAccount` | `auth.json` (0600): `{provider:{accounts,defaultAccount}}`, migra single→multi-conta. |
 | `auth/rpc.js` | `SUBSCRIPTIONS_AUTH_PREFIX`, `SUBSCRIPTIONS_AUTH_ENDPOINTS` (21), `registerAuthRpc`, `BadRequest`, `normalizeServerResult` | Endpoints `subscriptions-auth.*`: `providerSettings`, `setProviderSettings`, `status`, `statusAccounts`, `login`, `manual`, `cancel`, `logout`, `setDefault`, `usage`, `image`, `video`, `prepareReset`, `consumeReset`, `speed`, `setSpeed`, `proxyGet/Set/Test`, `modelDefaults`, `setModelDefault`. |
 | `auth/oauth-flow.js` | `DEFAULT_FLOW_TIMEOUT_MS` (180 s), `OAuthFlowManager` | Authorization-code com loopback duplo (127.0.0.1 + ::1). |
 | `auth/device-flow.js` | `DeviceFlowManager` | Device-authorization RFC 8628 com polling (Copilot, Muse). |
@@ -211,7 +212,7 @@ As rotas LLM `spig-commandcode` e `spig-opencode` são distintas das rotas dos p
 | `subagent-selection/runtime.js` | `SubagentSelectionError`, `installSubagentSelection(ctx,{store,admissionTimeoutMs=8000})` | Intercepta `startActivation` (`spawn`/`fork`): candidatos dedup **sessão → reserva → global → reserva global**, valida (`listModels` + `prepareCall`), injeta `agentOptions`, fixa em `agent/created` e revalida a raiz. |
 | `subagent-selection/rpc.js` | `registerSubagentSelectionRpc(ctx, connection, {view,change})` | `POST /api/spig-subagent.get` (`{sessionId?}`/`{scope:"global"}`) e `.set` (`{sessionId?, selection|null, role?:"fallback", scope?:"global"}`); ambos owner-only. |
 | `subagent-selection/bridge.js` | `name` (`spig-subagent-routing-bridge`), `apply` | Fachada isolada dos presets: `provide('subagents')` delegando ao `spigSubagentSelection.bridge` (ou ao nativo), com `spigSubagentRouting:true`. |
-| `src/client/subagent-selection-client.js` | `createSubagentSelectionClient()`, `createDraftStore`, `sliderDirectory`, `nativePickerSelection`, `unavailableSelection`, `Section`, `mountLocales` | Aba Subagent: abas Sessão/Global, papéis principal+reserva, **drafts** aplicados só no Save (`data-spig-subagent-save/discard`), `Slider` ou `ModelSelect`. |
+| `src/client/subagent-selection-client.js` | `createSubagentSelectionClient()`, `createDraftStore`, `inheritedRoute()`, `sliderDirectory`, `nativePickerSelection`, `unavailableSelection`, `Section`, `mountLocales` | Aba Subagent: Sessão/Global, principal+reserva, **drafts** só no Save (`data-spig-subagent-save/discard`), `Slider` ou `ModelSelect`. `inheritedRoute()` exibe global/reserva herdada na sessão nova **sem gravar** (`effectiveGlobal`/`current` refletem, sem `set`). |
 | `src/client/native-model-picker.js` | `createNativeModelPicker` → `{ModelSelect, modelPickerCss, modelPickerLocales}` | Seletor oficial vendored (`0.2.2-rc.5`, SHA fixo no header). |
 | `scripts/vendor-native-model-picker.cjs` | pin de versão + `--check` | Gera o vendored a partir do DSH instalado; build normal não lê o ASAR. |
 
@@ -219,18 +220,18 @@ Regra de UI: Thinking ativo → `Slider`; Thinking off → `ModelSelect` nativo;
 
 ## 6. Session Search — `src/components/session-search*` + `src/client/search-*`
 
-`defaultEnabled:false`, `inject ['sessionQuery','connection','loader']`. Busca exata, read-only, sem índice e sem escrita.
+`defaultEnabled:false`, `inject ['sessionQuery','workspaceRegistry','connection','loader']` (antes só `['sessionQuery','connection','loader']`). **Contrato A (arquivamento nativo):** busca exata read-only sobre `workspaceRegistry.archivedSessionIds` — arquivada = `search/not-found` na direta, excluída do lote global, antes de abrir qualquer corpo. Nunca consulta lixeira/Safe (`src/` não importa `readHiddenSessionIds` — fronteira congelada por teste).
 
 | Arquivo | Exports | Função |
 |---|---|---|
 | `session-search/scan.js` | `SCAN_SESSION_DEFAULT/MAX_LIMIT` (20/100), `SCAN_GLOBAL_DEFAULT/MAX_LIMIT` (20/50), `SCAN_GLOBAL_MAX_IDS` (200), `SCAN_SNIPPET_CHARS` (240), `SCAN_YIELD_EVERY_BLOCKS`, `SearchError`, `normalizeTerm`, `parseSearchUnits`, `compileTermPattern`, `compileSearchQuery`, `requestFingerprint`, `encode/decodeCursor`, `excerpt`, `scanSessionRecords` | Scanner puro: AND literal, `"frase"` exata, snippet 240 chars, cursor opaco e deadline. |
-| `session-search/runtime.js` | `SCAN_TIME_BUDGET_MS` (1500), `SCAN_GLOBAL_MAX_SESSIONS_PER_CALL` (25), `SEARCH_QUERY_VERSION` (2), `fingerprintSessionRequest`, `fingerprintGlobalRequest`, `recordsFromObservation`, `createSessionSearchHost`, `installSessionSearch` | Host read-only via `observeSession`/`filterSessions` (`projectionMode:'none'`); oculta ids de trash **e Safe** antes de abrir corpo; inclui subagentes `delegationDepth=1`. |
-| `session-search/rpc.js` | `SCAN_SESSION_METHOD`, `SCAN_GLOBAL_METHOD`, `registerSessionSearchRpc` | `spig-search.scanSession {sessionId,term,limit≤100,cursor?}` e `.scanGlobal {ids≤200,term,limit≤50,cursor?}`; owner-only. |
+| `session-search/runtime.js` | `SCAN_TIME_BUDGET_MS` (1500), `SCAN_GLOBAL_MAX_SESSIONS_PER_CALL` (25), `SEARCH_QUERY_VERSION` (2), `GLOBAL_CURSOR_VERSION` (3, índices no request original), `fingerprintSessionRequest`, `fingerprintGlobalRequest`, `recordsFromObservation`, `createSessionSearchHost`, `installSessionSearch` | Host read-only via `observeSession`/`filterSessions` (`projectionMode:'none'`); `workspaceRegistry` vem de `ctx.get` (sem override; sem ele a chamada falha em `search/unavailable`); `readArchived()` (cache por referência congelada) + `requireUnarchived()` revalidados antes/depois de cada observe; cursor global ancorado no `payload.ids` original (`startIndex`/`resume`); `finish()` poda hits arquivados no meio da página; folds em WeakMap por observação. Inclui subagentes `delegationDepth=1`. |
+| `session-search/rpc.js` | `SCAN_SESSION_METHOD`, `SCAN_GLOBAL_METHOD`, `registerSessionSearchRpc` | `spig-search.scanSession {sessionId,term,limit≤100,cursor?}` e `.scanGlobal {ids≤200,term,limit≤50,cursor?}`; owner-only. Sem endpoint bulk novo; `registry` agora é lido de `ctx` (antes `dshHomePath`). |
 | `src/client/session-search-client.js` | `createSearchHandoff`, `createSessionSearchClient` | Lazy: monta driver+find+global; abre sessão via `uiWorkspace` e entrega o termo ao find. |
-| `src/client/search-driver.js` | `createSearchDriver` → `{scanSession, scanGlobal}`, `consumeSearchPages` | Transporte RPC com paginação (lotes de 200 ids no global). |
+| `src/client/search-driver.js` | `createSearchDriver` → `{scanSession, scanGlobal}`, `consumeSearchPages` | Transporte RPC com paginação (lotes de 200 ids no global); novo `canRequestPage`: revalida **cada lote** antes do RPC, aborta sem `search/partial`. |
 | `src/client/search-find.js` | `createSearchFind` → `{open, dispose}` | Find in-session nos slots nativos (`header.utilities`, `shell.overlay`); navega por `loadThrough` + `CSS.highlights`. |
 | `src/client/search-find-view.js` | `createSearchFindView` → `{Trigger, Panel}` | Só apresentação (contador, status, excerpt, atalhos). |
-| `src/client/search-global.js` | `createSearchGlobal`, `dispose.controller` (`submit,setTerm,open,focus,refresh,getState`) | Busca global em DOM imperativo na sidebar: títulos ao digitar, conteúdo só no Enter; abre hit via `openFind`. |
+| `src/client/search-global.js` | `createSearchGlobal`, `dispose.controller` (`submit,setTerm,open,focus,refresh,getState`) | Busca global na sidebar: `archiveKnown`/`archiveReady` de `workspaces.list` (`phase:'ready'` + `state:'idle'`); `bodyEligible()` (pronto + não-`only` + não arquivada + visível); filtros `show` (títulos de arquivadas) / `only` (só títulos, sem RPC); `collectBodyIds()` + `pruneHits()` (desarquivar não ressuscita hit); `canRequestPage` por lote; abertura recusa arquivada (paridade nativa). |
 
 ## 7. Archive Manager — `src/components/archive-manager*`
 
@@ -296,8 +297,8 @@ Regra de UI: Thinking ativo → `Slider`; Thinking off → `ModelSelect` nativo;
 | `locale/en.json`, `pt-BR.json` | Só `meta {title,description,detail}`; i18n de UI fica nos bundles. |
 | `.githooks/pre-commit` | Roda `npm run check` + `npm test`; falha bloqueia o commit. |
 | `.github/workflows/check.yml` | `check` + `test` em `ubuntu-latest`, Node 24, `DSH_STRICT_INTEGRATION=0` (não é o gate de release). |
-| `docs/` (9 `.md` + 1 `.txt`) | `ARCHITECTURE.md` (layout/fonte da verdade), `SUBAGENT-MODEL-DESIGN.md` (rota de subagentes), `RODADAS-SELETORES-FALLBACK.md` (decisão/evidências/prompts), `COMPACTION-SELECTOR-DESIGN.md`, `SESSION-SEARCH.md`, `archive-manager-design.md`, `MAPA-GERAL-SPIG-DSH-TOOLKIT.md` (mapa antigo), 2 prompts de aceite, `RELATORIO-COMPACTION-SELECTOR.txt`. |
-| `test/` (70 arquivos) | toolkit/core 6 · subagent 8 · antigravity 21 · compaction 7 · search 16 · archive 6 · thinking 2 · general 1 · provider-settings 2 · muse 1. |
+| `docs/` (11 `.md` + 1 `.txt`) | `ARCHITECTURE.md` (layout/fonte da verdade), `SUBSCRIPTION-AGGREGATORS.md` (acesso/cotas/faturamento dos agregadores), `SUBAGENT-MODEL-DESIGN.md` (rota de subagentes), `RODADAS-SELETORES-FALLBACK.md` (decisão/evidências/prompts), `COMPACTION-SELECTOR-DESIGN.md`, `SESSION-SEARCH.md` (agora com § **Arquivamento nativo (Contrato A)**), `archive-manager-design.md` (agora com § **Independência de Session Search**), `MAPA-GERAL-SPIG-DSH-TOOLKIT.md` (mapa antigo), 2 prompts de aceite, `RELATORIO-COMPACTION-SELECTOR.txt`. |
+| `test/` (84 arquivos) | antigravity 19 · search 19 (`search-contract-a-{client,host,native-dsh}` = Contrato A: painel/driver, host/mount, DSH instalado) · subagent 8 · archive 6 · compaction 4 · thinking 3 · subscriptions 4 (direct/aggregators/frontend/layout) · commandcode 2 · toolkit 3 · codex 1 (`codex-route-dsh`: default/Fast/401/journal) · opencode 1 · muse 1 · lifecycle/bundle/strict/release/general/provider-settings/anthropic 1 cada. |
 
 ## 12. Cola rápida — RPCs e JSONs
 
@@ -305,8 +306,8 @@ Regra de UI: Thinking ativo → `Slider`; Thinking off → `ModelSelect` nativo;
 |---|---|---|
 | Toolkit | `POST /api/spig-toolkit.status`, `.setComponent`, `GET .events` (SSE) | `plugins/spig-dsh-toolkit/components.json` |
 | Subscriptions | 21 endpoints `/api/subscriptions-auth.*` | `plugins/subscriptions/auth.json` (0600), `proxy.json`, `models.json`, `model-defaults.json`, `model-speeds.json`, `provider-settings.json`, `subscriptions-lifecycle.log` |
-| Subagentes | `POST /api/spig-subagent.get/set` (owner; `scope:global`, `role:fallback`) | `plugins/spig-dsh-toolkit/subagent-model-selection.json` (0600) |
-| Busca | `spig-search.scanSession`, `spig-search.scanGlobal` (owner) | nada (cursores stateless) |
+| Subagentes | `POST /api/spig-subagent.get/set` (owner; `scope:global`, `role:fallback`) | `plugins/spig-dsh-toolkit/subagent-model-selection.json` (0600). Herança chega ao picker sem persistir (`inheritedRoute`). |
+| Busca | `spig-search.scanSession`, `spig-search.scanGlobal` (owner; lote global ≤200 ids) | nada (cursores stateless, `GLOBAL_CURSOR_VERSION:3` no global); elegibilidade = `workspaceRegistry.archivedSessionIds` lido em tempo de chamada |
 | Archive | 15 métodos `spig-archive.*` (owner) | `archive-trash.json` + `archive-safe.json` (só hide; purge marca `purged`) |
 | General | `POST /api/spig-general.get/update` | `general-configs.json` |
 | Compaction | `POST /api/spig-compaction.get/set/notices` (só `set` owner) | `compaction-selector.json` (legados migrados 1×) |
