@@ -120,19 +120,17 @@ describe('subscriptions direct frontend: badge compositor spig-only', () => {
     mustContain('compactWindows');
   });
 
-  it('opencode uses Go/Zen key, no OAuth login claim', () => {
-    const idx = bundle.indexOf('opencodeHint');
-    assert.ok(idx > 0);
-    const slice = bundle.slice(idx, idx + 400);
-    assert.ok(/Go key.*Zen key/i.test(slice), 'opencodeHint mentions Go/Zen key');
-    assert.ok(!/OAuth flow\. No extra method is required/.test(slice), 'opencodeHint must not claim OAuth flow');
+  it('opencode keeps no marketing copy in the provider header', () => {
+    assert.ok(!bundle.includes('opencodeHint'), 'the header must show the account count only');
+    assert.ok(!bundle.includes('commandcodeHint'), 'the header must show the account count only');
   });
 });
 
 describe('subscriptions direct frontend: native UI contas/auth/rotation', () => {
   it('generic rotation reuses rotationAllowed via setAccountRotation', () => {
     mustContain('accountRotationLabel');
-    mustContain('accountRotationHint');
+    // The switch is label-only: the explanatory paragraph was removed.
+    mustNotContain('accountRotationHint');
     mustContain('setAccountRotation');
     mustContain('"setAccountRotation"');
     mustContain('rotationBusy');
@@ -199,10 +197,12 @@ describe('subscriptions direct frontend: native UI contas/auth/rotation', () => 
     mustContain('role: "radiogroup"');
   });
 
-  it('direct hints and category copy exist en+zh', () => {
-    mustContain('directProvidersHint');
-    mustContain('commandcodeHint');
-    mustContain('opencodeHint');
+  it('direct tabs keep category copy but no per-provider rationale', () => {
+    mustContain('providerCategoryDirect');
+    mustContain('providerCategoryProviders');
+    mustNotContain('directProvidersHint');
+    mustNotContain('commandcodeHint');
+    mustNotContain('opencodeHint');
     mustContain('允许账号轮换');
     mustContain('直连');
     mustContain('服务商');
