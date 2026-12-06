@@ -26,6 +26,17 @@ Operational notes for coding agents working in `D:\Projetos\spig-dsh-toolkit`.
 - **Install local pre-commit hook:** `npm run hooks:install` (points `core.hooksPath` to `.githooks`).
 - **Keep commits focused:** do not mix Antigravity runtime fixes with unrelated General Configs / UI changes.
 
+## Worktrees & isolated test runs — never link `node_modules` into a worktree
+- **Incident 2026-12-06 (data loss):** a throwaway worktree had a `node_modules` *junction* pointing at the main checkout's `node_modules`. `git worktree remove --force` followed that junction and **emptied the main checkout's `node_modules`**. The Subscriptions bundle then failed to resolve `@deepseek-ai/schemastery` at load time, so **the whole plugin silently disappeared from DSH** until `pnpm install --frozen-lockfile` restored it. Source files were intact; only dependencies were lost.
+- **Rule:** a worktree must own its dependencies. Install them inside it (`pnpm install --frozen-lockfile --prefer-offline`, fast from the local store) — never symlink or junction `node_modules` to another checkout, and never point `TEMP`/build output at a junction that leaves the worktree.
+- **Removing a worktree:** use the guarded remover instead of `git worktree remove --force`:
+  ```powershell
+  node scripts/safe-worktree-remove.mjs <worktree-path>          # refuses if a link escapes the worktree
+  node scripts/safe-worktree-remove.mjs <worktree-path> --force  # unlinks escaping links, never their targets
+  ```
+  It refuses (exit 2) whenever a symlink/junction inside the worktree resolves outside it, and its helpers are covered by `test/safe-worktree-remove.test.mjs`.
+- **Editing the active checkout:** the profile links `$DSH_HOME/profiles/web/node_modules/spig-dsh-toolkit` to this repository, so edits are live for the next host start. Prefer doing risky work in a worktree, but merge with `git merge --ff-only` and restart DSH; the profile's `cordis.patch.yml` never needs to mention the bundle (each bundle registers itself through its own `dsh.bundle.patch`).
+
 ## Diagnosing Antigravity incidents
 - Run the read-only summary script (safe: prints no prompts or credentials):
   ```powershell
