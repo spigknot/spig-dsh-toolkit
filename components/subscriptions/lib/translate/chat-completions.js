@@ -6,6 +6,7 @@
  * translator, so tests need no streams.
  */
 import { EMPTY_RESPONSE_CODE, LlmError } from '@deepseek-ai/dsh-llm';
+import { createHash } from 'node:crypto';
 import { ToolCallId } from '../compat.js';
 import { parseSse } from './sse.js';
 import { withToolResultImages } from './resolved.js';
@@ -13,19 +14,105 @@ import { withToolResultImages } from './resolved.js';
 function toolResultText(block) {
     return block.content.map(part => (part.type === 'text' ? part.text : '')).join('');
 }
+export const CHAT_CALL_ID_MAX_LENGTH = 64;
+const CHAT_CALL_ID_PATTERN = /^[A-Za-z0-9_-]+$/u;
+/**
+ * Keep chat-completions tool call ids (`tool_calls[].id` and `tool_call_id`)
+ * within the gateway's 64-character, safe-charset limit while keeping every
+ * call and its tool result paired deterministically across turns.
+ */
+export function normalizeChatCallIds(messages) {
+    if (!Array.isArray(messages))
+        return messages;
+    const isLegal = (id) => typeof id === 'string' && id.length > 0 && id.length <= CHAT_CALL_ID_MAX_LENGTH && CHAT_CALL_ID_PATTERN.test(id);
+    const mapping = new Map();
+    const used = new Set();
+    const collect = (id) => {
+        if (isLegal(id)) {
+            mapping.set(id, id);
+            used.add(id);
+        }
+    };
+    for (const message of messages) {
+        if (message === null || typeof message !== 'object')
+            continue;
+        if (typeof message.tool_call_id === 'string')
+            collect(message.tool_call_id);
+        if (Array.isArray(message.tool_calls)) {
+            for (const call of message.tool_calls) {
+                if (typeof call?.id === 'string')
+                    collect(call.id);
+            }
+        }
+    }
+    const rewrite = (id) => {
+        if (typeof id !== 'string')
+            return id;
+        const existing = mapping.get(id);
+        if (existing !== undefined)
+            return existing;
+        let attempt = 0;
+        let shortened;
+        do {
+            const hash = createHash('sha256');
+            if (attempt > 0)
+                hash.update(String(attempt)).update('\0');
+            shortened = `call_${hash.update(id).digest('hex').slice(0, CHAT_CALL_ID_MAX_LENGTH - 5)}`;
+            attempt += 1;
+        } while (used.has(shortened));
+        mapping.set(id, shortened);
+        used.add(shortened);
+        return shortened;
+    };
+    let changed = false;
+    const next = messages.map((message) => {
+        if (message === null || typeof message !== 'object')
+            return message;
+        let updated = message;
+        if (typeof message.tool_call_id === 'string') {
+            const id = rewrite(message.tool_call_id);
+            if (id !== message.tool_call_id) {
+                changed = true;
+                updated = { ...updated, tool_call_id: id };
+            }
+        }
+        if (Array.isArray(message.tool_calls)) {
+            let callsChanged = false;
+            const calls = message.tool_calls.map((call) => {
+                if (typeof call?.id !== 'string')
+                    return call;
+                const id = rewrite(call.id);
+                if (id === call.id)
+                    return call;
+                callsChanged = true;
+                return { ...call, id };
+            });
+            if (callsChanged) {
+                changed = true;
+                updated = { ...updated, tool_calls: calls };
+            }
+        }
+        return updated;
+    });
+    return changed ? next : messages;
+}
 /**
  * Convert harness messages into chat completions `messages`. System-role
  * messages become one leading `system` message; an explicit `system` argument
- * wins over them when both exist. Reasoning blocks are not replayed (matching
- * the Responses translator). Images must arrive pre-resolved; an unresolved
- * ImageBlock is skipped because its bytes are unreachable here. A user message
- * carrying only text collapses to a plain string body (some endpoints still
- * reject content-part arrays); tool results become separate `tool` messages.
+ * wins over them when both exist. Reasoning blocks are replayed only when the
+ * caller opts into a wire field (e.g. `options.reasoningField === 'reasoning_content'`
+ * for DeepSeek/GLM/Kimi chat endpoints). Images must arrive pre-resolved; an
+ * unresolved ImageBlock is skipped because its bytes are unreachable here. A
+ * user message carrying only text collapses to a plain string body (some
+ * endpoints still reject content-part arrays); tool results become separate
+ * `tool` messages.
  * @param messages - ordered conversation messages with resolved images.
  * @param system - explicit system prompt, which takes precedence.
+ * @param options - optional wire flags (e.g. `{ reasoningField: 'reasoning_content' }`).
  * @returns the wire `messages` array.
  */
-export function toChatMessages(messages, system) {
+export function toChatMessages(messages, system, options) {
+    const replayReasoningField = options?.reasoningField === 'reasoning_content' ? 'reasoning_content' : undefined;
     const out = [];
     const systemTexts = [];
     for (const message of withToolResultImages(messages)) {
@@ -100,11 +187,16 @@ export function toChatMessages(messages, system) {
         }
         // assistant: text becomes content, tool calls become the tool_calls array.
         const texts = [];
+        const reasonings = [];
         const toolCalls = [];
         for (const block of message.content) {
             switch (block.type) {
                 case 'text':
                     texts.push(block.text);
+                    break;
+                case 'reasoning':
+                    if (replayReasoningField !== undefined && typeof block.text === 'string' && block.text.length > 0)
+                        reasonings.push(block.text);
                     break;
                 case 'tool-call':
                     toolCalls.push({
@@ -114,22 +206,23 @@ export function toChatMessages(messages, system) {
                     });
                     break;
                 default:
-                    // reasoning (not replayed), unknown blocks.
                     break;
             }
         }
         if (texts.length === 0 && toolCalls.length === 0)
             continue;
+        const reasoningText = reasonings.join('\n');
         out.push({
             role: 'assistant',
             content: texts.join('\n'),
+            ...replayReasoningField !== undefined && reasoningText.length > 0 ? { [replayReasoningField]: reasoningText } : {},
             ...toolCalls.length > 0 ? { tool_calls: toolCalls } : {},
         });
     }
     const systemText = system ?? (systemTexts.length > 0 ? systemTexts.join('\n\n') : undefined);
     if (systemText !== undefined)
         out.unshift({ role: 'system', content: systemText });
-    return out;
+    return normalizeChatCallIds(out);
 }
 /**
  * Map harness tool schemas to chat completions function tools.

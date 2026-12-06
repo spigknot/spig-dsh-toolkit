@@ -3480,9 +3480,10 @@ function prefixDigest(hash) {
 	return hash.copy().digest("base64url").slice(0, 32);
 }
 const ANTHROPIC_TOOL_ID_RE = /^[a-zA-Z0-9_-]+$/;
+const ANTHROPIC_TOOL_ID_MAX_LENGTH = 64;
 function sanitizeAnthropicToolId(rawId) {
 	const id = String(rawId);
-	if (ANTHROPIC_TOOL_ID_RE.test(id)) return id;
+	if (id.length <= ANTHROPIC_TOOL_ID_MAX_LENGTH && ANTHROPIC_TOOL_ID_RE.test(id)) return id;
 	return `tc_${createHash("sha256").update(id, "utf8").digest("base64url").slice(0, 32)}`;
 }
 /**
@@ -5658,7 +5659,51 @@ function toolResultText$1(block) {
 *   ahead of the matching function_call item, when the adapter kept them.
 * @returns request fields ready to merge into the request body.
 */
-function toResponsesInput(messages, system, reasoningFor) {
+const RESPONSES_CALL_ID_MAX_LENGTH$1 = 64;
+const RESPONSES_CALL_ID_PATTERN$1 = /^[A-Za-z0-9_-]+$/u;
+const RESPONSES_UNKNOWN_TOOL_OUTCOME$1 = "The tool call has no recorded result. Its outcome is unknown; verify external state before retrying any operation that may have side effects.";
+function clampPromptCacheKey(sessionId) {
+	if (sessionId === void 0 || sessionId === null) return void 0;
+	const raw = String(sessionId);
+	if (raw.length === 0) return void 0;
+	if (raw.length <= RESPONSES_CALL_ID_MAX_LENGTH$1) return raw;
+	return `pck_${createHash("sha256").update(raw, "utf8").digest("base64url").slice(0, 56)}`;
+}
+function validMessagePhase$1(value) {
+	return value === "commentary" || value === "final_answer" ? value : void 0;
+}
+function clampResponsesMessageId$1(id) {
+	if (typeof id !== "string" || id.length === 0) return void 0;
+	if (id.length <= RESPONSES_CALL_ID_MAX_LENGTH$1) return id;
+	return `msg_${createHash("sha256").update(id, "utf8").digest("hex").slice(0, RESPONSES_CALL_ID_MAX_LENGTH$1 - 4)}`;
+}
+function readResponsesReplay$1(message, replay) {
+	if (replay === void 0 || replay === false) return void 0;
+	const source = message.source;
+	const state = source?.replayState;
+	if (state === null || typeof state !== "object") return void 0;
+	const response = state.response;
+	const blocks = state.blocks;
+	if (response === null || typeof response !== "object" || !Array.isArray(blocks) || blocks.length !== message.content.length) return void 0;
+	const sameRoute = replay === true || (source?.kind === "model" && typeof replay === "object" && replay !== null && source.provider === replay.provider && source.model === replay.model);
+	if (response.kind === "responses" && response.version === 1) return { blocks, allowEncrypted: sameRoute };
+	if (response.kind === "pi-ai" && response.version === 2) {
+		const mapped = blocks.map((entry) => {
+			if (entry === null || typeof entry !== "object") return {};
+			if (entry.type === "text" && typeof entry.textSignature === "string") {
+				try {
+					const parsed = JSON.parse(entry.textSignature);
+					const phase = validMessagePhase$1(parsed?.phase);
+					if (phase !== void 0) return { type: "text", phase };
+				} catch {}
+			}
+			return {};
+		});
+		return { blocks: mapped, allowEncrypted: false };
+	}
+	return void 0;
+}
+function toResponsesInput(messages, system, reasoningFor, replay) {
 	const input = [];
 	const systemTexts = [];
 	let lastReplay;
@@ -5678,6 +5723,8 @@ function toResponsesInput(messages, system, reasoningFor) {
 			continue;
 		}
 		const role = message.role;
+		const replayInfo = role === "assistant" ? readResponsesReplay$1(message, replay) : void 0;
+		let emittedReplayReasoning = false;
 		let content = [];
 		const flushMessage = () => {
 			if (content.length === 0) return;
@@ -5688,49 +5735,82 @@ function toResponsesInput(messages, system, reasoningFor) {
 			});
 			content = [];
 		};
-		for (const block of message.content) switch (block.type) {
-			case "text":
-				content.push({
-					type: role === "assistant" ? "output_text" : "input_text",
-					text: block.text
-				});
-				break;
-			case "tool-call": {
-				flushMessage();
-				const encrypted = reasoningFor?.(String(block.id));
-				if (encrypted !== void 0 && encrypted !== lastReplay) {
-					for (const item of encrypted) input.push({
-						type: "reasoning",
-						...item.id === void 0 ? {} : { id: item.id },
-						...item.summary === void 0 ? {} : { summary: item.summary },
-						...item.status === void 0 ? {} : { status: item.status },
-						encrypted_content: item.encrypted_content
-					});
-					lastReplay = encrypted;
+		for (const [blockIndex, block] of message.content.entries()) {
+			const rb = replayInfo?.blocks[blockIndex];
+			switch (block.type) {
+				case "reasoning": {
+					const item = replayInfo?.allowEncrypted && rb !== null && typeof rb === "object" && rb.type === "reasoning" ? rb.item : void 0;
+					if (item !== null && typeof item === "object" && typeof item.encrypted_content === "string" && item.encrypted_content.length > 0) {
+						flushMessage();
+						input.push({
+							type: "reasoning",
+							...typeof item.id === "string" && item.id.length > 0 ? { id: item.id } : {},
+							summary: Array.isArray(item.summary) ? item.summary : [],
+							status: typeof item.status === "string" && item.status.length > 0 ? item.status : "completed",
+							encrypted_content: item.encrypted_content
+						});
+						emittedReplayReasoning = true;
+					}
+					break;
 				}
-				input.push({
-					type: "function_call",
-					call_id: String(block.id),
-					name: block.name,
-					arguments: block.arguments
-				});
-				break;
+				case "text": {
+					const phase = role === "assistant" && rb !== null && typeof rb === "object" && rb.type === "text" ? validMessagePhase$1(rb.phase) : void 0;
+					if (phase !== void 0) {
+						flushMessage();
+						const safeId = replayInfo?.allowEncrypted ? clampResponsesMessageId$1(rb.id) : void 0;
+						input.push({
+							type: "message",
+							role: "assistant",
+							status: "completed",
+							...safeId === void 0 ? {} : { id: safeId },
+							phase,
+							content: [{ type: "output_text", text: block.text, annotations: [] }]
+						});
+					} else content.push({
+						type: role === "assistant" ? "output_text" : "input_text",
+						text: block.text
+					});
+					break;
+				}
+				case "tool-call": {
+					flushMessage();
+					if (!emittedReplayReasoning) {
+						const encrypted = reasoningFor?.(String(block.id));
+						if (encrypted !== void 0 && encrypted !== lastReplay) {
+							for (const item of encrypted) input.push({
+								type: "reasoning",
+								...item.id === void 0 ? {} : { id: item.id },
+								...item.summary === void 0 ? {} : { summary: item.summary },
+								...item.status === void 0 ? {} : { status: item.status },
+								encrypted_content: item.encrypted_content
+							});
+							lastReplay = encrypted;
+						}
+					}
+					input.push({
+						type: "function_call",
+						call_id: String(block.id),
+						name: block.name,
+						arguments: block.arguments
+					});
+					break;
+				}
+				case "tool-result":
+					flushMessage();
+					input.push({
+						type: "function_call_output",
+						call_id: String(block.toolCallId),
+						output: toolResultText$1(block)
+					});
+					break;
+				case "image":
+					if ("dataBase64" in block) content.push({
+						type: "input_image",
+						image_url: `data:${block.mediaType};base64,${block.dataBase64}`
+					});
+					break;
+				default: break;
 			}
-			case "tool-result":
-				flushMessage();
-				input.push({
-					type: "function_call_output",
-					call_id: String(block.toolCallId),
-					output: toolResultText$1(block)
-				});
-				break;
-			case "image":
-				if ("dataBase64" in block) content.push({
-					type: "input_image",
-					image_url: `data:${block.mediaType};base64,${block.dataBase64}`
-				});
-				break;
-			default: break;
 		}
 		flushMessage();
 	}
@@ -5740,27 +5820,15 @@ function toResponsesInput(messages, system, reasoningFor) {
 		input: normalizeResponsesCallIds$1(input)
 	};
 }
-/**
-* The gateway rejects `input[N].call_id` longer than this with
-* `invalid_request_error: The length of the value must be <= 64`. Providers
-* that emit longer ids (Muse uses ~100 characters) would otherwise poison any
-* conversation that replays their history.
-*/
-const RESPONSES_CALL_ID_MAX_LENGTH$1 = 64;
-/**
-* Shorten over-long tool-call ids so a `function_call` and its
-* `function_call_output` keep referring to each other. The mapping is
-* deterministic, so replaying the same history yields the same ids across
-* turns; ids already within the limit are returned untouched.
-*/
 function normalizeResponsesCallIds$1(input) {
 	if (!Array.isArray(input)) return input;
+	const isLegal = (id) => typeof id === "string" && id.length > 0 && id.length <= RESPONSES_CALL_ID_MAX_LENGTH$1 && RESPONSES_CALL_ID_PATTERN$1.test(id);
 	const idOf = (item) => item !== null && typeof item === "object" && (item.type === "function_call" || item.type === "function_call_output") && typeof item.call_id === "string" ? item.call_id : void 0;
 	const mapping = /* @__PURE__ */ new Map();
 	const used = /* @__PURE__ */ new Set();
 	for (const item of input) {
 		const id = idOf(item);
-		if (id !== void 0 && id.length <= RESPONSES_CALL_ID_MAX_LENGTH$1) {
+		if (id !== void 0 && isLegal(id)) {
 			mapping.set(id, id);
 			used.add(id);
 		}
@@ -5788,6 +5856,28 @@ function normalizeResponsesCallIds$1(input) {
 			call_id: next
 		};
 	});
+}
+function reconcileResponsesInputToolCalls(input) {
+	if (!Array.isArray(input)) return input;
+	const calls = /* @__PURE__ */ new Set();
+	const outputs = /* @__PURE__ */ new Set();
+	for (const item of input) {
+		if (item !== null && typeof item === "object" && item.type === "function_call" && typeof item.call_id === "string") calls.add(item.call_id);
+		else if (item !== null && typeof item === "object" && item.type === "function_call_output" && typeof item.call_id === "string") outputs.add(item.call_id);
+	}
+	const missing = new Set([...calls].filter((callId) => !outputs.has(callId)));
+	if (missing.size === 0 && [...outputs].every((callId) => calls.has(callId))) return input;
+	const balanced = [];
+	for (const item of input) {
+		if (item !== null && typeof item === "object" && item.type === "function_call_output" && (typeof item.call_id !== "string" || !calls.has(item.call_id))) continue;
+		balanced.push(item);
+		if (item !== null && typeof item === "object" && item.type === "function_call" && typeof item.call_id === "string" && missing.delete(item.call_id)) balanced.push({
+			type: "function_call_output",
+			call_id: item.call_id,
+			output: RESPONSES_UNKNOWN_TOOL_OUTCOME$1
+		});
+	}
+	return balanced;
 }
 /**
 * Map harness tool schemas to Responses function tools.
@@ -5890,6 +5980,22 @@ function closeBlock$1(block) {
 * `finish`, and nothing is emitted after it. Terminal provider failures
 * throw {@link LlmError}.
 */
+function reasoningReplayItem$1(item) {
+	if (item === null || typeof item !== "object" || item.type !== "reasoning") return void 0;
+	if (typeof item.encrypted_content !== "string" || item.encrypted_content.length === 0) return void 0;
+	return {
+		type: "reasoning",
+		...typeof item.id === "string" && item.id.length > 0 ? { id: item.id } : {},
+		status: typeof item.status === "string" && item.status.length > 0 ? item.status : "completed",
+		summary: Array.isArray(item.summary) ? item.summary : [],
+		encrypted_content: item.encrypted_content
+	};
+}
+function reasoningItemSummaryText$1(item) {
+	const summary = Array.isArray(item?.summary) ? item.summary.map((part) => typeof part?.text === "string" ? part.text : "").filter(Boolean).join("\n\n") : "";
+	if (summary.length > 0) return summary;
+	return Array.isArray(item?.content) ? item.content.map((part) => typeof part?.text === "string" ? part.text : "").filter(Boolean).join("\n\n") : "";
+}
 var ResponsesStreamTranslator = class {
 	blocks = /* @__PURE__ */ new Map();
 	order = [];
@@ -5897,9 +6003,13 @@ var ResponsesStreamTranslator = class {
 	sawToolCall = false;
 	declaredCalls = /* @__PURE__ */ new Set();
 	completedCallItems = /* @__PURE__ */ new Set();
+	replay = [];
+	itemBlockIndexes = /* @__PURE__ */ new Map();
+	sawReplayMetadata = false;
+	responseId;
 	/** Set once `response.completed` produced the terminal finish chunk. */
 	terminated = false;
-	open(key, kind, chunks, callId = "", name$1) {
+	open(key, kind, chunks, callId = "", name$1, itemId) {
 		const block = {
 			key,
 			index: this.nextIndex++,
@@ -5910,6 +6020,14 @@ var ResponsesStreamTranslator = class {
 		};
 		this.blocks.set(key, block);
 		this.order.push(block);
+		if (typeof itemId === "string" && itemId.length > 0) {
+			let list = this.itemBlockIndexes.get(itemId);
+			if (list === void 0) {
+				list = [];
+				this.itemBlockIndexes.set(itemId, list);
+			}
+			list.push(block.index);
+		}
 		chunks.push({
 			type: "block-start",
 			index: block.index,
@@ -5917,11 +6035,61 @@ var ResponsesStreamTranslator = class {
 		});
 		return block;
 	}
-	textBlock(key, chunks) {
-		return this.blocks.get(key) ?? this.open(key, "text", chunks);
+	textBlock(key, chunks, itemId) {
+		return this.blocks.get(key) ?? this.open(key, "text", chunks, "", void 0, itemId);
 	}
-	reasoningBlock(key, chunks) {
-		return this.blocks.get(key) ?? this.open(key, "reasoning", chunks);
+	reasoningBlock(key, chunks, itemId) {
+		return this.blocks.get(key) ?? this.open(key, "reasoning", chunks, "", void 0, itemId);
+	}
+	recordReasoningItem(item, chunks) {
+		const wireItem = reasoningReplayItem$1(item);
+		const summaryText = reasoningItemSummaryText$1(item);
+		const itemId = typeof item?.id === "string" ? item.id : "";
+		const existing = (itemId.length > 0 ? this.itemBlockIndexes.get(itemId) : void 0)?.filter((index) => this.order[index]?.kind === "reasoning") ?? [];
+		let targetIndex = existing[0];
+		if (targetIndex === void 0 && (wireItem !== void 0 || summaryText.length > 0)) {
+			const key = `${itemId}:reason:0`;
+			const block = this.open(key, "reasoning", chunks, "", void 0, itemId);
+			block.text = summaryText;
+			this.close(key, chunks);
+			targetIndex = block.index;
+		}
+		if (wireItem !== void 0 && targetIndex !== void 0) {
+			this.replay[targetIndex] = { type: "reasoning", item: wireItem };
+			this.sawReplayMetadata = true;
+		}
+	}
+	recordMessageItemMeta(item) {
+		const itemId = typeof item?.id === "string" ? item.id : "";
+		const phase = validMessagePhase$1(item?.phase);
+		if (itemId.length === 0 && phase === void 0) return;
+		const indexes = (itemId.length > 0 ? this.itemBlockIndexes.get(itemId) : void 0)?.filter((index) => this.order[index]?.kind === "text") ?? [];
+		for (const index of indexes) {
+			const prev = this.replay[index];
+			this.replay[index] = {
+				type: "text",
+				...itemId.length > 0 ? { id: itemId } : prev?.id !== void 0 ? { id: prev.id } : {},
+				...phase !== void 0 ? { phase } : prev?.phase !== void 0 ? { phase: prev.phase } : {}
+			};
+		}
+		if (phase !== void 0 && indexes.length > 0) this.sawReplayMetadata = true;
+	}
+	replayState() {
+		if (!this.sawReplayMetadata) return void 0;
+		const blocks = [];
+		for (let index = 0; index < this.nextIndex; index++) {
+			const entry = this.replay[index];
+			const block = this.order[index];
+			blocks.push(entry ?? { type: block?.kind ?? "text" });
+		}
+		return {
+			response: {
+				kind: "responses",
+				version: 1,
+				...this.responseId === void 0 ? {} : { responseId: this.responseId }
+			},
+			blocks
+		};
 	}
 	close(key, chunks) {
 		const block = this.blocks.get(key);
@@ -5963,12 +6131,16 @@ var ResponsesStreamTranslator = class {
 		if ((event.type === "response.output_item.added" || event.type === "response.output_item.done") && event.item?.type === "function_call") this.declaredCalls.add(typeof event.item.call_id === "string" ? event.item.call_id : "");
 		if (event.type === "response.function_call_arguments.done") this.completedCallItems.add(typeof event.item_id === "string" ? `${event.item_id}:call` : "");
 		switch (event.type) {
+			case "response.created": {
+				if (typeof event.response?.id === "string" && event.response.id.length > 0) this.responseId = event.response.id;
+				return chunks;
+			}
 			case "response.output_item.added": {
 				const item = event.item;
 				if (item?.type === "function_call" && item.id !== void 0) {
 					this.sawToolCall = true;
 					const callId = item.call_id ?? "";
-					const block = this.open(`${item.id}:call`, "tool-call", chunks, callId, item.name);
+					const block = this.open(`${item.id}:call`, "tool-call", chunks, callId, item.name, item.id);
 					chunks.push({
 						type: "tool-call-delta",
 						index: block.index,
@@ -5980,8 +6152,9 @@ var ResponsesStreamTranslator = class {
 				return chunks;
 			}
 			case "response.output_text.delta": {
-				const key = `${event.item_id ?? ""}:text:${String(event.content_index ?? 0)}`;
-				const block = this.textBlock(key, chunks);
+				const itemId = typeof event.item_id === "string" ? event.item_id : "";
+				const key = `${itemId}:text:${String(event.content_index ?? 0)}`;
+				const block = this.textBlock(key, chunks, itemId);
 				block.text += event.delta ?? "";
 				chunks.push({
 					type: "text-delta",
@@ -5992,9 +6165,10 @@ var ResponsesStreamTranslator = class {
 			}
 			case "response.reasoning_summary_text.delta":
 			case "response.reasoning_text.delta": {
+				const itemId = typeof event.item_id === "string" ? event.item_id : "";
 				const sub = event.summary_index ?? event.content_index ?? 0;
-				const key = `${event.item_id ?? ""}:reason:${String(sub)}`;
-				const block = this.reasoningBlock(key, chunks);
+				const key = `${itemId}:reason:${String(sub)}`;
+				const block = this.reasoningBlock(key, chunks, itemId);
 				block.text += event.delta ?? "";
 				chunks.push({
 					type: "reasoning-delta",
@@ -6004,11 +6178,12 @@ var ResponsesStreamTranslator = class {
 				return chunks;
 			}
 			case "response.function_call_arguments.delta": {
-				const key = `${event.item_id ?? ""}:call`;
+				const itemId = typeof event.item_id === "string" ? event.item_id : "";
+				const key = `${itemId}:call`;
 				let block = this.blocks.get(key);
 				if (block === void 0) {
 					this.sawToolCall = true;
-					block = this.open(key, "tool-call", chunks);
+					block = this.open(key, "tool-call", chunks, "", void 0, itemId);
 				}
 				block.text += event.delta ?? "";
 				chunks.push({
@@ -6029,18 +6204,27 @@ var ResponsesStreamTranslator = class {
 					if (block !== void 0 && block.text.length === 0 && item.arguments !== void 0) block.text = item.arguments;
 					this.close(key, chunks);
 				} else if (item.type === "message") {
-					if (![...this.blocks.keys()].some((key) => key.startsWith(`${item.id}:text:`))) for (const [partIndex, part] of (item.content ?? []).entries()) {
+					if (![...this.blocks.keys()].some((key) => key.startsWith(`${item.id}:text:`)) && !(this.itemBlockIndexes.get(item.id)?.some((i) => this.order[i]?.kind === "text"))) for (const [partIndex, part] of (item.content ?? []).entries()) {
 						if (part?.type !== "output_text" || typeof part.text !== "string") continue;
-						const block = this.open(`${item.id}:text:${partIndex}`, "text", chunks);
+						const block = this.open(`${item.id}:text:${partIndex}`, "text", chunks, "", void 0, item.id);
 						block.text = part.text;
 						this.close(`${item.id}:text:${partIndex}`, chunks);
 					}
+					this.recordMessageItemMeta(item);
+					this.closeItem(item.id, chunks);
+				} else if (item.type === "reasoning") {
+					this.recordReasoningItem(item, chunks);
 					this.closeItem(item.id, chunks);
 				} else this.closeItem(item.id, chunks);
 				return chunks;
 			}
 			case "response.completed": {
-				for (const item of event.response?.output ?? []) if (item.type === "function_call") this.declaredCalls.add(typeof item.call_id === "string" ? item.call_id : "");
+				if (typeof event.response?.id === "string" && event.response.id.length > 0) this.responseId = event.response.id;
+				for (const item of event.response?.output ?? []) {
+					if (item.type === "function_call") this.declaredCalls.add(typeof item.call_id === "string" ? item.call_id : "");
+					else if (item.type === "reasoning") this.recordReasoningItem(item, chunks);
+					else if (item.type === "message") this.recordMessageItemMeta(item);
+				}
 				const callBlocks = this.order.filter((block) => block.kind === "tool-call");
 				const representedCalls = new Set(callBlocks.map((block) => block.callId));
 				const representedItems = new Set(callBlocks.map((block) => block.key));
@@ -6052,6 +6236,7 @@ var ResponsesStreamTranslator = class {
 					type: "usage",
 					usage: mapResponsesUsage(usage)
 				});
+				const hasVisibleContent = this.order.some((block) => block.kind !== "reasoning" || block.text.length > 0);
 				if (missingCall) chunks.push({
 					type: "finish",
 					reason: {
@@ -6062,7 +6247,7 @@ var ResponsesStreamTranslator = class {
 						}
 					}
 				});
-				else if (this.order.length === 0) chunks.push({
+				else if (!hasVisibleContent) chunks.push({
 					type: "finish",
 					reason: {
 						kind: "error",
@@ -6072,10 +6257,14 @@ var ResponsesStreamTranslator = class {
 						}
 					}
 				});
-				else chunks.push({
-					type: "finish",
-					reason: { kind: this.sawToolCall ? "tool-calls" : "stop" }
-				});
+				else {
+					const replayState = this.replayState();
+					chunks.push({
+						type: "finish",
+						reason: { kind: this.sawToolCall ? "tool-calls" : "stop" },
+						...replayState === void 0 ? {} : { replayState }
+					});
+				}
 				return chunks;
 			}
 			case "response.failed": throw responsesFailure(event.response?.error?.code, event.response?.error?.message, event.response?.error?.headers);
@@ -9108,7 +9297,71 @@ function toolResultText(block) {
 * @param system - explicit system prompt, which takes precedence.
 * @returns the wire `messages` array.
 */
-function toChatMessages(messages, system) {
+const CHAT_CALL_ID_MAX_LENGTH$1 = 64;
+const CHAT_CALL_ID_PATTERN$1 = /^[A-Za-z0-9_-]+$/u;
+function normalizeChatCallIds$1(messages) {
+	if (!Array.isArray(messages)) return messages;
+	const isLegal = (id) => typeof id === "string" && id.length > 0 && id.length <= CHAT_CALL_ID_MAX_LENGTH$1 && CHAT_CALL_ID_PATTERN$1.test(id);
+	const mapping = /* @__PURE__ */ new Map();
+	const used = /* @__PURE__ */ new Set();
+	const collect = (id) => {
+		if (isLegal(id)) {
+			mapping.set(id, id);
+			used.add(id);
+		}
+	};
+	for (const message of messages) {
+		if (message === null || typeof message !== "object") continue;
+		if (typeof message.tool_call_id === "string") collect(message.tool_call_id);
+		if (Array.isArray(message.tool_calls)) for (const call of message.tool_calls) if (typeof call?.id === "string") collect(call.id);
+	}
+	const rewrite = (id) => {
+		if (typeof id !== "string") return id;
+		const existing = mapping.get(id);
+		if (existing !== void 0) return existing;
+		let attempt = 0;
+		let shortened;
+		do {
+			const hash = createHash("sha256");
+			if (attempt > 0) hash.update(String(attempt)).update("\0");
+			shortened = `call_${hash.update(id).digest("hex").slice(0, CHAT_CALL_ID_MAX_LENGTH$1 - 5)}`;
+			attempt += 1;
+		} while (used.has(shortened));
+		mapping.set(id, shortened);
+		used.add(shortened);
+		return shortened;
+	};
+	let changed = false;
+	const next = messages.map((message) => {
+		if (message === null || typeof message !== "object") return message;
+		let updated = message;
+		if (typeof message.tool_call_id === "string") {
+			const id = rewrite(message.tool_call_id);
+			if (id !== message.tool_call_id) {
+				changed = true;
+				updated = { ...updated, tool_call_id: id };
+			}
+		}
+		if (Array.isArray(message.tool_calls)) {
+			let callsChanged = false;
+			const calls = message.tool_calls.map((call) => {
+				if (typeof call?.id !== "string") return call;
+				const id = rewrite(call.id);
+				if (id === call.id) return call;
+				callsChanged = true;
+				return { ...call, id };
+			});
+			if (callsChanged) {
+				changed = true;
+				updated = { ...updated, tool_calls: calls };
+			}
+		}
+		return updated;
+	});
+	return changed ? next : messages;
+}
+function toChatMessages(messages, system, options) {
+	const replayReasoningField = options?.reasoningField === "reasoning_content" ? "reasoning_content" : void 0;
 	const out = [];
 	const systemTexts = [];
 	for (const message of withToolResultImages(messages)) {
@@ -9182,10 +9435,14 @@ function toChatMessages(messages, system) {
 			continue;
 		}
 		const texts = [];
+		const reasonings = [];
 		const toolCalls = [];
 		for (const block of message.content) switch (block.type) {
 			case "text":
 				texts.push(block.text);
+				break;
+			case "reasoning":
+				if (replayReasoningField !== void 0 && typeof block.text === "string" && block.text.length > 0) reasonings.push(block.text);
 				break;
 			case "tool-call":
 				toolCalls.push({
@@ -9200,9 +9457,11 @@ function toChatMessages(messages, system) {
 			default: break;
 		}
 		if (texts.length === 0 && toolCalls.length === 0) continue;
+		const reasoningText = reasonings.join("\n");
 		out.push({
 			role: "assistant",
 			content: texts.join("\n"),
+			...replayReasoningField !== void 0 && reasoningText.length > 0 ? { [replayReasoningField]: reasoningText } : {},
 			...toolCalls.length > 0 ? { tool_calls: toolCalls } : {}
 		});
 	}
@@ -9211,7 +9470,7 @@ function toChatMessages(messages, system) {
 		role: "system",
 		content: systemText
 	});
-	return out;
+	return normalizeChatCallIds$1(out);
 }
 /**
 * Map harness tool schemas to chat completions function tools.
@@ -13736,6 +13995,7 @@ function apply(ctx, config) {
 		streamChatCompletions,
 		toResponsesInput,
 		toResponsesTools,
+		reconcileResponsesInputToolCalls,
 		streamResponses,
 		toAnthropicMessages: (messages) => assembleAnthropicMessages(messages).messages,
 		toAnthropicSystem,
@@ -13993,6 +14253,7 @@ function apply(ctx, config) {
 				subscriptionRetryPolicy,
 				toResponsesInput,
 				toResponsesTools,
+				reconcileResponsesInputToolCalls,
 				unionAccountCatalogs,
 				DEFAULT_RETRY,
 				DEFAULT_RATE_LIMIT_WAIT,

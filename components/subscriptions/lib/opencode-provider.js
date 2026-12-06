@@ -190,20 +190,31 @@ export function openCodeSessionValue(sessionId) {
  * id shortened to a legal one.
  */
 export const OPENCODE_CALL_ID_MAX_LENGTH = 64;
+const OPENCODE_CALL_ID_PATTERN = /^[A-Za-z0-9_-]+$/u;
+
+function clampOpenCodeCacheKey(sessionId) {
+	if (sessionId === undefined || sessionId === null) return undefined;
+	const raw = String(sessionId);
+	if (raw.length === 0) return undefined;
+	if (raw.length <= OPENCODE_CALL_ID_MAX_LENGTH) return raw;
+	return `pck_${createHash("sha256").update(raw, "utf8").digest("base64url").slice(0, 56)}`;
+}
 
 /**
- * Shorten over-long tool-call ids deterministically so a `function_call` and its
- * `function_call_output` keep referring to each other. Ids already legal are
- * left untouched, which keeps existing history stable across turns.
+ * Shorten over-long or unsafe-charset tool-call ids deterministically so a
+ * `function_call` and its `function_call_output` keep referring to each other.
+ * Ids already within 1..64 `[A-Za-z0-9_-]` chars are left untouched, which
+ * keeps existing history stable across turns.
  */
 export function normalizeOpenCodeCallIds(input) {
 	if (!Array.isArray(input)) return input;
 	const mapping = new Map();
 	const used = new Set();
 	const idOf = (item) => (item !== null && typeof item === "object" && (item.type === "function_call" || item.type === "function_call_output") && typeof item.call_id === "string" ? item.call_id : undefined);
+	const isLegal = (id) => id.length > 0 && id.length <= OPENCODE_CALL_ID_MAX_LENGTH && OPENCODE_CALL_ID_PATTERN.test(id);
 	for (const item of input) {
 		const id = idOf(item);
-		if (id !== undefined && id.length <= OPENCODE_CALL_ID_MAX_LENGTH) {
+		if (id !== undefined && isLegal(id)) {
 			mapping.set(id, id);
 			used.add(id);
 		}
@@ -395,6 +406,10 @@ export function parseOpenCodeModelEntry(entry) {
 	if (recommendedApi === undefined || !OPENCODE_RECOMMENDED_APIS.includes(recommendedApi)) return undefined;
 	const limit = isRecord(entry.limit) ? entry.limit : undefined;
 	const reasoning = openCodeReasoning(entry.capabilities);
+	const chatCompat = isRecord(entry.api) && isRecord(entry.api["chat-completions"]) && isRecord(entry.api["chat-completions"].compatibility)
+		? entry.api["chat-completions"].compatibility
+		: undefined;
+	const reasoningField = chatCompat?.reasoning_field === "reasoning_content" ? "reasoning_content" : undefined;
 	return {
 		id,
 		aggregatorWire: recommendedApi,
@@ -403,6 +418,7 @@ export function parseOpenCodeModelEntry(entry) {
 		maxOutputTokens: finitePositive(limit?.output),
 		inputModalities: normalizeModalities(entry.modalities?.input),
 		...(reasoning === undefined ? {} : { reasoning }),
+		...(reasoningField === undefined ? {} : { reasoningField }),
 		catalogView: "lane",
 	};
 }
@@ -698,7 +714,7 @@ export function openCodeErrorReason(bodyText) {
 		const value = nested?.[field] ?? payload[field];
 		return typeof value === "string" && value.length > 0 ? value : undefined;
 	};
-	const type = pick("type");
+	const type = pick("type") ?? pick("code");
 	const message = pick("message");
 	if (type === undefined && message === undefined) return undefined;
 	const redact = (text) => text
@@ -766,6 +782,7 @@ export function createOpenCodeAdapterClass(deps = {}) {
 		streamResponses,
 		toResponsesInput,
 		toResponsesTools,
+		reconcileResponsesInputToolCalls,
 		streamChatCompletions,
 		toChatMessages,
 		toChatTools,
@@ -883,13 +900,14 @@ export function createOpenCodeAdapterClass(deps = {}) {
 			return this.familyOfRow(await this.modelRow(prefixedId, account, signal), prefixedId, account, signal);
 		}
 
-		async buildChatBody(options, signal, effort) {
+		async buildChatBody(options, signal, effort, row) {
 			const messages = typeof resolveImages === "function"
 				? await resolveImages(options.messages, this.options.resolveAttachments?.(), signal)
 				: options.messages;
+			const chatOptions = row?.reasoningField === "reasoning_content" ? { reasoningField: "reasoning_content" } : undefined;
 			return {
 				model: stripOpenCodeLane(options.model).id,
-				messages: normalizeOpenCodeChatMessages(toChatMessages(messages, options.system)),
+				messages: normalizeOpenCodeChatMessages(toChatMessages(messages, options.system, chatOptions)),
 				...(options.tools !== undefined && options.tools.length > 0
 					? { tools: toChatTools(options.tools), tool_choice: "auto" }
 					: {}),
@@ -904,17 +922,23 @@ export function createOpenCodeAdapterClass(deps = {}) {
 			const messages = typeof resolveImages === "function"
 				? await resolveImages(options.messages, this.options.resolveAttachments?.(), signal)
 				: options.messages;
-			const converted = toResponsesInput(messages, options.system);
+			const converted = toResponsesInput(messages, options.system, undefined, { provider: options.provider, model: options.model });
+			const normalized = normalizeOpenCodeCallIds(converted.input);
+			const input = typeof reconcileResponsesInputToolCalls === "function"
+				? reconcileResponsesInputToolCalls(normalized)
+				: normalized;
+			const cacheKey = clampOpenCodeCacheKey(options.sessionId);
 			return {
 				model: stripOpenCodeLane(options.model).id,
 				...(converted.instructions === undefined ? {} : { instructions: converted.instructions }),
-				input: normalizeOpenCodeCallIds(converted.input),
+				input,
 				...(options.tools !== undefined && options.tools.length > 0
-					? { tools: toResponsesTools(options.tools), tool_choice: "auto", parallel_tool_calls: true }
+					? { tools: toResponsesTools(options.tools, { strict: false }), tool_choice: "auto", parallel_tool_calls: true }
 					: {}),
 				...(options.maxTokens !== undefined ? { max_output_tokens: options.maxTokens } : {}),
-				...(effort === undefined ? {} : { reasoning: { effort } }),
-				...(options.sessionId !== undefined ? { prompt_cache_key: String(options.sessionId) } : {}),
+				...(effort === undefined ? {} : { reasoning: { effort, summary: "auto" } }),
+				include: ["reasoning.encrypted_content"],
+				...(cacheKey === undefined ? {} : { prompt_cache_key: cacheKey }),
 				store: false,
 				stream: true,
 			};
@@ -954,7 +978,7 @@ export function createOpenCodeAdapterClass(deps = {}) {
 				const translator = availableTranslator(family);
 				const url = openCodeInferenceUrl(lane, family);
 				const body = translator === "chat"
-					? await this.buildChatBody(options, watchdog.signal, effort)
+					? await this.buildChatBody(options, watchdog.signal, effort, row)
 					: translator === "anthropic"
 						? await this.buildAnthropicBody(options, watchdog.signal, effort)
 						: await this.buildResponsesBody(options, watchdog.signal, effort);

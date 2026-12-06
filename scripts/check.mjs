@@ -35,6 +35,8 @@ const syntaxTargets = [
 		(name) => /^(?:antigravity-.*|muse-.*|commandcode-.*|opencode-.*|lifecycle-journal)\.js$/u.test(name),
 	),
 	join(ROOT, 'components', 'subscriptions', 'lib', 'translate', 'anthropic.js'),
+	join(ROOT, 'components', 'subscriptions', 'lib', 'translate', 'responses.js'),
+	join(ROOT, 'components', 'subscriptions', 'lib', 'translate', 'chat-completions.js'),
 	join(ROOT, 'components', 'subscriptions', 'lib', 'providers', 'rate-limit.js'),
 	...collectJsFiles(join(ROOT, 'components', 'thinking-provider', 'lib')),
 ];

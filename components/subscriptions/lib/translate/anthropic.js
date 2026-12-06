@@ -101,15 +101,17 @@ function prefixDigest(hash) {
     return hash.copy().digest('base64url').slice(0, 32);
 }
 const ANTHROPIC_TOOL_ID_RE = /^[a-zA-Z0-9_-]+$/;
+const ANTHROPIC_TOOL_ID_MAX_LENGTH = 64;
 /**
- * Normalize a tool call id to Anthropic's wire pattern (`^[a-zA-Z0-9_-]+$`).
- * Valid ids pass through unchanged so prompt caches and replay digests stay
- * byte-identical; cross-provider ids (such as Codex's `call_...|fc_...`) map
- * deterministically so `tool_use.id` and `tool_result.tool_use_id` still match.
+ * Normalize a tool call id to Anthropic's wire pattern (`^[a-zA-Z0-9_-]+$`,
+ * max 64 chars). Valid ids pass through unchanged so prompt caches and replay
+ * digests stay byte-identical; cross-provider ids (such as Codex/pi-ai
+ * `call_...|fc_...` or >64-char gateway ids) map deterministically so
+ * `tool_use.id` and `tool_result.tool_use_id` still match.
  */
 export function sanitizeAnthropicToolId(rawId) {
     const id = String(rawId);
-    if (ANTHROPIC_TOOL_ID_RE.test(id))
+    if (id.length <= ANTHROPIC_TOOL_ID_MAX_LENGTH && ANTHROPIC_TOOL_ID_RE.test(id))
         return id;
     return `tc_${createHash('sha256').update(id, 'utf8').digest('base64url').slice(0, 32)}`;
 }

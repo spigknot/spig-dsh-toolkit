@@ -11,6 +11,7 @@
  *      `{ supported: false }` for subscription quota windows.
  */
 
+import { createHash } from "node:crypto";
 import {
 	MUSE_API_VERSION,
 	MUSE_CLIENT_RESTRICTED_CODE,
@@ -451,6 +452,7 @@ export function createMuseAdapterClass(deps) {
 		subscriptionRetryPolicy,
 		toResponsesInput,
 		toResponsesTools,
+		reconcileResponsesInputToolCalls,
 		unionAccountCatalogs,
 		DEFAULT_RETRY,
 		DEFAULT_RATE_LIMIT_WAIT,
@@ -619,19 +621,30 @@ export function createMuseAdapterClass(deps) {
 			const resolved = toResponsesInput(
 				await resolveImages(options.messages, this.options.resolveAttachments?.(), signal),
 				options.system,
+				undefined,
+				{ provider: options.provider, model: options.model },
 			);
+			const input = typeof reconcileResponsesInputToolCalls === "function"
+				? reconcileResponsesInputToolCalls(resolved.input)
+				: resolved.input;
+			const rawCacheKey = options.sessionId !== undefined && options.sessionId !== null ? String(options.sessionId) : "";
+			const cacheKey = rawCacheKey.length === 0
+				? undefined
+				: rawCacheKey.length <= 64
+					? rawCacheKey
+					: `pck_${createHash("sha256").update(rawCacheKey, "utf8").digest("base64url").slice(0, 56)}`;
 			return {
 				model: options.model,
 				...(resolved.instructions === undefined ? {} : { instructions: resolved.instructions }),
-				input: resolved.input,
+				input,
 				...(options.tools !== undefined && options.tools.length > 0 ? {
-					tools: toResponsesTools(options.tools),
+					tools: toResponsesTools(options.tools, { strict: false }),
 					tool_choice: "auto",
 					parallel_tool_calls: true,
 				} : {}),
 				...(options.maxTokens !== undefined ? { max_output_tokens: options.maxTokens } : {}),
-				...(options.reasoningEffort !== undefined ? { reasoning: { effort: String(options.reasoningEffort) } } : {}),
-				...(options.sessionId !== undefined ? { prompt_cache_key: String(options.sessionId) } : {}),
+				...(options.reasoningEffort !== undefined ? { reasoning: { effort: String(options.reasoningEffort), summary: "auto" } } : {}),
+				...(cacheKey === undefined ? {} : { prompt_cache_key: cacheKey }),
 				store: false,
 				stream: true,
 			};

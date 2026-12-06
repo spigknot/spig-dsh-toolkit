@@ -20,15 +20,30 @@ function toolResultText(block) {
  * conversation that replays their history.
  */
 export const RESPONSES_CALL_ID_MAX_LENGTH = 64;
+const RESPONSES_CALL_ID_PATTERN = /^[A-Za-z0-9_-]+$/u;
+export const RESPONSES_UNKNOWN_TOOL_OUTCOME = 'The tool call has no recorded result. Its outcome is unknown; verify external state before retrying any operation that may have side effects.';
+/** Clamp `prompt_cache_key` to the Responses API 64-character ceiling. */
+export function clampPromptCacheKey(sessionId) {
+    if (sessionId === undefined || sessionId === null)
+        return undefined;
+    const raw = String(sessionId);
+    if (raw.length === 0)
+        return undefined;
+    if (raw.length <= RESPONSES_CALL_ID_MAX_LENGTH)
+        return raw;
+    return `pck_${createHash('sha256').update(raw, 'utf8').digest('base64url').slice(0, 56)}`;
+}
 /**
- * Shorten over-long tool-call ids so a `function_call` and its
- * `function_call_output` keep referring to each other. The mapping is
+ * Shorten over-long or unsafe-charset tool-call ids so a `function_call` and
+ * its `function_call_output` keep referring to each other. The mapping is
  * deterministic, so replaying the same history yields the same ids across
- * turns; ids already within the limit are returned untouched.
+ * turns; ids already within the 64-char `[A-Za-z0-9_-]+` limit are returned
+ * untouched.
  */
 export function normalizeResponsesCallIds(input) {
     if (!Array.isArray(input))
         return input;
+    const isLegal = (id) => typeof id === 'string' && id.length > 0 && id.length <= RESPONSES_CALL_ID_MAX_LENGTH && RESPONSES_CALL_ID_PATTERN.test(id);
     const idOf = (item) => item !== null && typeof item === 'object'
         && (item.type === 'function_call' || item.type === 'function_call_output')
         && typeof item.call_id === 'string' ? item.call_id : undefined;
@@ -36,7 +51,7 @@ export function normalizeResponsesCallIds(input) {
     const used = new Set();
     for (const item of input) {
         const id = idOf(item);
-        if (id !== undefined && id.length <= RESPONSES_CALL_ID_MAX_LENGTH) {
+        if (id !== undefined && isLegal(id)) {
             mapping.set(id, id);
             used.add(id);
         }
@@ -66,14 +81,101 @@ export function normalizeResponsesCallIds(input) {
     });
 }
 /**
+ * Reconcile Responses tool-call pairing after id normalization: every
+ * `function_call` gets an output and every `function_call_output` matches a
+ * call. Missing outputs (e.g. interrupted turn or plugin reload) receive an
+ * unknown-outcome repair output; orphan outputs are dropped.
+ */
+export function reconcileResponsesInputToolCalls(input) {
+    if (!Array.isArray(input))
+        return input;
+    const calls = new Set();
+    const outputs = new Set();
+    for (const item of input) {
+        if (item !== null && typeof item === 'object' && item.type === 'function_call' && typeof item.call_id === 'string')
+            calls.add(item.call_id);
+        else if (item !== null && typeof item === 'object' && item.type === 'function_call_output' && typeof item.call_id === 'string')
+            outputs.add(item.call_id);
+    }
+    const missing = new Set([...calls].filter(callId => !outputs.has(callId)));
+    if (missing.size === 0 && [...outputs].every(callId => calls.has(callId)))
+        return input;
+    const balanced = [];
+    for (const item of input) {
+        if (item !== null && typeof item === 'object' && item.type === 'function_call_output' && (typeof item.call_id !== 'string' || !calls.has(item.call_id))) {
+            continue;
+        }
+        balanced.push(item);
+        if (item !== null && typeof item === 'object' && item.type === 'function_call' && typeof item.call_id === 'string' && missing.delete(item.call_id)) {
+            balanced.push({ type: 'function_call_output', call_id: item.call_id, output: RESPONSES_UNKNOWN_TOOL_OUTCOME });
+        }
+    }
+    return balanced;
+}
+function validMessagePhase(value) {
+    return value === 'commentary' || value === 'final_answer' ? value : undefined;
+}
+function clampResponsesMessageId(id) {
+    if (typeof id !== 'string' || id.length === 0)
+        return undefined;
+    if (id.length <= RESPONSES_CALL_ID_MAX_LENGTH)
+        return id;
+    return `msg_${createHash('sha256').update(id, 'utf8').digest('hex').slice(0, RESPONSES_CALL_ID_MAX_LENGTH - 4)}`;
+}
+/** Read durable Responses replay metadata (reasoning blobs + commentary/final phase) off one assistant message. */
+function readResponsesReplay(message, replay) {
+    if (replay === undefined || replay === false)
+        return undefined;
+    const source = message.source;
+    const state = source?.replayState;
+    if (state === null || typeof state !== 'object')
+        return undefined;
+    const response = state.response;
+    const blocks = state.blocks;
+    if (response === null || typeof response !== 'object' || !Array.isArray(blocks) || blocks.length !== message.content.length)
+        return undefined;
+    const sameRoute = replay === true || (source?.kind === 'model'
+        && typeof replay === 'object' && replay !== null
+        && source.provider === replay.provider
+        && source.model === replay.model);
+    if (response.kind === 'responses' && response.version === 1) {
+        return { blocks, allowEncrypted: sameRoute };
+    }
+    // Legacy pi-ai replay envelopes (e.g. sessions started on dsh-opencode-go):
+    // never forward foreign encrypted blobs, but preserve semantic message phase
+    // (`commentary` vs `final_answer`) so in-context stop behavior stays intact.
+    if (response.kind === 'pi-ai' && response.version === 2) {
+        const mapped = blocks.map((entry) => {
+            if (entry === null || typeof entry !== 'object')
+                return {};
+            if (entry.type === 'text' && typeof entry.textSignature === 'string') {
+                try {
+                    const parsed = JSON.parse(entry.textSignature);
+                    const phase = validMessagePhase(parsed?.phase);
+                    if (phase !== undefined)
+                        return { type: 'text', phase };
+                }
+                catch {
+                    // Ignore unparseable legacy signature.
+                }
+            }
+            return {};
+        });
+        return { blocks: mapped, allowEncrypted: false };
+    }
+    return undefined;
+}
+/**
  * Convert harness messages into Responses `instructions` + `input` items.
  * System-role messages become `instructions`; an explicit `system` argument
  * wins over them when both exist. Reasoning blocks are never replayed in
  * their text form: a Responses model continuing past a tool call needs its
  * reasoning back as the provider's completed reasoning items (id, summary,
- * and the ENCRYPTED payload), so `reasoningFor` may resolve per-call
- * captured items, replayed ahead of the matching function_call item. Images
- * must arrive pre-resolved
+ * and the ENCRYPTED payload), carried either via durable `replayState` (when
+ * `replay` is supplied) or via `reasoningFor` (per-call captured items). When
+ * `replayState` recorded assistant message `phase` (`commentary` / `final_answer`),
+ * it is preserved so commentary turns do not poison the model into stopping
+ * without calling tools. Images must arrive pre-resolved
  * ({@link TranslatableMessage}); an unresolved ImageBlock is skipped because
  * its bytes are unreachable here.
  * @param messages - ordered conversation messages with resolved images.
@@ -81,9 +183,11 @@ export function normalizeResponsesCallIds(input) {
  * @param reasoningFor - resolves one tool call id to the COMPLETED reasoning
  *   items captured for it (id, summary, status, encrypted payload), replayed
  *   ahead of the matching function_call item, when the adapter kept them.
+ * @param replay - optional `{ provider, model }` route identity (or `true`) to
+ *   replay durable `replayState` captured by `ResponsesStreamTranslator`.
  * @returns request fields ready to merge into the request body.
  */
-export function toResponsesInput(messages, system, reasoningFor) {
+export function toResponsesInput(messages, system, reasoningFor, replay) {
     const input = [];
     const systemTexts = [];
     // [2026-08-23]-[reasoning models lose their chain of thought across a tool
@@ -114,6 +218,8 @@ export function toResponsesInput(messages, system, reasoningFor) {
             continue;
         }
         const role = message.role;
+        const replayInfo = role === 'assistant' ? readResponsesReplay(message, replay) : undefined;
+        let emittedReplayReasoning = false;
         let content = [];
         const flushMessage = () => {
             if (content.length === 0)
@@ -121,25 +227,63 @@ export function toResponsesInput(messages, system, reasoningFor) {
             input.push({ type: 'message', role, content });
             content = [];
         };
-        for (const block of message.content) {
+        for (const [blockIndex, block] of message.content.entries()) {
+            const rb = replayInfo?.blocks[blockIndex];
             switch (block.type) {
-                case 'text':
-                    content.push({ type: role === 'assistant' ? 'output_text' : 'input_text', text: block.text });
+                case 'reasoning': {
+                    const item = replayInfo?.allowEncrypted && rb !== null && typeof rb === 'object' && rb.type === 'reasoning'
+                        ? rb.item
+                        : undefined;
+                    if (item !== null && typeof item === 'object' && typeof item.encrypted_content === 'string' && item.encrypted_content.length > 0) {
+                        flushMessage();
+                        input.push({
+                            type: 'reasoning',
+                            ...typeof item.id === 'string' && item.id.length > 0 ? { id: item.id } : {},
+                            summary: Array.isArray(item.summary) ? item.summary : [],
+                            status: typeof item.status === 'string' && item.status.length > 0 ? item.status : 'completed',
+                            encrypted_content: item.encrypted_content,
+                        });
+                        emittedReplayReasoning = true;
+                    }
                     break;
+                }
+                case 'text': {
+                    const phase = role === 'assistant' && rb !== null && typeof rb === 'object' && rb.type === 'text'
+                        ? validMessagePhase(rb.phase)
+                        : undefined;
+                    if (phase !== undefined) {
+                        flushMessage();
+                        const safeId = replayInfo?.allowEncrypted ? clampResponsesMessageId(rb.id) : undefined;
+                        input.push({
+                            type: 'message',
+                            role: 'assistant',
+                            status: 'completed',
+                            ...safeId === undefined ? {} : { id: safeId },
+                            phase,
+                            content: [{ type: 'output_text', text: block.text, annotations: [] }],
+                        });
+                    }
+                    else {
+                        content.push({ type: role === 'assistant' ? 'output_text' : 'input_text', text: block.text });
+                    }
+                    break;
+                }
                 case 'tool-call': {
                     flushMessage();
-                    const encrypted = reasoningFor?.(String(block.id));
-                    if (encrypted !== undefined && encrypted !== lastReplay) {
-                        for (const item of encrypted) {
-                            input.push({
-                                type: 'reasoning',
-                                ...item.id === undefined ? {} : { id: item.id },
-                                ...item.summary === undefined ? {} : { summary: item.summary },
-                                ...item.status === undefined ? {} : { status: item.status },
-                                encrypted_content: item.encrypted_content,
-                            });
+                    if (!emittedReplayReasoning) {
+                        const encrypted = reasoningFor?.(String(block.id));
+                        if (encrypted !== undefined && encrypted !== lastReplay) {
+                            for (const item of encrypted) {
+                                input.push({
+                                    type: 'reasoning',
+                                    ...item.id === undefined ? {} : { id: item.id },
+                                    ...item.summary === undefined ? {} : { summary: item.summary },
+                                    ...item.status === undefined ? {} : { status: item.status },
+                                    encrypted_content: item.encrypted_content,
+                                });
+                            }
+                            lastReplay = encrypted;
                         }
-                        lastReplay = encrypted;
                     }
                     input.push({
                         type: 'function_call',
@@ -168,8 +312,6 @@ export function toResponsesInput(messages, system, reasoningFor) {
                     // adapter resolves images before translation, so this is skipped.
                     break;
                 default:
-                    // reasoning's text form is not replayed (encrypted replay rides
-                    // reasoningFor), unknown blocks.
                     break;
             }
         }
@@ -285,6 +427,29 @@ function closeBlock(block) {
  * `finish`, and nothing is emitted after it. Terminal provider failures
  * throw {@link LlmError}.
  */
+function reasoningReplayItem(item) {
+    if (item === null || typeof item !== 'object' || item.type !== 'reasoning')
+        return undefined;
+    if (typeof item.encrypted_content !== 'string' || item.encrypted_content.length === 0)
+        return undefined;
+    return {
+        type: 'reasoning',
+        ...typeof item.id === 'string' && item.id.length > 0 ? { id: item.id } : {},
+        status: typeof item.status === 'string' && item.status.length > 0 ? item.status : 'completed',
+        summary: Array.isArray(item.summary) ? item.summary : [],
+        encrypted_content: item.encrypted_content,
+    };
+}
+function reasoningItemSummaryText(item) {
+    const summary = Array.isArray(item?.summary)
+        ? item.summary.map(part => (typeof part?.text === 'string' ? part.text : '')).filter(Boolean).join('\n\n')
+        : '';
+    if (summary.length > 0)
+        return summary;
+    return Array.isArray(item?.content)
+        ? item.content.map(part => (typeof part?.text === 'string' ? part.text : '')).filter(Boolean).join('\n\n')
+        : '';
+}
 export class ResponsesStreamTranslator {
     blocks = new Map();
     order = [];
@@ -293,9 +458,15 @@ export class ResponsesStreamTranslator {
     // Declarations are not executable calls until a tool-call block was assembled.
     declaredCalls = new Set();
     completedCallItems = new Set();
+    /** Per-block durable replay metadata (index-aligned with emitted blocks). */
+    replay = [];
+    /** Maps wire `item.id` (which may itself contain `:`) to emitted block indexes. */
+    itemBlockIndexes = new Map();
+    sawReplayMetadata = false;
+    responseId;
     /** Set once `response.completed` produced the terminal finish chunk. */
     terminated = false;
-    open(key, kind, chunks, callId = '', name) {
+    open(key, kind, chunks, callId = '', name, itemId) {
         const block = {
             key,
             index: this.nextIndex++,
@@ -306,14 +477,77 @@ export class ResponsesStreamTranslator {
         };
         this.blocks.set(key, block);
         this.order.push(block);
+        if (typeof itemId === 'string' && itemId.length > 0) {
+            let list = this.itemBlockIndexes.get(itemId);
+            if (list === undefined) {
+                list = [];
+                this.itemBlockIndexes.set(itemId, list);
+            }
+            list.push(block.index);
+        }
         chunks.push({ type: 'block-start', index: block.index, blockType: kind });
         return block;
     }
-    textBlock(key, chunks) {
-        return this.blocks.get(key) ?? this.open(key, 'text', chunks);
+    textBlock(key, chunks, itemId) {
+        return this.blocks.get(key) ?? this.open(key, 'text', chunks, '', undefined, itemId);
     }
-    reasoningBlock(key, chunks) {
-        return this.blocks.get(key) ?? this.open(key, 'reasoning', chunks);
+    reasoningBlock(key, chunks, itemId) {
+        return this.blocks.get(key) ?? this.open(key, 'reasoning', chunks, '', undefined, itemId);
+    }
+    recordReasoningItem(item, chunks) {
+        const wireItem = reasoningReplayItem(item);
+        const summaryText = reasoningItemSummaryText(item);
+        const itemId = typeof item?.id === 'string' ? item.id : '';
+        const existing = (itemId.length > 0 ? this.itemBlockIndexes.get(itemId) : undefined)
+            ?.filter(index => this.order[index]?.kind === 'reasoning') ?? [];
+        let targetIndex = existing[0];
+        if (targetIndex === undefined && (wireItem !== undefined || summaryText.length > 0)) {
+            const key = `${itemId}:reason:0`;
+            const block = this.open(key, 'reasoning', chunks, '', undefined, itemId);
+            block.text = summaryText;
+            this.close(key, chunks);
+            targetIndex = block.index;
+        }
+        if (wireItem !== undefined && targetIndex !== undefined) {
+            this.replay[targetIndex] = { type: 'reasoning', item: wireItem };
+            this.sawReplayMetadata = true;
+        }
+    }
+    recordMessageItemMeta(item) {
+        const itemId = typeof item?.id === 'string' ? item.id : '';
+        const phase = validMessagePhase(item?.phase);
+        if (itemId.length === 0 && phase === undefined)
+            return;
+        const indexes = (itemId.length > 0 ? this.itemBlockIndexes.get(itemId) : undefined)
+            ?.filter(index => this.order[index]?.kind === 'text') ?? [];
+        for (const index of indexes) {
+            const prev = this.replay[index];
+            this.replay[index] = {
+                type: 'text',
+                ...itemId.length > 0 ? { id: itemId } : prev?.id !== undefined ? { id: prev.id } : {},
+                ...phase !== undefined ? { phase } : prev?.phase !== undefined ? { phase: prev.phase } : {},
+            };
+        }
+        if (phase !== undefined && indexes.length > 0)
+            this.sawReplayMetadata = true;
+    }
+    replayState() {
+        if (!this.sawReplayMetadata)
+            return undefined;
+        const blocks = [];
+        for (let index = 0; index < this.nextIndex; index++) {
+            const entry = this.replay[index];
+            const block = this.order[index];
+            blocks.push(entry ?? { type: block?.kind ?? 'text' });
+        }
+        return {
+            response: {
+                kind: 'responses',
+                version: 1,
+                ...this.responseId === undefined ? {} : { responseId: this.responseId },
+            },
+            blocks,
+        };
     }
     close(key, chunks) {
         const block = this.blocks.get(key);
@@ -360,12 +594,17 @@ export class ResponsesStreamTranslator {
             this.completedCallItems.add(typeof event.item_id === 'string' ? `${event.item_id}:call` : '');
         }
         switch (event.type) {
+            case 'response.created': {
+                if (typeof event.response?.id === 'string' && event.response.id.length > 0)
+                    this.responseId = event.response.id;
+                return chunks;
+            }
             case 'response.output_item.added': {
                 const item = event.item;
                 if (item?.type === 'function_call' && item.id !== undefined) {
                     this.sawToolCall = true;
                     const callId = item.call_id ?? '';
-                    const block = this.open(`${item.id}:call`, 'tool-call', chunks, callId, item.name);
+                    const block = this.open(`${item.id}:call`, 'tool-call', chunks, callId, item.name, item.id);
                     chunks.push({
                         type: 'tool-call-delta',
                         index: block.index,
@@ -377,28 +616,31 @@ export class ResponsesStreamTranslator {
                 return chunks;
             }
             case 'response.output_text.delta': {
-                const key = `${event.item_id ?? ''}:text:${String(event.content_index ?? 0)}`;
-                const block = this.textBlock(key, chunks);
+                const itemId = typeof event.item_id === 'string' ? event.item_id : '';
+                const key = `${itemId}:text:${String(event.content_index ?? 0)}`;
+                const block = this.textBlock(key, chunks, itemId);
                 block.text += event.delta ?? '';
                 chunks.push({ type: 'text-delta', index: block.index, text: event.delta ?? '' });
                 return chunks;
             }
             case 'response.reasoning_summary_text.delta':
             case 'response.reasoning_text.delta': {
+                const itemId = typeof event.item_id === 'string' ? event.item_id : '';
                 const sub = event.summary_index ?? event.content_index ?? 0;
-                const key = `${event.item_id ?? ''}:reason:${String(sub)}`;
-                const block = this.reasoningBlock(key, chunks);
+                const key = `${itemId}:reason:${String(sub)}`;
+                const block = this.reasoningBlock(key, chunks, itemId);
                 block.text += event.delta ?? '';
                 chunks.push({ type: 'reasoning-delta', index: block.index, text: event.delta ?? '' });
                 return chunks;
             }
             case 'response.function_call_arguments.delta': {
-                const key = `${event.item_id ?? ''}:call`;
+                const itemId = typeof event.item_id === 'string' ? event.item_id : '';
+                const key = `${itemId}:call`;
                 let block = this.blocks.get(key);
                 if (block === undefined) {
                     // The item.added event was missed; open the block from the delta alone.
                     this.sawToolCall = true;
-                    block = this.open(key, 'tool-call', chunks);
+                    block = this.open(key, 'tool-call', chunks, '', undefined, itemId);
                 }
                 block.text += event.delta ?? '';
                 chunks.push({
@@ -424,17 +666,22 @@ export class ResponsesStreamTranslator {
                     this.close(key, chunks);
                 }
                 else if (item.type === 'message') {
-                    if (![...this.blocks.keys()].some(key => key.startsWith(`${item.id}:text:`))) {
+                    if (![...this.blocks.keys()].some(key => key.startsWith(`${item.id}:text:`)) && !(this.itemBlockIndexes.get(item.id)?.some(i => this.order[i]?.kind === 'text'))) {
                         // No deltas arrived for this item; synthesize blocks from the done payload.
                         for (const [partIndex, part] of (item.content ?? []).entries()) {
                             // An explicit empty string is valid silent output, just like an empty delta.
                             if (part?.type !== 'output_text' || typeof part.text !== 'string')
                                 continue;
-                            const block = this.open(`${item.id}:text:${partIndex}`, 'text', chunks);
+                            const block = this.open(`${item.id}:text:${partIndex}`, 'text', chunks, '', undefined, item.id);
                             block.text = part.text;
                             this.close(`${item.id}:text:${partIndex}`, chunks);
                         }
                     }
+                    this.recordMessageItemMeta(item);
+                    this.closeItem(item.id, chunks);
+                }
+                else if (item.type === 'reasoning') {
+                    this.recordReasoningItem(item, chunks);
                     this.closeItem(item.id, chunks);
                 }
                 else {
@@ -443,11 +690,19 @@ export class ResponsesStreamTranslator {
                 return chunks;
             }
             case 'response.completed': {
+                if (typeof event.response?.id === 'string' && event.response.id.length > 0)
+                    this.responseId = event.response.id;
                 // Do not let an empty text block hide a call that was declared but never
                 // assembled. Compare call_id, not item.id: gateways may rewrite item IDs.
                 for (const item of event.response?.output ?? []) {
                     if (item.type === 'function_call') {
                         this.declaredCalls.add(typeof item.call_id === 'string' ? item.call_id : '');
+                    }
+                    else if (item.type === 'reasoning') {
+                        this.recordReasoningItem(item, chunks);
+                    }
+                    else if (item.type === 'message') {
+                        this.recordMessageItemMeta(item);
                     }
                 }
                 const callBlocks = this.order.filter(block => block.kind === 'tool-call');
@@ -460,6 +715,7 @@ export class ResponsesStreamTranslator {
                 const usage = event.response?.usage;
                 if (usage !== undefined)
                     chunks.push({ type: 'usage', usage: mapResponsesUsage(usage) });
+                const hasVisibleContent = this.order.some(block => block.kind !== 'reasoning' || block.text.length > 0);
                 if (missingCall) {
                     chunks.push({
                         type: 'finish',
@@ -469,7 +725,7 @@ export class ResponsesStreamTranslator {
                         },
                     });
                 }
-                else if (this.order.length === 0) {
+                else if (!hasVisibleContent) {
                     chunks.push({
                         type: 'finish',
                         reason: {
@@ -479,7 +735,12 @@ export class ResponsesStreamTranslator {
                     });
                 }
                 else {
-                    chunks.push({ type: 'finish', reason: { kind: this.sawToolCall ? 'tool-calls' : 'stop' } });
+                    const replayState = this.replayState();
+                    chunks.push({
+                        type: 'finish',
+                        reason: { kind: this.sawToolCall ? 'tool-calls' : 'stop' },
+                        ...replayState === undefined ? {} : { replayState },
+                    });
                 }
                 return chunks;
             }

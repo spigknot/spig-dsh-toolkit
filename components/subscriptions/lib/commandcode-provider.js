@@ -574,13 +574,19 @@ export function createCommandCodeAdapterClass(deps) {
             });
           }
           if (wire === 'responses') {
-            const input = deps.toResponsesInput(resolved, options.system);
+            const converted = deps.toResponsesInput(resolved, options.system, undefined, { provider: options.provider, model: options.model });
+            const input = typeof deps.reconcileResponsesInputToolCalls === 'function'
+              ? deps.reconcileResponsesInputToolCalls(converted.input)
+              : converted.input;
             const body = {
               model: options.model,
-              ...input,
-              ...(options.tools !== undefined && options.tools.length > 0 ? { tools: deps.toResponsesTools(options.tools), tool_choice: 'auto' } : {}),
+              ...(converted.instructions === undefined ? {} : { instructions: converted.instructions }),
+              input,
+              ...(options.tools !== undefined && options.tools.length > 0 ? { tools: deps.toResponsesTools(options.tools, { strict: false }), tool_choice: 'auto' } : {}),
               ...(options.maxTokens !== undefined ? { max_output_tokens: options.maxTokens } : {}),
-              ...(effort === undefined ? {} : { reasoning: { effort } }),
+              ...(effort === undefined ? {} : { reasoning: { effort, summary: 'auto' } }),
+              include: ['reasoning.encrypted_content'],
+              store: false,
               stream: true,
             };
             return fetchFn(`${COMMANDCODE_API_BASE}${COMMANDCODE_RESPONSES_PATH}`, {
@@ -599,9 +605,12 @@ export function createCommandCodeAdapterClass(deps) {
           if (wire !== 'chat-completions') {
             throw new deps.LlmError('commandcode model wire is not supported by this host', 'UNSUPPORTED_CONTENT');
           }
+          const chatOptions = row?.reasoning !== undefined || /deepseek|glm|kimi|moonshot/i.test(options.model)
+            ? { reasoningField: 'reasoning_content' }
+            : undefined;
           const body = {
             model: options.model,
-            messages: deps.toChatMessages(resolved, options.system),
+            messages: deps.toChatMessages(resolved, options.system, chatOptions),
             ...(options.tools !== undefined && options.tools.length > 0 ? { tools: deps.toChatTools(options.tools), tool_choice: 'auto' } : {}),
             ...(options.maxTokens !== undefined ? { max_tokens: options.maxTokens } : {}),
             ...(effort === undefined ? {} : { reasoning_effort: effort }),

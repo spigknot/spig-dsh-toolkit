@@ -18,6 +18,9 @@ const STUB_LLM_URL = 'data:text/javascript,' + encodeURIComponent([
 	'export const EMPTY_RESPONSE_CODE = "EMPTY_RESPONSE";',
 	'export const QUOTA_EXCEEDED_CODE = "QUOTA_EXCEEDED";',
 	'export const ToolCallId = (id) => id;',
+	'export const ReasoningEffortId = (id) => id;',
+	'export const isContextWindowExceededError = () => false;',
+	'export const isQuotaExceededError = () => false;',
 	'export const resolveRetryPolicy = (policy) => ({ ...policy });',
 	'export class LlmError extends Error { constructor(msg, code) { super(msg); this.code = code; } }',
 ].join('\n'));
@@ -42,6 +45,8 @@ function extractRegion(regionName) {
 }
 
 const standaloneAnthropic = await import('../components/subscriptions/lib/translate/anthropic.js');
+const standaloneResponses = await import('../components/subscriptions/lib/translate/responses.js');
+const standaloneChat = await import('../components/subscriptions/lib/translate/chat-completions.js');
 const standaloneRateLimit = await import('../components/subscriptions/lib/providers/rate-limit.js');
 
 test('bundled src/translate/anthropic.ts matches standalone sanitizeAnthropicToolId and assembleAnthropicMessages', () => {
@@ -57,15 +62,19 @@ test('bundled src/translate/anthropic.ts matches standalone sanitizeAnthropicToo
 		'toolu_01ABC_def-99',
 		'call_502eec11e94a42b7807f1855e7f4fadb',
 		'call_260c8982bc7c42899ff4dc8d119dc0e3|fc_04ded117bb9e3496016b0374ed3eb887d2820ea2a0d0b4f73d',
+		'call_rh1_4J2seo_sDQOOu3dY6TCrFyZj5ybdcIVcsAL2xY5oCJjaGn2KSewBQdIHIsi4bKDVTfTx44xGYOFM',
 		'call with spaces & symbols:123/456',
 		'',
 	];
 	for (const id of sampleIds) {
+		const out = bundled.sanitizeAnthropicToolId(id);
 		assert.equal(
-			bundled.sanitizeAnthropicToolId(id),
+			out,
 			standaloneAnthropic.sanitizeAnthropicToolId(id),
 			`bundled vs standalone sanitizeAnthropicToolId diverged for ${JSON.stringify(id)}`,
 		);
+		assert.ok(out.length > 0 && out.length <= 64, `sanitized id out of bounds: ${out.length}`);
+		assert.match(out, /^[a-zA-Z0-9_-]+$/u);
 	}
 
 	const id1 = 'call_abc|fc_123';
@@ -107,6 +116,98 @@ test('bundled src/providers/rate-limit.ts matches standalone fail-fast quota wai
 		bundled.subscriptionRetryPolicy(bundled.DEFAULT_RETRY, bundled.resolveRateLimitWait({ wait: true, maxWaitMs: 600_000 }, 'contract'), 'contract'),
 		standaloneRateLimit.subscriptionRetryPolicy(standaloneRateLimit.DEFAULT_RETRY, standaloneRateLimit.resolveRateLimitWait({ wait: true, maxWaitMs: 600_000 }, 'contract'), 'contract'),
 	);
+});
+
+test('bundled src/translate/responses.ts matches standalone replayState, call_id normalization, and reconciliation', () => {
+	const region = extractRegion('src/translate/responses.ts');
+	const LlmError = class extends Error { constructor(msg, code) { super(msg); this.code = code; } };
+	const bundled = new Function(
+		'createHash', 'CONTEXT_WINDOW_EXCEEDED_CODE', 'EMPTY_RESPONSE_CODE', 'QUOTA_EXCEEDED_CODE', 'ToolCallId', 'LlmError',
+		'isQuotaExceededError', 'isContextWindowExceededError', 'parseSse', 'withToolResultImages',
+		`${region}
+return { toResponsesInput, normalizeResponsesCallIds: normalizeResponsesCallIds$1, reconcileResponsesInputToolCalls, ResponsesStreamTranslator };`,
+	)(createHash, 'CONTEXT_WINDOW_EXCEEDED', 'EMPTY_RESPONSE', 'QUOTA_EXCEEDED', (id) => id, LlmError, () => false, () => false, async function* () {}, (m) => m);
+
+	const sseEvents = [
+		{ type: 'response.created', response: { id: 'resp_1' } },
+		{ type: 'response.output_item.done', item: { id: 'rs_resp1:rs_item1', type: 'reasoning', status: 'completed', summary: [], encrypted_content: 'ENC_BLOB_123' } },
+		{ type: 'response.output_text.delta', item_id: 'rs_msg1', content_index: 0, delta: 'Vou checar.' },
+		{ type: 'response.output_item.done', item: { id: 'rs_msg1', type: 'message', phase: 'commentary', content: [{ type: 'output_text', text: 'Vou checar.' }] } },
+		{ type: 'response.output_item.added', item: { id: 'fc_1', type: 'function_call', call_id: 'call_short|fc_1', name: 'read', arguments: '' } },
+		{ type: 'response.function_call_arguments.delta', item_id: 'fc_1', delta: '{"a":1}' },
+		{ type: 'response.output_item.done', item: { id: 'fc_1', type: 'function_call', call_id: 'call_short|fc_1', name: 'read', arguments: '{"a":1}' } },
+		{ type: 'response.completed', response: { id: 'resp_1', status: 'completed', output: [], usage: { input_tokens: 10, output_tokens: 5 } } },
+	];
+	const run = (Ctor) => {
+		const tr = new Ctor();
+		return sseEvents.flatMap((ev) => tr.push(ev));
+	};
+	const standaloneChunks = run(standaloneResponses.ResponsesStreamTranslator);
+	const bundledChunks = run(bundled.ResponsesStreamTranslator);
+	assert.deepEqual(bundledChunks, standaloneChunks);
+
+	const finish = standaloneChunks.find((c) => c.type === 'finish');
+	assert.ok(finish.replayState, 'must emit replayState for encrypted reasoning and commentary phase');
+	const messages = [
+		{ role: 'user', content: [{ type: 'text', text: 'go' }] },
+		{
+			role: 'assistant',
+			source: { kind: 'model', provider: 'spig-opencode', model: 'go/muse-spark-1.3-contributor', replayState: finish.replayState },
+			content: [
+				{ type: 'reasoning', text: '' },
+				{ type: 'text', text: 'Vou checar.' },
+				{ type: 'tool-call', id: 'call_short|fc_1', name: 'read', arguments: '{"a":1}' },
+			],
+		},
+		{ role: 'tool', toolCallId: 'call_short|fc_1', content: [{ type: 'text', text: 'ok' }] },
+	];
+	const route = { provider: 'spig-opencode', model: 'go/muse-spark-1.3-contributor' };
+	const sOut = standaloneResponses.toResponsesInput(messages, 'sys', undefined, route);
+	const bOut = bundled.toResponsesInput(messages, 'sys', undefined, route);
+	assert.deepEqual(bOut, sOut);
+	assert.equal(bOut.input[1].type, 'reasoning');
+	assert.equal(bOut.input[1].encrypted_content, 'ENC_BLOB_123');
+	assert.equal(bOut.input[2].phase, 'commentary');
+	assert.match(bOut.input[3].call_id, /^[A-Za-z0-9_-]{1,64}$/u);
+	assert.equal(bOut.input[3].call_id, bOut.input[4].call_id);
+
+	const unbalanced = [{ type: 'function_call', call_id: 'c1', name: 'x', arguments: '{}' }, { type: 'function_call_output', call_id: 'orphan', output: 'y' }];
+	assert.deepEqual(bundled.reconcileResponsesInputToolCalls(unbalanced), standaloneResponses.reconcileResponsesInputToolCalls(unbalanced));
+});
+
+test('bundled src/translate/chat-completions.ts matches standalone call_id normalization and reasoning_content replay', () => {
+	const region = extractRegion('src/translate/chat-completions.ts');
+	const LlmError = class extends Error { constructor(msg, code) { super(msg); this.code = code; } };
+	const bundled = new Function(
+		'createHash', 'EMPTY_RESPONSE_CODE', 'ToolCallId', 'LlmError', 'parseSse', 'withToolResultImages',
+		`${region}
+return { toChatMessages, normalizeChatCallIds: normalizeChatCallIds$1 };`,
+	)(createHash, 'EMPTY_RESPONSE', (id) => id, LlmError, async function* () {}, (m) => m);
+
+	const longId = 'call_rh1_' + 'x'.repeat(80);
+	const pipeId = 'call_abc|fc_123';
+	const messages = [
+		{ role: 'user', content: [{ type: 'text', text: 'hi' }] },
+		{
+			role: 'assistant',
+			content: [
+				{ type: 'reasoning', text: 'thinking step' },
+				{ type: 'text', text: 'checking' },
+				{ type: 'tool-call', id: longId, name: 'read', arguments: '{}' },
+				{ type: 'tool-call', id: pipeId, name: 'read', arguments: '{}' },
+			],
+		},
+		{ role: 'tool', toolCallId: longId, content: [{ type: 'text', text: 'r1' }] },
+		{ role: 'tool', toolCallId: pipeId, content: [{ type: 'text', text: 'r2' }] },
+	];
+	const opts = { reasoningField: 'reasoning_content' };
+	const sOut = standaloneChat.toChatMessages(messages, 'sys', opts);
+	const bOut = bundled.toChatMessages(messages, 'sys', opts);
+	assert.deepEqual(bOut, sOut);
+	assert.equal(bOut[2].reasoning_content, 'thinking step');
+	for (const tc of bOut[2].tool_calls) assert.match(tc.id, /^[A-Za-z0-9_-]{1,64}$/u);
+	assert.equal(bOut[2].tool_calls[0].id, bOut[3].tool_call_id);
+	assert.equal(bOut[2].tool_calls[1].id, bOut[4].tool_call_id);
 });
 
 test('every TOOLKIT DIVERGENCE region inside index.js is explicitly covered by a bundle contract test', () => {
