@@ -183,6 +183,81 @@ export function openCodeSessionValue(sessionId) {
 	return `opencode-${createHash("sha256").update(raw, "utf8").digest("base64url")}`;
 }
 
+/**
+ * The gateway rejects any `call_id` longer than this with
+ * `invalid_request_error: input[N].call_id The length of the value must be <= 64`.
+ * Muse emits ids around 100 characters, so replaying its own history needs the
+ * id shortened to a legal one.
+ */
+export const OPENCODE_CALL_ID_MAX_LENGTH = 64;
+
+/**
+ * Shorten over-long tool-call ids deterministically so a `function_call` and its
+ * `function_call_output` keep referring to each other. Ids already legal are
+ * left untouched, which keeps existing history stable across turns.
+ */
+export function normalizeOpenCodeCallIds(input) {
+	if (!Array.isArray(input)) return input;
+	const mapping = new Map();
+	const used = new Set();
+	const idOf = (item) => (item !== null && typeof item === "object" && (item.type === "function_call" || item.type === "function_call_output") && typeof item.call_id === "string" ? item.call_id : undefined);
+	for (const item of input) {
+		const id = idOf(item);
+		if (id !== undefined && id.length <= OPENCODE_CALL_ID_MAX_LENGTH) {
+			mapping.set(id, id);
+			used.add(id);
+		}
+	}
+	for (const item of input) {
+		const id = idOf(item);
+		if (id === undefined || mapping.has(id)) continue;
+		let attempt = 0;
+		let shortened;
+		do {
+			const hash = createHash("sha256");
+			if (attempt > 0) hash.update(String(attempt)).update("\0");
+			shortened = `call_${hash.update(id).digest("hex").slice(0, OPENCODE_CALL_ID_MAX_LENGTH - 5)}`;
+			attempt += 1;
+		} while (used.has(shortened));
+		mapping.set(id, shortened);
+		used.add(shortened);
+	}
+	return input.map((item) => {
+		const id = idOf(item);
+		if (id === undefined) return item;
+		const next = mapping.get(id) ?? id;
+		return next === id ? item : { ...item, call_id: next };
+	});
+}
+
+/**
+ * Chat-completions equivalent of {@link normalizeOpenCodeCallIds}: the same
+ * 64-character ceiling applies to `tool_calls[].id` and `tool_call_id`, so the
+ * two halves of a call are rewritten through one shared mapping.
+ */
+export function normalizeOpenCodeChatMessages(messages) {
+	if (!Array.isArray(messages)) return messages;
+	const ids = [];
+	for (const message of messages) {
+		if (message === null || typeof message !== "object") continue;
+		if (typeof message.tool_call_id === "string") ids.push(message.tool_call_id);
+		if (Array.isArray(message.tool_calls)) for (const call of message.tool_calls) if (typeof call?.id === "string") ids.push(call.id);
+	}
+	const pairs = ids.map((call_id) => ({ type: "function_call", call_id }));
+	const renamed = new Map();
+	normalizeOpenCodeCallIds(pairs).forEach((item, index) => {
+		if (item.call_id !== ids[index]) renamed.set(ids[index], item.call_id);
+	});
+	if (renamed.size === 0) return messages;
+	return messages.map((message) => {
+		if (message === null || typeof message !== "object") return message;
+		const next = { ...message };
+		if (typeof message.tool_call_id === "string" && renamed.has(message.tool_call_id)) next.tool_call_id = renamed.get(message.tool_call_id);
+		if (Array.isArray(message.tool_calls)) next.tool_calls = message.tool_calls.map((call) => (typeof call?.id === "string" && renamed.has(call.id) ? { ...call, id: renamed.get(call.id) } : call));
+		return next;
+	});
+}
+
 /** Authorization + affinity headers for one attempt (key stays in the map). */
 export function buildOpenCodeHeaders({ apiKey, sessionId } = {}) {
 	if (typeof apiKey !== "string" || apiKey.length === 0) {
@@ -814,7 +889,7 @@ export function createOpenCodeAdapterClass(deps = {}) {
 				: options.messages;
 			return {
 				model: stripOpenCodeLane(options.model).id,
-				messages: toChatMessages(messages, options.system),
+				messages: normalizeOpenCodeChatMessages(toChatMessages(messages, options.system)),
 				...(options.tools !== undefined && options.tools.length > 0
 					? { tools: toChatTools(options.tools), tool_choice: "auto" }
 					: {}),
@@ -833,7 +908,7 @@ export function createOpenCodeAdapterClass(deps = {}) {
 			return {
 				model: stripOpenCodeLane(options.model).id,
 				...(converted.instructions === undefined ? {} : { instructions: converted.instructions }),
-				input: converted.input,
+				input: normalizeOpenCodeCallIds(converted.input),
 				...(options.tools !== undefined && options.tools.length > 0
 					? { tools: toResponsesTools(options.tools), tool_choice: "auto", parallel_tool_calls: true }
 					: {}),

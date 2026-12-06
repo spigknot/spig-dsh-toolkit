@@ -13,6 +13,7 @@ import {
 	fetchOpenCodeLaneModels,
 	fetchOpenCodeModels,
 	fetchOpenCodeUsage,
+	normalizeOpenCodeCallIds,
 	openCodeFamilyOf,
 	openCodeReasoning,
 	openCodeWireEffort,
@@ -485,6 +486,26 @@ describe("opencode adapter: prefixed ids, pinned origin, single attempt", () => 
 		assert.ok(!String(failure.message).includes(secret), "upstream payload leaked into the error message");
 	});
 
+	it("keeps every call_id within the gateway's 64-character limit, pair intact", () => {
+		const long = 'call_rh1_' + 'a'.repeat(90);
+		const short = 'call_01a24a2f841773f08f44f8381d46c8a9';
+		const input = [
+			{ type: 'function_call', call_id: long, name: 'read', arguments: '{}' },
+			{ type: 'function_call_output', call_id: long, output: 'ok' },
+			{ type: 'function_call', call_id: short, name: 'read', arguments: '{}' },
+			{ type: 'function_call_output', call_id: short, output: 'ok' },
+		];
+		const out = normalizeOpenCodeCallIds(input);
+		const ids = out.filter((item) => item.call_id !== undefined).map((item) => item.call_id);
+		for (const id of ids) assert.ok(id.length <= 64, `call_id too long: ${id.length}`);
+		// A short id is already valid: it must not be rewritten.
+		assert.equal(out[2].call_id, short);
+		// The long id is shortened deterministically and both halves still match.
+		assert.equal(out[0].call_id, out[1].call_id);
+		assert.notEqual(out[0].call_id, long);
+		assert.deepEqual(normalizeOpenCodeCallIds(input).map((i) => i.call_id), ids, 'deterministic');
+	});
+
 	it("go registration rejects without echoing the upstream body", async () => {
 		const secret = "oc_sk_SECRET-ECHO-PROBE-67890";
 		const fetchFn = () => Promise.resolve(new Response(`EntitlementError ${secret}`, { status: 403 }));
@@ -550,3 +571,4 @@ describe("opencode adapter: prefixed ids, pinned origin, single attempt", () => 
 		assert.equal(OPENCODE_LLM_ROUTE, "spig-opencode");
 	});
 });
+
