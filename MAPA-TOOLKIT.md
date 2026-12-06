@@ -53,6 +53,8 @@ Descritor: `id="subscriptions"`, `defaultEnabled:true`, `settingsSectionId:"subs
 
 Settings → Subscriptions: **Direct** (Codex → Claude → Google/Antigravity → Muse → Grok → Copilot) e **Providers** (CommandCode → OpenCode). `PROVIDER_IDS` = 8: `codex, claude, grok, copilot, antigravity, muse, commandcode, opencode`. As rotas LLM `spig-commandcode`/`spig-opencode` são distintas das dos plugins de referência; Muse usa a rota `muse` (≠ rota `meta`). As categorias não fazem parte das chaves de conta; nenhum dado dos seis serviços Direct precisa ser migrado. Veja [acesso, cotas e faturamento](docs/SUBSCRIPTION-AGGREGATORS.md).
 
+Corpo da requisição e stream são contrato, não detalhe: `include`/`summary`/`strict`, replay de `reasoning.encrypted_content` + `message.phase` via `replayState`, limite de 64 chars em `call_id` e `prompt_cache_key` por wire, e reconciliação de pares órfãos. Antes de mexer em `translate/*`, nas rotas agregadoras ou nas regiões embutidas de `lib/index.js`, leia [contrato de wire e replay](docs/SUBSCRIPTIONS-RESPONSES-CONTRACT.md) — ele é travado por `test/subscriptions-responses-replay.test.mjs` e `test/bundle-parity-contract.test.mjs`.
+
 ### 3.1 Núcleo
 
 | Arquivo | Exports | Função |
