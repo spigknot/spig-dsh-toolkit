@@ -349,6 +349,18 @@ describe("opencode failures: stable codes, no key material", () => {
 		assert.equal(headers.authorization, "Bearer k");
 		assert.equal(headers["x-opencode-session"], "s1");
 	});
+
+	it("always sends x-opencode-session, minting one when the caller has none", () => {
+		// The gateway answers HTTP 400 MissingSessionID before it checks the key.
+		for (const sessionId of [undefined, null, ""]) {
+			const headers = buildOpenCodeHeaders({ apiKey: "k", sessionId });
+			assert.equal(typeof headers["x-opencode-session"], "string", `sessionId=${String(sessionId)}`);
+			assert.ok(headers["x-opencode-session"].length > 0);
+		}
+		const a = buildOpenCodeHeaders({ apiKey: "k" })["x-opencode-session"];
+		const b = buildOpenCodeHeaders({ apiKey: "k" })["x-opencode-session"];
+		assert.notEqual(a, b, "a sessionless request gets a fresh value, not a shared constant");
+	});
 });
 
 describe("opencode adapter: prefixed ids, pinned origin, single attempt", () => {
@@ -420,6 +432,22 @@ describe("opencode adapter: prefixed ids, pinned origin, single attempt", () => 
 		assert.equal(sent.model, "gpt-5.6");
 		assert.equal(calls[0][1].headers.authorization, "Bearer test-key");
 		assert.equal(calls[0][1].headers["x-opencode-session"], "s1");
+	});
+
+	it("a request without a caller session still carries x-opencode-session", async () => {
+		const calls = [];
+		const fetchFn = (url, init) => {
+			if (String(url).endsWith("/v1/models")) return laneFetch(url, init);
+			calls.push([url, init]);
+			return Promise.resolve(new Response("{}", { status: 200, headers: { "content-type": "text/event-stream" } }));
+		};
+		const OpenCodeAdapter = createOpenCodeAdapterClass(stubDeps());
+		const adapter = new OpenCodeAdapter(hostFor(fetchFn));
+		for await (const _ of adapter.streamCore({ provider: "opencode", model: "go/gpt-5.6", messages: [{ role: "user", content: "hi" }] }, "a")) { /* drain */ }
+		assert.equal(calls.length, 1);
+		const header = calls[0][1].headers["x-opencode-session"];
+		assert.equal(typeof header, "string");
+		assert.ok(header.length > 0, "gateway answers 400 MissingSessionID without it");
 	});
 
 	it("never echoes upstream bodies: status + Retry-After survive sanitized", async () => {

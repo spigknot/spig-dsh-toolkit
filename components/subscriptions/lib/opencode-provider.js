@@ -53,7 +53,7 @@
  * a fake `fetchFn`. No secrets are stored here.
  */
 
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { createAggregatorAdapterClass } from "./aggregator-adapter.js";
 
 // ---------------------------------------------------------------------------
@@ -189,7 +189,12 @@ export function buildOpenCodeHeaders({ apiKey, sessionId } = {}) {
 		throw new Error("opencode: missing API key for request headers");
 	}
 	const headers = { authorization: `Bearer ${apiKey}` };
-	if (sessionId !== undefined) headers[OPENCODE_SESSION_HEADER] = openCodeSessionValue(sessionId);
+	// The gateway rejects a request without this header (HTTP 400
+	// MissingSessionID) before it even checks the key, so a sessionless call
+	// mints a fresh routing value instead of omitting it.
+	headers[OPENCODE_SESSION_HEADER] = sessionId === undefined || sessionId === null || sessionId === ""
+		? `opencode-${randomBytes(16).toString("hex")}`
+		: openCodeSessionValue(sessionId);
 	return headers;
 }
 
