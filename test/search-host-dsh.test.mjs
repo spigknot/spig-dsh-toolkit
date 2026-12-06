@@ -26,6 +26,12 @@ if (executable) {
       fetch: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path); } },
     });
     ctx.reflect.provide('loader', { import: async (name) => requireDsh(name) });
+    // Only the visibility projection is a double; the session corpus, classifier
+    // and query provider below remain native. P5 covers the durable registry.
+    let archivedSessionIds = Object.freeze([]);
+    ctx.reflect.provide('workspaceRegistry', Object.freeze({
+      get archivedSessionIds() { return archivedSessionIds; },
+    }));
 
     const providerFibers = () => [...ctx.registry.keys()].filter((key) => key?.name === 'SqliteSessionQueryEngine').length;
     const sessions = ctx.plugin(requireDsh('@deepseek-ai/dsh-session').default);
@@ -65,14 +71,17 @@ if (executable) {
     // ctx.get() call returns a fresh accessor, so identity is not asserted.)
     assert.ok(fiber.ctx.get('sessionQuery'), 'component scope sees a sessionQuery service');
 
-    async function call(path, method, payload) {
+    async function request(path, method, payload) {
       const route = routes.get(path);
       const response = await route.fetch(new Request(`http://localhost${path}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ type: 'client-request', rpcId: 't', method, payload }),
       }));
-      const { result } = await response.json();
+      return (await response.json()).result;
+    }
+    async function call(path, method, payload) {
+      const result = await request(path, method, payload);
       assert.equal(result.ok, true, JSON.stringify(result));
       return result.value;
     }
@@ -97,15 +106,23 @@ if (executable) {
     assert.deepEqual(global.items.map((item) => item.sessionId), [s1.id, sub.id]);
     assert.ok(global.items[0].snippet.includes('storm'));
 
+    // Change only native visibility while retaining the same real corpus.
+    const directPath = '/api/spig-search.scanSession';
+    const directMethod = 'spig-search.scanSession';
+    archivedSessionIds = Object.freeze([s1.id]);
+    const blocked = await request(directPath, directMethod, { sessionId: s1.id, term: 'storm', cursor: page1.nextCursor });
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.error.code, 'search/not-found');
+    const visible = await call('/api/spig-search.scanGlobal', 'spig-search.scanGlobal', { ids: [s1.id, sub.id], term: 'storm' });
+    assert.deepEqual(visible.items.map(({ sessionId }) => sessionId), [sub.id]);
+    archivedSessionIds = Object.freeze([]);
+    const restored = await call(directPath, directMethod, { sessionId: s1.id, term: 'storm' });
+    assert.equal(restored.items.length, 2);
+
     // Unknown sessions report not-found, not a gateway failure.
-    const route = routes.get('/api/spig-search.scanSession');
-    const missing = await route.fetch(new Request('http://localhost/api/spig-search.scanSession', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ type: 'client-request', rpcId: 'm', method: 'spig-search.scanSession', payload: { sessionId: 'spig-scan-ghost', term: 'storm' } }),
-    })).then((r) => r.json());
-    assert.equal(missing.result.ok, false);
-    assert.equal(missing.result.error.code, 'search/not-found');
+    const missing = await request(directPath, directMethod, { sessionId: 'spig-scan-ghost', term: 'storm' });
+    assert.equal(missing.ok, false);
+    assert.equal(missing.error.code, 'search/not-found');
 
     // Native parity: identical match sets on representative samples.
     for (const sample of ['Storm DAMAGE', 'keeper logged\nthe storm', 'sto(rm)?']) {

@@ -33,12 +33,12 @@ function sessionsOf(rows) {
   return { list: { getSnapshot: () => ({ byId, ids }) } };
 }
 function workspacesOf({ items = [], archived = [], pinned = [] } = {}) {
-  return { list: { getSnapshot: () => ({ items, archivedSessionIds: archived, pinnedSessionIds: pinned }) } };
+  return { list: { getSnapshot: () => ({ items, archivedSessionIds: archived, pinnedSessionIds: pinned, phase: 'ready', state: 'idle' }) } };
 }
 const ctxOf = (sessions, workspaces = workspacesOf()) => ({
   get: (name) => (name === 'sessions' ? sessions : name === 'workspaces' ? workspaces : undefined),
 });
-const noDocCtx = ctxOf(sessionsOf([]));
+const noDocCtx = ctxOf(sessionsOf([{ id: 'eligible', title: 'unrelated', updatedAt: 1 }]));
 
 test('rejects invalid integration deps without touching the app', () => {
   const createSearchGlobal = load();
@@ -187,16 +187,18 @@ test('open is restricted to known, unarchived hits', async () => {
   const createSearchGlobal = load();
   const archived = workspacesOf({ archived: ['s9'] });
   const opened = [];
+  const payloads = [];
   const dispose = createSearchGlobal(ctxOf(sessionsOf([
     { id: 's9', title: 'leak archived', updatedAt: 1, retainedBy: {} },
   ]), archived), {
     React, t,
     openFind: async (sessionId, term) => { opened.push([sessionId, term]); },
-    scanGlobal: async ({ onHit }) => { onHit({ sessionId: 's9', snippet: 'hit' }); },
+    scanGlobal: async ({ ids }) => { payloads.push([...ids]); },
   });
   const c = dispose.controller;
   assert.equal(await c.open('ghost'), false);
   await c.submit('leak');
+  assert.deepEqual(payloads, [], 'no eligible IDs to scan');
   assert.equal(c.getState().rows.length, 0);
   assert.equal(await c.open('s9'), false);
   assert.deepEqual(opened, []);
@@ -223,27 +225,39 @@ test('open transfers the term and then clears local state', async () => {
   dispose();
 });
 
-test('unarchived sessions appear even when hits arrive after the unarchive', async () => {
+test('unarchiving a session adds it to a new request while the search is submitted', async () => {
   const createSearchGlobal = load();
-  let archived = ['s1'];
-  const sessions = sessionsOf([{ id: 's1', title: 'leak', updatedAt: 1, retainedBy: {} }]);
-  const workspaces = { list: { getSnapshot: () => ({ items: [], archivedSessionIds: archived, pinnedSessionIds: [] }) } };
+  const sessions = sessionsOf([{ id: 's1', title: 'unrelated', updatedAt: 1, retainedBy: {} }]);
+  const snapshot = (archivedSessionIds) => ({ items: [], archivedSessionIds, pinnedSessionIds: [], phase: 'ready', state: 'idle' });
+  const workspaces = observableStore(snapshot(['s1']));
+  const payloads = [];
   let release;
   const gate = new Promise(resolve => { release = resolve; });
   const dispose = createSearchGlobal(ctxOf(sessions, workspaces), {
     React, t, openFind: async () => {},
-    scanGlobal: async ({ onHit }) => {
+    scanGlobal: async ({ ids, onHit }) => {
+      payloads.push([...ids]);
+      if (ids.length === 0) return; // a bad initial request must fail the assertion, not hang
       await gate;
-      onHit({ sessionId: 's1', snippet: 'late hit' });
+      for (const id of ids) onHit({ sessionId: id, snippet: 'late hit' });
     },
   });
-  const c = dispose.controller;
-  const p = c.submit('leak');
-  archived = [];
-  release();
-  await p;
-  assert.deepEqual(c.getState().rows.map(r => r.id), ['s1']);
-  dispose();
+  try {
+    const c = dispose.controller;
+    await c.submit('leak');
+    assert.deepEqual(payloads, []);
+    assert.deepEqual(c.getState().rows, []);
+    workspaces._set(snapshot([]));
+    await tick();
+    assert.deepEqual(payloads, [['s1']], 'a fresh payload must include the now eligible ID');
+    assert.deepEqual(c.getState().rows, [], 'no title match or cached body');
+    release();
+    await tick();
+    assert.deepEqual(c.getState().rows.map(r => [r.id, r.snippet]), [['s1', 'late hit']]);
+  } finally {
+    release();
+    dispose();
+  }
 });
 
 test('archived filter follows the same persisted store: default, show, only', async () => {
@@ -251,7 +265,7 @@ test('archived filter follows the same persisted store: default, show, only', as
   let persisted = { archivedFilter: 'default' };
   const realDocument = globalThis.document;
   const sessions = sessionsOf([{ id: 's1', title: 'leak', updatedAt: 1, retainedBy: {} }]);
-  const workspaces = { list: { getSnapshot: () => ({ items: [], archivedSessionIds: ['s1'], pinnedSessionIds: [] }) } };
+  const workspaces = { list: { getSnapshot: () => ({ items: [], archivedSessionIds: ['s1'], pinnedSessionIds: [], phase: 'ready', state: 'idle' }) } };
   globalThis.document = { defaultView: { localStorage: { getItem: () => JSON.stringify(persisted), setItem: () => {} } } };
   try {
     const dispose = createSearchGlobal(ctxOf(sessions, workspaces), {
@@ -277,27 +291,30 @@ test('filter change alone never scans; resubmit happens only with a submitted qu
   const createSearchGlobal = load();
   let persisted = { archivedFilter: 'default' };
   const realDocument = globalThis.document;
-  const sessions = sessionsOf([{ id: 's1', title: 'leak', updatedAt: 1, retainedBy: {} }]);
-  const workspaces = { list: { getSnapshot: () => ({ items: [], archivedSessionIds: ['s1'], pinnedSessionIds: [] }) } };
+  const sessions = sessionsOf([
+    { id: 's1', title: 'leak', updatedAt: 1, retainedBy: {} },
+    { id: 's2', title: 'unrelated', updatedAt: 2, retainedBy: {} },
+  ]);
+  const workspaces = workspacesOf({ archived: ['s1'] });
   globalThis.document = { defaultView: { localStorage: { getItem: () => JSON.stringify(persisted), setItem: () => {} } } };
-  let calls = 0;
+  const payloads = [];
   try {
     const dispose = createSearchGlobal(ctxOf(sessions, workspaces), {
       React, t, openFind: async () => {},
-      scanGlobal: async () => { calls++; },
+      scanGlobal: async ({ ids }) => { payloads.push([...ids]); },
     });
     const c = dispose.controller;
     c.setTerm('leak');
     await sleep(700);
-    assert.equal(calls, 0);
+    assert.deepEqual(payloads, []);
     persisted = { archivedFilter: 'show' };
     await sleep(700);
-    assert.equal(calls, 0);
+    assert.deepEqual(payloads, []);
     c.setTerm('leak');
     await sleep(100);
-    assert.equal(calls, 0);
+    assert.deepEqual(payloads, []);
     await c.submit();
-    assert.equal(calls, 1);
+    assert.deepEqual(payloads, [['s2']]);
     assert.deepEqual(c.getState().rows.map(r => r.id), ['s1']);
     dispose();
   } finally {
@@ -316,7 +333,7 @@ test('archived title matches rank after non-archived content, even when newer', 
       { id: 's1', title: 'leak archive', updatedAt: 99, retainedBy: {} },
       { id: 's2', title: 'unrelated', updatedAt: 1, retainedBy: {} },
     ]);
-    const workspaces = { list: { getSnapshot: () => ({ items: [], archivedSessionIds: ['s1'], pinnedSessionIds: [] }) } };
+    const workspaces = { list: { getSnapshot: () => ({ items: [], archivedSessionIds: ['s1'], pinnedSessionIds: [], phase: 'ready', state: 'idle' }) } };
     const dispose = createSearchGlobal(ctxOf(sessions, workspaces), {
       React, t, openFind: async () => {},
       scanGlobal: async ({ onHit }) => { onHit({ sessionId: 's2', snippet: 'late content hit' }); },
@@ -352,7 +369,7 @@ test('rename repaints without resubmitting (same membership, no refresh call)', 
     byId: { s1: { id: 's1', title: 'leak old', updatedAt: 5, retainedBy: {} } },
     ids: ['s1'],
   });
-  const workspaces = observableStore({ items: [], archivedSessionIds: [], pinnedSessionIds: [] });
+  const workspaces = observableStore({ items: [], archivedSessionIds: [], pinnedSessionIds: [], phase: 'ready', state: 'idle' });
   let scans = 0;
   const dispose = createSearchGlobal(ctxOf(sessions, workspaces), {
     React, t, openFind: async () => {},
@@ -383,7 +400,7 @@ test('recency/order change without membership change repaints without resubmitti
     },
     ids: ['s1', 's2'],
   });
-  const workspaces = observableStore({ items: [], archivedSessionIds: [], pinnedSessionIds: [] });
+  const workspaces = observableStore({ items: [], archivedSessionIds: [], pinnedSessionIds: [], phase: 'ready', state: 'idle' });
   let scans = 0;
   const dispose = createSearchGlobal(ctxOf(sessions, workspaces), {
     React, t, openFind: async () => {},
@@ -408,31 +425,27 @@ test('recency/order change without membership change repaints without resubmitti
   }
 });
 
-test('archive by another session resubmits while submitted', async () => {
+test('archive by another session resubmits only the remaining eligible IDs', async () => {
   const createSearchGlobal = load();
-  let archived = [];
-  const sessions = observableStore({
-    byId: { s1: { id: 's1', title: 'leak', updatedAt: 1, retainedBy: {} } },
-    ids: ['s1'],
-  });
-  const workspaces = observableStore({ items: [], archivedSessionIds: [], pinnedSessionIds: [] });
-  workspaces.list.getSnapshot = () => ({ items: [], archivedSessionIds: archived, pinnedSessionIds: [] });
-  let scans = 0;
+  const sessions = sessionsOf([
+    { id: 's1', title: 'leak', updatedAt: 1, retainedBy: {} },
+    { id: 's2', title: 'unrelated', updatedAt: 2, retainedBy: {} },
+  ]);
+  const snapshot = (archivedSessionIds) => ({ items: [], archivedSessionIds, pinnedSessionIds: [], phase: 'ready', state: 'idle' });
+  const workspaces = observableStore(snapshot([]));
+  const payloads = [];
   const dispose = createSearchGlobal(ctxOf(sessions, workspaces), {
     React, t, openFind: async () => {},
-    scanGlobal: async () => { scans++; },
+    scanGlobal: async ({ ids }) => { payloads.push([...ids]); },
   });
   try {
     const c = dispose.controller;
     await c.submit('leak');
-    assert.equal(scans, 1);
+    assert.deepEqual(payloads, [['s1', 's2']]);
     assert.deepEqual(c.getState().rows.map(r => r.id), ['s1']);
-    archived = ['s1'];
-    sessions._set({
-      byId: { s1: { id: 's1', title: 'leak', updatedAt: 1, retainedBy: {} } },
-      ids: ['s1'],
-    });
-    assert.equal(scans, 2);
+    workspaces._set(snapshot(['s1']));
+    await tick();
+    assert.deepEqual(payloads, [['s1', 's2'], ['s2']]);
     assert.deepEqual(c.getState().rows.map(r => r.id), []);
   } finally {
     dispose();
@@ -442,7 +455,7 @@ test('archive by another session resubmits while submitted', async () => {
 test('store subscriptions are held only while submitted', async () => {
   const createSearchGlobal = load();
   const sessions = observableStore({ byId: {}, ids: [] });
-  const workspaces = observableStore({ items: [], archivedSessionIds: [], pinnedSessionIds: [] });
+  const workspaces = observableStore({ items: [], archivedSessionIds: [], pinnedSessionIds: [], phase: 'ready', state: 'idle' });
   const dispose = createSearchGlobal(ctxOf(sessions, workspaces), {
     React, t, openFind: async () => {},
     scanGlobal: async () => {},
@@ -511,14 +524,32 @@ test('query is sanitized: NUL stripped, 500 units, no split surrogate', async ()
   dispose();
 });
 
-test('content hit for a session missing from the list is skipped', async () => {
+test('content hit for a session removed from the list after submission is skipped', async () => {
   const createSearchGlobal = load();
-  const dispose = createSearchGlobal(noDocCtx, {
+  let snapshot = { byId: { gone: { id: 'gone', title: 'unrelated', updatedAt: 1 } }, ids: ['gone'] };
+  const sessions = { list: { getSnapshot: () => snapshot } };
+  let finish;
+  const gate = new Promise(resolve => { finish = resolve; });
+  const payloads = [];
+  const dispose = createSearchGlobal(ctxOf(sessions), {
     React, t, openFind: async () => {},
-    scanGlobal: async ({ onHit }) => { onHit({ sessionId: 'ghost', snippet: 'x' }); },
+    scanGlobal: async ({ ids, onHit }) => {
+      payloads.push([...ids]);
+      await gate;
+      for (const id of ids) onHit({ sessionId: id, snippet: 'body hit' });
+    },
   });
-  const c = dispose.controller;
-  await c.submit('leak');
-  assert.deepEqual(c.getState().rows, []);
-  dispose();
+  try {
+    const c = dispose.controller;
+    const pending = c.submit('leak');
+    await tick();
+    assert.deepEqual(payloads, [['gone']]);
+    snapshot = { byId: {}, ids: [] };
+    finish();
+    await pending;
+    assert.deepEqual(c.getState().rows, []);
+  } finally {
+    finish();
+    dispose();
+  }
 });

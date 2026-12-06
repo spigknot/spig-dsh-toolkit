@@ -265,7 +265,7 @@ window.__SPIG_FIXTURE__ = ${payload};
     } },
   };
   var workspacesStub = { list: { getSnapshot: function () {
-    return { items: [], archivedSessionIds: F.archivedIds || [] };
+    return { items: [], archivedSessionIds: F.archivedIds || [], phase: 'ready', state: 'idle' };
   } } };
   var uiConversationStub = { binding: function (sessionBinding) {
     // Resolve the snapshot for the REQUESTED session (like the native
@@ -654,12 +654,18 @@ window.__SPIG_FIXTURE__ = ${payload};
         wrapperStillMounted = !!document.querySelector('[data-spig-global-search="true"]');
       }
 
-      // Archived parity: grayed row + refused open (filter show).
+      // In show, body results must exclude the archived session even though
+      // its title can still match a separate local title query.
       try { window.localStorage.setItem('dsh.workspace.view.v5', JSON.stringify({ archivedFilter: 'show' })); } catch (e) {}
       F.archivedIds = [F.archivedSessionId];
+      var beforeArchivedScan = transportLog.length;
       controller.setTerm(F.term);
       await controller.submit();
       await sleep(500);
+      var archivedBodyRows = controller.getState().rows.map(function (r) { return r.id; });
+      var archivedScanKeys = transportLog.slice(beforeArchivedScan).filter(function (e) { return e.method === 'spig-search.scanGlobal'; }).map(function (e) { return e.key; });
+      controller.setTerm(F.archivedTitleTerm);
+      await sleep(50);
       var archivedLabels = Array.prototype.slice.call(document.querySelectorAll('[data-spig-global-search="true"] li button')).map(function (b) { return b.textContent; });
       var showFindBeforeArchived = showFindCalls.length;
       var archivedOpenResult = await controller.open(F.archivedSessionId);
@@ -757,6 +763,8 @@ window.__SPIG_FIXTURE__ = ${payload};
         highlightsAfterFindDispose: highlightsAfterFindDispose,
         termAfterEscape: termAfterEscape,
         wrapperStillMounted: wrapperStillMounted,
+        archivedBodyRows: archivedBodyRows,
+        archivedScanKeys: archivedScanKeys,
         archivedLabels: archivedLabels,
         archivedOpenResult: archivedOpenResult,
         archivedError: archivedError,
@@ -876,7 +884,16 @@ if (executable) {
     const { createSessionSearchHost } = await import('../src/components/session-search/runtime.js');
     const queryLib = requireDsh(dshQuery);
     assert.equal(typeof queryLib.buildSessionEventRecords, 'function', 'native classifier must exist');
-    const host = createSessionSearchHost({ sessionQuery: nativeQuery, buildSessionEventRecords: queryLib.buildSessionEventRecords });
+    // The Host collects its real query pages before browser playback. No
+    // fixture ID is archived during collection; the later UI-only archive
+    // scenario mutates the separate browser snapshot.
+    const archivedSessionIds = Object.freeze([]);
+    const workspaceRegistry = Object.freeze({ get archivedSessionIds() { return archivedSessionIds; } });
+    const host = createSessionSearchHost({
+      sessionQuery: nativeQuery,
+      workspaceRegistry,
+      buildSessionEventRecords: queryLib.buildSessionEventRecords,
+    });
 
     const browserPeer = { principal: { kind: 'owner' } };
     const routes = new Map();
@@ -918,8 +935,9 @@ if (executable) {
       }
       return pages;
     }
-    let globalPages;
-    globalPages = await collectPages('spig-search.scanGlobal', { ids: fixtureIds, term: TERM });
+    const globalPages = await collectPages('spig-search.scanGlobal', { ids: fixtureIds, term: TERM });
+    const eligibleAfterArchive = fixtureIds.filter(id => id !== fixtureIds[1]);
+    const filteredGlobalPages = await collectPages('spig-search.scanGlobal', { ids: eligibleAfterArchive, term: TERM });
     const flat = globalPages.flatMap((p) => p.items);
     assert.equal(new Set(flat.map((h) => h.sessionId)).size, 2, `expected hits in both fixture sessions: ${JSON.stringify(flat)}`);
     assert.ok(flat.every((h) => typeof h.snippet === 'string' && h.snippet.includes(TERM)), 'snippets must contain the term');
@@ -928,7 +946,7 @@ if (executable) {
       sessionPages[id] = await collectPages('spig-search.scanSession', { sessionId: id, term: TERM, limit: 100 });
     }
     // Cursor-chain integrity (opaque cursors, explicit termination).
-    for (const pages of [...Object.values(sessionPages), globalPages]) {
+    for (const pages of [...Object.values(sessionPages), globalPages, filteredGlobalPages]) {
       for (let i = 0; i < pages.length; i++) {
         if (i + 1 < pages.length) assert.equal(typeof pages[i].nextCursor, 'string', 'paged results must chain opaque cursors');
         else assert.equal(pages[i].nextCursor ?? null, null, 'last page must terminate the chain');
@@ -996,13 +1014,17 @@ if (executable) {
       sessionsById[handle.id] = ordered;
     }
     assert.ok(globalPages.length && globalPages[globalPages.length - 1].complete === true, 'global scan must terminate with complete:true');
-    const streams = { [`spig-search.scanGlobal|${fixtureIds.join(',')}|${TERM}`]: globalPages };
+    const streams = {
+      [`spig-search.scanGlobal|${fixtureIds.join(',')}|${TERM}`]: globalPages,
+      [`spig-search.scanGlobal|${eligibleAfterArchive.join(',')}|${TERM}`]: filteredGlobalPages,
+    };
     for (const id of fixtureIds) streams[`spig-search.scanSession|${id}|${TERM}`] = sessionPages[id];
 
     const harnessFixture = {
       sessions: sessionsById, sessionsMeta, lots, streams,
       archivedIds: [], archivedSessionId: fixtureIds[1], probeSessionId: 'spig-search-probe-missing',
       triggerSessionId: fixtureIds[1], abortSessionId: fixtureIds[0], term: TERM,
+      archivedTitleTerm: sessionsMeta.find(({ id }) => id === fixtureIds[1]).title,
     };
     assertNoScriptCloser(JSON.stringify(harnessFixture), 'harness payload');
     const html = buildHarnessHtml({
@@ -1078,7 +1100,11 @@ if (executable) {
     assert.equal(browser.highlightsAfterFindDispose, 0, 'find dispose must clear highlights');
     assert.equal(browser.termAfterEscape, '', 'Escape must clear the query');
     assert.equal(browser.wrapperStillMounted, true, 'Escape must not unmount the replacement');
-    assert.ok(browser.archivedLabels.some((l) => String(l).includes('Arquivado')), 'archived row must render grayed (UX)');
+    assert.deepEqual(browser.archivedBodyRows, eligibleAfterArchive, 'archived body must not create a row in show');
+    assert.ok(browser.archivedScanKeys.length > 0, 'eligible bodies still reach the Host in show');
+    assert.ok(browser.archivedScanKeys.every(key => key === `spig-search.scanGlobal|${eligibleAfterArchive.join(',')}|${TERM}`),
+      'show must not send the archived ID in the global payload');
+    assert.ok(browser.archivedLabels.some((l) => String(l).includes('Arquivado')), 'archived title row must render grayed (UX)');
     assert.equal(browser.archivedOpenResult, false, 'archived sessions must refuse to open');
     assert.ok(String(browser.archivedError).length > 0, 'refusal must surface the native message');
     assert.equal(browser.archivedShowFindSilent, true, 'refused opens must never reach showFind');

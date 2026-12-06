@@ -58,6 +58,10 @@ if (executable) {
       async filterSessions() { return []; },
     });
     ctx.reflect.provide('sessionQuery', native);
+    // Doubles for business data; actual Cordis tracks provision/removal.
+    const archivedSessionIds = Object.freeze([]);
+    const workspaceRegistry = Object.freeze({ get archivedSessionIds() { return archivedSessionIds; } });
+    ctx.reflect.provide('workspaceRegistry', workspaceRegistry);
     let starts = 0, stops = 0, consume;
     await mount({ name: 'existing-session-query-consumer', inject: ['sessionQuery'], apply(child) {
       starts++;
@@ -135,6 +139,11 @@ if (executable) {
 
     // A Cordis fiber waiting for a required service exists but is NOT active.
     const bare = new Context();
+    function provideWorkspaceRegistry() {
+      return bare.plugin({ name: 'test:workspace-registry-provider', apply(pCtx) {
+        pCtx.reflect.provide('workspaceRegistry', workspaceRegistry);
+      } });
+    }
     const bareRoutes = new Map();
     bare.reflect.provide('connection', { fetch: { register(route) {
       bareRoutes.set(route.path, route);
@@ -156,15 +165,16 @@ if (executable) {
       assert.equal(result.ok, true, JSON.stringify(result));
       return result.value.component;
     }
-    // No sessionQuery service here: the search fork waits for its injection.
+    // Neither sessionQuery nor workspaceRegistry is present in this scope yet.
     const waiting = await bareRpc({ id: 'session-search', enabled: true });
     assert.equal(waiting.enabled, true);
     assert.equal(waiting.state, 'waiting', 'pending injection reports explicit waiting state');
     assert.ok(searchRoutes.every((route) => !bareRoutes.has(route)));
     assert.equal(waiting.active, false, 'a pending injection must not be reported as active');
 
-    // Open the SSE status stream before injecting sessionQuery: activation must push spontaneously.
+    // Open SSE before late provision: activation/removal must push spontaneously.
     const sseAbort = new AbortController();
+    t.after(() => sseAbort.abort());
     const sseRoute = bareRoutes.get('/api/spig-toolkit.events');
     assert.equal(sseRoute.requestBody, 'buffered', 'GET routes under DSH /api bridge must declare requestBody=buffered');
     const sseRes = await sseRoute.fetch(new Request('http://offline.invalid/api/spig-toolkit.events', { signal: sseAbort.signal }));
@@ -184,19 +194,34 @@ if (executable) {
     const initialPush = await readEvent();
     assert.equal(initialPush.components.find((c) => c.id === 'session-search').state, 'waiting');
 
-    const sqFork = bare.plugin({ name: 'test:session-query-provider', apply(pCtx) { pCtx.reflect.provide('sessionQuery', native); } });
-    await t.waitFor(() => assert.ok(searchRoutes.every((route) => bareRoutes.has(route))), { timeout: 3000, interval: 10 });
-    const activePush = await readEvent();
-    assert.ok(activePush.revision > initialPush.revision, 'late activation bumps revision');
-    assert.equal(activePush.components.find((c) => c.id === 'session-search').active, true);
-    assert.equal(activePush.components.find((c) => c.id === 'session-search').state, 'active');
+    let revision = initialPush.revision;
+    async function assertSearchTransition(active, reason) {
+      await t.waitFor(() => {
+        assert.ok(searchRoutes.every(route => bareRoutes.has(route) === active), reason);
+      }, { timeout: 3000, interval: 10 });
+      const push = await readEvent();
+      assert.ok(push.revision > revision, reason);
+      revision = push.revision;
+      const search = push.components.find(c => c.id === 'session-search');
+      assert.deepEqual([search.enabled, search.active, search.state], [true, active, active ? 'active' : 'waiting'], reason);
+    }
 
-    // Removing sessionQuery spontaneously pushes transition back to waiting.
+    const sqFork = bare.plugin({ name: 'test:session-query-provider', apply(pCtx) { pCtx.reflect.provide('sessionQuery', native); } });
+    await sqFork.await();
+    assert.ok(searchRoutes.every(route => !bareRoutes.has(route)), 'sessionQuery alone must not mount Search');
+    const wrFork = provideWorkspaceRegistry();
+    await assertSearchTransition(true, 'late workspaceRegistry provision activates Search');
+
+    await wrFork.dispose();
+    await assertSearchTransition(false, 'workspaceRegistry removal withdraws routes and returns to waiting');
+    assert.equal(bare.get('sessionQuery').probe(), 'existing query', 'workspaceRegistry removal leaves sessionQuery available');
+
+    const remountedRegistry = provideWorkspaceRegistry();
+    await assertSearchTransition(true, 'restoring workspaceRegistry reactivates Search');
     await sqFork.dispose();
-    const inactivePush = await readEvent();
-    assert.ok(inactivePush.revision > activePush.revision, 'dependency removal bumps revision');
-    assert.equal(inactivePush.components.find((c) => c.id === 'session-search').active, false);
-    assert.equal(inactivePush.components.find((c) => c.id === 'session-search').state, 'waiting');
+    await assertSearchTransition(false, 'sessionQuery removal also withdraws routes and returns to waiting');
+    assert.deepEqual(bare.get('workspaceRegistry').archivedSessionIds, [], 'sessionQuery removal leaves workspaceRegistry available');
+    await remountedRegistry.dispose();
     sseAbort.abort();
     await reader.cancel();
 

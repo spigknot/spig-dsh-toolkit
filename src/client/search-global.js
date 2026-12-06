@@ -20,10 +20,11 @@
  *     in the chat — never force a nonexistent match. The optional signal is a
  *     navigation-generation signal the integration invalidates on
  *     edit/close/toggle; this module aborts it on edit/dispose.
- *   - `scanGlobal({ ids, term, signal, onHit })`: async content search owned
- *     by the integration. `ids` are the currently visible candidate session
- *     ids. `signal` is a REAL `AbortController` signal. `onHit` streams
- *     `{ sessionId, snippet }` pairs (the installed shape is
+ *   - `scanGlobal({ ids, term, signal, onHit, canRequestPage })`: async content
+ *     search owned by the integration. `ids` are eligible body candidates,
+ *     and `canRequestPage` revalidates the batch before every RPC. `signal`
+ *     is an `AbortController` signal. `onHit` streams `{ sessionId, snippet }`
+ *     pairs (the installed shape is
  *     `SessionSearchResultItem = { sessionId, snippet }`; snippets already
  *     truncated to 240 code points upstream and re-truncated here). A
   *     driver-side partial failure (`code: 'search/partial'`, `count: N`)
@@ -135,7 +136,7 @@ function createSearchGlobal(ctx, deps) {
     submittedTerm: null,
     status: 'idle', // idle | searching | done | error
     content: [], // arrival order: [{ sessionId, snippet }]
-    contentById: {},
+    contentById: Object.create(null),
     error: '',
     warning: '',
     requestId: 0,
@@ -184,9 +185,20 @@ function createSearchGlobal(ctx, deps) {
     var byId = (sessions && sessions.byId && typeof sessions.byId === 'object') ? sessions.byId : {};
     var ids = (sessions && Array.isArray(sessions.ids)) ? sessions.ids : Object.keys(byId);
     var items = (workspaces && Array.isArray(workspaces.items)) ? workspaces.items : [];
-    var archivedList = (workspaces && Array.isArray(workspaces.archivedSessionIds)) ? workspaces.archivedSessionIds : [];
-    var archived = {};
-    for (var i = 0; i < archivedList.length; i++) archived[archivedList[i]] = true;
+    var archived = Object.create(null);
+    var archiveKnown = false;
+    var archiveReady = false;
+    try {
+      var archivedList = workspaces && workspaces.archivedSessionIds;
+      if (workspaces && workspaces.phase === 'ready' && Array.isArray(archivedList)) {
+        archiveKnown = true;
+        for (var id of archivedList) {
+          if (typeof id !== 'string' || id.length === 0) { archiveKnown = false; break; }
+          archived[id] = true;
+        }
+        archiveReady = archiveKnown && workspaces.state === 'idle';
+      }
+    } catch (_e) { archiveKnown = false; }
     var current = null;
     try {
       var rows = Object.values(byId);
@@ -201,7 +213,8 @@ function createSearchGlobal(ctx, deps) {
         if (typeof u === 'number' && u > maxUpdated) maxUpdated = u;
       }
     } catch (_e) {}
-    return { byId: byId, ids: ids, items: items, archived: archived, current: current, maxUpdated: maxUpdated };
+    return { byId: byId, ids: ids, items: items, archived: archived, archiveKnown: archiveKnown,
+      archiveReady: archiveReady, current: current, maxUpdated: maxUpdated };
   }
 
   function readFilter() {
@@ -229,7 +242,7 @@ function createSearchGlobal(ctx, deps) {
   // Titles, order and recency are deliberately EXCLUDED: a rename or a pure
   // reorder must repaint WITHOUT a resubmit.
   function memberKeyOf(snap, filter) {
-    return filter + '|' + snap.ids.slice().sort().join(',') + '|' + Object.keys(snap.archived).sort().join(',');
+    return JSON.stringify([filter, snap.archiveReady, snap.archiveKnown, snap.ids.slice().sort(), Object.keys(snap.archived).sort()]);
   }
 
   function sameIdSet(a, b) {
@@ -276,7 +289,7 @@ function createSearchGlobal(ctx, deps) {
   // Live catalog/filter tracking WITHOUT polling: the same snapshot
   // authorities the views use, observed through their own subscribe().
   // Held ONLY while a search is submitted; a term-less state only repaints.
-  function subscribeStores(snap) {
+  function subscribeStores() {
     if (state.disposed || state.subs.length > 0) return;
     var sessions = null;
     var workspaces = null;
@@ -298,7 +311,6 @@ function createSearchGlobal(ctx, deps) {
         if (sub !== undefined) state.subs.push(sub);
       } catch (_e) { /* a store without subscribe: syncExternal still covers it */ }
     }
-    state.memberKey = memberKeyOf(snap, state.filter);
   }
 
   function onStoreChange() {
@@ -325,6 +337,7 @@ function createSearchGlobal(ctx, deps) {
     if (summary.origin === 'subagent') return false;
     if (summary.blank && summary.id !== snap.current) return false;
     if (filter === 'show') return true;
+    if (!snap.archiveKnown) return false;
     if (filter === 'only') return snap.archived[summary.id] === true;
     return snap.archived[summary.id] !== true;
   }
@@ -396,13 +409,21 @@ function createSearchGlobal(ctx, deps) {
     return out;
   }
 
-  function collectIds(snap) {
-    var ids = [];
-    for (var i = 0; i < snap.ids.length; i++) {
-      var summary = snap.byId[snap.ids[i]];
-      if (summary && sessionVisible(summary, snap, state.filter)) ids.push(snap.ids[i]);
-    }
-    return ids;
+  function bodyEligible(id, snap, filter) {
+    return snap.archiveReady && filter !== 'only' && snap.archived[id] !== true
+      && sessionVisible(snap.byId[id], snap, filter);
+  }
+
+  function collectBodyIds(snap, filter) {
+    return snap.ids.filter(function (id) { return bodyEligible(id, snap, filter); });
+  }
+
+  function pruneHits(snap, filter) {
+    state.content = state.content.filter(function (hit) {
+      if (bodyEligible(hit.sessionId, snap, filter)) return true;
+      delete state.contentById[hit.sessionId];
+      return false;
+    });
   }
 
   /* ---------------- scan lifecycle (Enter-only authorization) ---------------- */
@@ -423,10 +444,8 @@ function createSearchGlobal(ctx, deps) {
     if (req !== state.requestId || state.disposed || !state.scan) return false;
     if (state.scan.controller.signal.aborted) return false;
     if (!hit || typeof hit.sessionId !== 'string' || !hit.sessionId) return false;
-    if (state.contentById[hit.sessionId]) return false;
-    // Stored raw on purpose: no snapshot re-read per hit. Fresh snapshots
-    // are applied at render, so unarchives/catalog changes that land before
-    // OR after arrival are honored without losing rows.
+    if (!state.scan.ids.has(hit.sessionId) || state.contentById[hit.sessionId]) return false;
+    if (!bodyEligible(hit.sessionId, readSnapshots(), readFilter())) return false;
     var entry = { sessionId: hit.sessionId, snippet: truncateSnippet(hit.snippet) };
     state.contentById[hit.sessionId] = entry;
     state.content.push(entry);
@@ -454,10 +473,24 @@ function createSearchGlobal(ctx, deps) {
     state.filter = readFilter();
     state.sig = signatureOf(snap, state.filter);
     state.content = [];
-    state.contentById = {};
+    state.contentById = Object.create(null);
     state.warning = '';
     state.limit = PAGE_SIZE;
-    subscribeStores(snap);
+    state.memberKey = memberKeyOf(snap, state.filter);
+    subscribeStores();
+    if (state.filter === 'only') {
+      setStatus('done', '');
+      return snapshot();
+    }
+    if (!snap.archiveReady) {
+      setStatus('error', L('Estado de arquivamento indisponível.', 'Archive state unavailable.'));
+      return snapshot();
+    }
+    var ids = collectBodyIds(snap, state.filter);
+    if (ids.length === 0) {
+      setStatus('done', '');
+      return snapshot();
+    }
     var controller;
     try {
       controller = new AbortController();
@@ -465,11 +498,16 @@ function createSearchGlobal(ctx, deps) {
       setStatus('error', L('Busca indisponível neste ambiente.', 'Search unavailable in this environment.'));
       return snapshot();
     }
-    state.scan = { controller: controller, req: req };
+    state.scan = { controller: controller, req: req, ids: new Set(ids) };
     setStatus('searching', '');
     try {
       await scanGlobal({
-        ids: collectIds(snap),
+        ids: ids,
+        canRequestPage: function (group) {
+          var current = readSnapshots();
+          var filter = readFilter();
+          return group.every(function (id) { return bodyEligible(id, current, filter); });
+        },
         term: state.submittedTerm,
         signal: controller.signal,
         onHit: function (hit) { addHit(hit, req); },
@@ -517,7 +555,7 @@ function createSearchGlobal(ctx, deps) {
       abortScan();
       unsubscribeStores();
       state.content = [];
-      state.contentById = {};
+      state.contentById = Object.create(null);
       state.submittedTerm = null;
       state.memberKey = '';
       state.warning = '';
@@ -539,7 +577,7 @@ function createSearchGlobal(ctx, deps) {
     abortScan();
     unsubscribeStores();
     state.content = [];
-    state.contentById = {};
+    state.contentById = Object.create(null);
     state.submittedTerm = null;
     state.memberKey = '';
     state.warning = '';
@@ -597,12 +635,13 @@ function createSearchGlobal(ctx, deps) {
     var summary = snap.byId[sessionId];
     if (!summary) return false;
     // Archived opening restriction (native parity): refuse, do not navigate.
-    if (snap.archived[sessionId] === true) {
+    if (snap.archiveKnown && snap.archived[sessionId] === true) {
       setStatus('error', L(
         'As sessões arquivadas não podem ser abertas. Desarquive-o para visualizar.',
         'Archived sessions cannot be opened. Unarchive it to view.'));
       return false;
     }
+    if (!snap.archiveReady) return false;
     var navController = null;
     try { navController = new AbortController(); } catch (_e) { navController = null; }
     if (navController) {
@@ -627,11 +666,11 @@ function createSearchGlobal(ctx, deps) {
   }
 
   function visibleRows() {
-    // Recomputed here (render time), never per-hit: raw stored content +
-    // fresh snapshots + the live filter, so unarchives/catalog changes that
-    // land before OR after arrival are honored without losing rows.
+    // Drop stale hits, not just their rendered rows: unarchiving must not
+    // resurrect cached text. This also covers snapshots ahead of notification.
     var snap = readSnapshots();
     state.filter = readFilter();
+    pruneHits(snap, state.filter);
     var membership = {};
     for (var w = 0; w < snap.items.length; w++) {
       var ws = snap.items[w];
@@ -662,7 +701,7 @@ function createSearchGlobal(ctx, deps) {
           title: typeof summary.title === 'string' ? summary.title.trim() : '',
           workspace: labelOf(summary, membership),
           snippet: hit.snippet,
-          archived: snap.archived[hit.sessionId] === true,
+          archived: false,
         });
       }
     }
@@ -696,25 +735,18 @@ function createSearchGlobal(ctx, deps) {
         }));
       }
     }
-    for (i = 0; i < contentOnly.length; i++) {
-      row = contentOnly[i];
-      if (!row.archived) pushRow(row);
-    }
+    for (i = 0; i < contentOnly.length; i++) pushRow(contentOnly[i]);
     for (i = 0; i < local.length; i++) {
       row = local[i];
       if (snap.archived[row.id]) {
-        pushRow(withSnippet({
+        pushRow({
           id: row.id,
           title: row.title,
           workspace: row.workspace,
           snippet: undefined,
           archived: true,
-        }));
+        });
       }
-    }
-    for (i = 0; i < contentOnly.length; i++) {
-      row = contentOnly[i];
-      if (row.archived) pushRow(row);
     }
     return rows;
   }

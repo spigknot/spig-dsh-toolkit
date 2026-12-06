@@ -10,7 +10,6 @@ import {
   scanSessionRecords,
 } from './scan.js';
 import { SCAN_GLOBAL_METHOD, SCAN_SESSION_METHOD, registerSessionSearchRpc } from './rpc.js';
-import { defaultTrashPath, readHiddenSessionIds } from '../../core/trash-registry.js';
 
 /**
  * Host runtime for the session-search component.
@@ -29,7 +28,6 @@ import { defaultTrashPath, readHiddenSessionIds } from '../../core/trash-registr
 export const SCAN_TIME_BUDGET_MS = 1500;
 export const SCAN_GLOBAL_MAX_SESSIONS_PER_CALL = 25;
 
-const EMPTY_SET = new Set();
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 function throwIfClientAborted(signal) {
@@ -53,13 +51,15 @@ function mapObservationError(sessionId, error, signal) {
 }
 
 export const SEARCH_QUERY_VERSION = 2;
+// Global cursor indices now address the immutable request, not a filtered list.
+const GLOBAL_CURSOR_VERSION = 3;
 
 export function fingerprintSessionRequest({ sessionId, term }) {
   return requestFingerprint({ v: SEARCH_QUERY_VERSION, endpoint: SCAN_SESSION_METHOD, sessionId, term });
 }
 
 export function fingerprintGlobalRequest({ ids, term }) {
-  return requestFingerprint({ v: SEARCH_QUERY_VERSION, endpoint: SCAN_GLOBAL_METHOD, ids, term });
+  return requestFingerprint({ v: GLOBAL_CURSOR_VERSION, endpoint: SCAN_GLOBAL_METHOD, ids, term });
 }
 
 /**
@@ -95,16 +95,39 @@ export function recordsFromObservation(sessionId, events, buildSessionEventRecor
 
 export function createSessionSearchHost({
   sessionQuery,
+  workspaceRegistry,
   buildSessionEventRecords,
   timeBudgetMs = SCAN_TIME_BUDGET_MS,
   maxSessionsPerCall = SCAN_GLOBAL_MAX_SESSIONS_PER_CALL,
   now = () => Date.now(),
   lifetimeSignal,
-  hiddenSessionIds = () => EMPTY_SET,
 } = {}) {
-  const isHidden = (id) => {
-    try { return hiddenSessionIds()?.has?.(id) === true; } catch { return false; }
-  };
+  let frozenArchiveIds;
+  let frozenArchiveSet;
+  function readArchived() {
+    try {
+      const ids = workspaceRegistry?.archivedSessionIds;
+      if (ids !== undefined && ids === frozenArchiveIds) return frozenArchiveSet;
+      if (!Array.isArray(ids)) throw new TypeError('expected archive id array');
+      const archived = new Set();
+      for (const id of ids) {
+        if (typeof id !== 'string' || id.length === 0) throw new TypeError('invalid archive id');
+        archived.add(id);
+      }
+      if (Object.isFrozen(ids)) {
+        frozenArchiveIds = ids;
+        frozenArchiveSet = archived;
+      }
+      return archived;
+    } catch {
+      throw new SearchError('search/unavailable', 'the native archive state is unavailable', { systemic: true });
+    }
+  }
+  function requireUnarchived(id) {
+    if (readArchived().has(id)) {
+      throw new SearchError('search/not-found', `session "${id}" was not found`);
+    }
+  }
   if (!sessionQuery || typeof sessionQuery.observeSession !== 'function') {
     throw new Error('session-search requires the native sessionQuery service');
   }
@@ -151,14 +174,12 @@ export function createSessionSearchHost({
     const resume = payload.cursor === undefined ? null : decodeCursor(payload.cursor, fingerprint);
     const pattern = compileSearchQuery(term);
     const combined = combine(signal);
-    throwIfClientAborted(signal);
-    // Archive Manager trash: hidden sessions are never opened by search.
-    if (isHidden(payload.sessionId)) {
-      throw new SearchError('search/not-found', `session "${payload.sessionId}" was not found`);
-    }
+    throwIfClientAborted(combined);
+    requireUnarchived(payload.sessionId);
     const observation = await observe(payload.sessionId, combined);
     try {
-      throwIfClientAborted(signal);
+      throwIfClientAborted(combined);
+      requireUnarchived(payload.sessionId);
       const records = recordsAt(payload.sessionId, observation);
       const { items, nextResume } = await scanSessionRecords(records, {
         pattern,
@@ -167,6 +188,8 @@ export function createSessionSearchHost({
         signal: combined,
         deadlineMs: now() + timeBudgetMs,
       });
+      throwIfClientAborted(combined);
+      requireUnarchived(payload.sessionId);
       return {
         items,
         ...(nextResume ? { nextCursor: encodeCursor({ fp: fingerprint, ...nextResume }) } : {}),
@@ -176,7 +199,8 @@ export function createSessionSearchHost({
     }
   }
 
-  async function eligibleGlobalSessions(ids, signal) {
+  async function knownGlobalSessions(ids, signal) {
+    if (ids.length === 0) return new Set();
     let records;
     try {
       records = await sessionQuery.filterSessions([{ kind: 'id', values: ids }], signal);
@@ -186,20 +210,7 @@ export function createSessionSearchHost({
       }
       throw new SearchError('search/unavailable', 'the session list is unavailable');
     }
-    const byId = new Map((records ?? []).map((record) => [record?.header?.id, record]));
-    const eligible = [];
-    for (const id of ids) {
-      // Every listed session is searchable, whatever its origin: real corpora
-      // keep working conversations in delegationDepth=1 subagent sessions,
-      // and the sidebar lists them. Excluding them emptied global search
-      // while titles still matched (regression, Dec 2026).
-      const record = byId.get(id);
-      if (!record) continue;
-      // Sessions in the Archive Manager trash weigh nothing: dropped before any read.
-      if (isHidden(record.header.id)) continue;
-      eligible.push(record.header.id);
-    }
-    return eligible;
+    return new Set((records ?? []).map((record) => record?.header?.id));
   }
 
   async function scanGlobalPage(payload, signal) {
@@ -217,22 +228,16 @@ export function createSessionSearchHost({
     }
     const pattern = compileSearchQuery(term);
     const combined = combine(signal);
-    throwIfClientAborted(signal);
+    throwIfClientAborted(combined);
 
-    const eligible = await eligibleGlobalSessions(payload.ids, combined);
-    let startIndex = 0;
-    let resume = null;
-    if (cursor) {
-      const at = Number.isSafeInteger(cursor.index) ? cursor.index : 0;
-      if (eligible[at] === cursor.nextId) {
-        startIndex = at;
-        resume = cursor.resume ?? null;
-      } else {
-        const found = cursor.nextId === undefined ? -1 : eligible.indexOf(cursor.nextId);
-        startIndex = found === -1 ? Math.min(at, eligible.length) : found + (cursor.resume ? 0 : 1);
-        resume = found !== -1 ? (cursor.resume ?? null) : null;
-      }
-    }
+    // Anchor continuations to the original ordered batch, including entries
+    // that may disappear from the eligible set between calls.
+    const startIndex = cursor?.index ?? 0;
+    const resume = cursor?.resume ?? null;
+    const archivedAtStart = readArchived();
+    const candidates = payload.ids.slice(startIndex).filter(id => !archivedAtStart.has(id));
+    const known = await knownGlobalSessions(candidates, combined);
+    throwIfClientAborted(combined);
 
     const deadlineMs = now() + timeBudgetMs;
     const items = [];
@@ -240,11 +245,24 @@ export function createSessionSearchHost({
     let scanned = 0;
     let attempts = 0;
     const overBudget = () => attempts >= 1 && (attempts >= maxSessionsPerCall || now() >= deadlineMs);
+    function finish(nextIndex, nextResume = null) {
+      throwIfClientAborted(combined);
+      const archived = readArchived();
+      const complete = nextIndex >= payload.ids.length;
+      return {
+        items: items.filter(item => !archived.has(item.sessionId)),
+        scannedSessions: scanned,
+        complete,
+        unreadable: unreadable.filter(item => !archived.has(item.sessionId)),
+        ...(!complete ? { nextCursor: encodeCursor({ fp: fingerprint, index: nextIndex, ...(nextResume ? { resume: nextResume } : {}) }) } : {}),
+      };
+    }
     let index = startIndex;
-    for (; index < eligible.length; index++) {
+    for (; index < payload.ids.length; index++) {
       if (overBudget()) break;
-      throwIfClientAborted(signal);
-      const sessionId = eligible[index];
+      throwIfClientAborted(combined);
+      const sessionId = payload.ids[index];
+      if (!known.has(sessionId) || readArchived().has(sessionId)) continue;
       const sessionResume = index === startIndex ? resume : null;
       if (sessionResume === null) attempts += 1;
       let observation;
@@ -257,6 +275,8 @@ export function createSessionSearchHost({
         continue;
       }
       try {
+        throwIfClientAborted(combined);
+        if (readArchived().has(sessionId)) continue;
         const records = recordsAt(sessionId, observation);
         const page = await scanSessionRecords(records, {
           pattern,
@@ -265,27 +285,14 @@ export function createSessionSearchHost({
           signal: combined,
           deadlineMs,
         });
+        throwIfClientAborted(combined);
+        if (readArchived().has(sessionId)) continue;
         scanned += 1;
         if (page.items.length > 0) {
           items.push({ sessionId, snippet: page.items[0].snippet });
-          if (items.length >= limit) {
-            const done = index + 1 >= eligible.length;
-            return {
-              items,
-              scannedSessions: scanned,
-              complete: done,
-              unreadable,
-              ...(!done ? { nextCursor: encodeCursor({ fp: fingerprint, index: index + 1, nextId: sessionId }) } : {}),
-            };
-          }
+          if (items.length >= limit) return finish(index + 1);
         } else if (page.nextResume) {
-          return {
-            items,
-            scannedSessions: scanned,
-            complete: false,
-            unreadable,
-            nextCursor: encodeCursor({ fp: fingerprint, index, nextId: sessionId, resume: page.nextResume }),
-          };
+          return finish(index, page.nextResume);
         }
       } catch (error) {
         if (signal?.aborted === true || combined?.aborted === true || error?.name === 'AbortError'
@@ -307,14 +314,7 @@ export function createSessionSearchHost({
       }
       await tick();
     }
-    const complete = index >= eligible.length;
-    return {
-      items,
-      scannedSessions: scanned,
-      complete,
-      unreadable,
-      ...(!complete ? { nextCursor: encodeCursor({ fp: fingerprint, index, nextId: eligible[index - 1] }) } : {}),
-    };
+    return finish(index);
   }
 
   return { scanSessionPage, scanGlobalPage };
@@ -323,24 +323,22 @@ export function createSessionSearchHost({
 export async function installSessionSearch(ctx, overrides = {}) {
   const sessionQuery = overrides.sessionQuery ?? ctx.get('sessionQuery');
   const connection = overrides.connection ?? ctx.get('connection');
+  const workspaceRegistry = ctx.get('workspaceRegistry');
   if (!sessionQuery) throw new Error('session-search requires the native sessionQuery service');
   if (!connection) throw new Error('session-search requires the connection service');
   const queryLib = overrides.queryLib
     ?? await ctx.loader.import('@deepseek-ai/dsh-session-query');
-  const trashPath = overrides.trashPath ?? defaultTrashPath(overrides.dshHomePath);
   const lifetime = new AbortController();
   ctx.effect(() => () => {
     lifetime.abort(new Error('session-search was unloaded'));
   }, 'spig-dsh-toolkit: session-search lifetime');
   const host = createSessionSearchHost({
     sessionQuery,
+    workspaceRegistry,
     buildSessionEventRecords: queryLib.buildSessionEventRecords,
     timeBudgetMs: overrides.timeBudgetMs,
     maxSessionsPerCall: overrides.maxSessionsPerCall,
     lifetimeSignal: lifetime.signal,
-    // Read-only view of the Archive Manager trash file (no dependency on that
-    // component being mounted; a missing/corrupt file hides nothing).
-    hiddenSessionIds: overrides.hiddenSessionIds ?? (() => readHiddenSessionIds(trashPath)),
   });
   registerSessionSearchRpc(ctx, connection, host);
   return host;

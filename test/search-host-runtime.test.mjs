@@ -47,7 +47,10 @@ function classifier(sessionId, events) {
   return events.map((event) => ({ sessionId, seq: event.seq, type: event.type, surface: 'current' }));
 }
 
+const emptyWorkspaceRegistry = Object.freeze({ archivedSessionIds: Object.freeze([]) });
+
 const hostWith = (sessions, overrides = {}) => createSessionSearchHost({
+  workspaceRegistry: emptyWorkspaceRegistry,
   sessionQuery: fakeQuery({ sessions }),
   buildSessionEventRecords: classifier,
   ...overrides,
@@ -63,6 +66,7 @@ test('scanSessionPage reads one atomic observation and disposes it', async () =>
   let disposed = 0;
   const query = fakeQuery({ sessions: SESSIONS });
   const host = createSessionSearchHost({
+    workspaceRegistry: emptyWorkspaceRegistry,
     sessionQuery: {
       ...query,
       async observeSession(id, options) {
@@ -91,24 +95,24 @@ test('scanGlobalPage searches subagent origins like any other session', async ()
     sessions: SESSIONS,
     failures: { s2: Object.assign(new Error('disk gone'), { code: 'SESSION_QUERY_CORRUPT_SESSION' }) },
   });
-  const host = createSessionSearchHost({ sessionQuery: query, buildSessionEventRecords: classifier });
+  const host = createSessionSearchHost({ workspaceRegistry: emptyWorkspaceRegistry, sessionQuery: query, buildSessionEventRecords: classifier });
   const page = await host.scanGlobalPage({ ids: ['s1', 's2', 'sub', 'ghost'], term: 'storm', limit: 10 });
   assert.deepEqual(page.items.map((item) => item.sessionId), ['s1', 'sub']);
   assert.deepEqual(page.unreadable, [{ sessionId: 's2', code: 'search/unavailable' }]);
   assert.equal(page.complete, true);
 });
 
-test('trashed (hidden) sessions are skipped before any body is opened', async () => {
+test('natively archived sessions are skipped before any body is opened', async () => {
   const opened = [];
   const query = fakeQuery({ sessions: SESSIONS });
   const host = createSessionSearchHost({
+    workspaceRegistry: { archivedSessionIds: ['sub'] },
     sessionQuery: { ...query, async observeSession(id, o) { opened.push(id); return query.observeSession(id, o); } },
     buildSessionEventRecords: classifier,
-    hiddenSessionIds: () => new Set(['sub']),
   });
   const page = await host.scanGlobalPage({ ids: ['s1', 'sub'], term: 'storm', limit: 10 });
   assert.deepEqual(page.items.map((item) => item.sessionId), ['s1']);
-  assert.deepEqual(opened, ['s1'], 'the hidden body is never read');
+  assert.deepEqual(opened, ['s1'], 'the archived body is never read');
   await assert.rejects(host.scanSessionPage({ sessionId: 'sub', term: 'storm' }), (e) => e.code === 'search/not-found');
   assert.deepEqual(opened, ['s1']);
 });
@@ -200,6 +204,7 @@ test('maxSessionsPerCall bounds unreadable attempts per call and paginates all s
   const observedCalls = [];
   const base = fakeQuery({ sessions, failures });
   const host = createSessionSearchHost({
+    workspaceRegistry: emptyWorkspaceRegistry,
     sessionQuery: {
       ...base,
       async observeSession(id, opts) {
@@ -240,6 +245,7 @@ test('a localized classification error is isolated to unreadable while healthy s
   const disposed = new Map();
   const base = fakeQuery({ sessions });
   const host = createSessionSearchHost({
+    workspaceRegistry: emptyWorkspaceRegistry,
     sessionQuery: {
       ...base,
       async observeSession(id, opts) {
@@ -268,6 +274,7 @@ test('a localized classification error is isolated to unreadable while healthy s
 test('systemic observation contract failure is not masked as unreadable sessions', async () => {
   const base = fakeQuery({ sessions: SESSIONS });
   const host = createSessionSearchHost({
+    workspaceRegistry: emptyWorkspaceRegistry,
     sessionQuery: {
       ...base,
       async observeSession() {
