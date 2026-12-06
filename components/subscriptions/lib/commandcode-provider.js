@@ -15,7 +15,9 @@
  * only when the endpoint reports one). No file/env reads (never auto-reads
  * `~/.commandcode.auth.json`), no web-search/ZDR/staging hosts, no own SSE
  * parser (toolkit translators injected via `deps`), no upstream response
- * text interpolated into throws/logs, no speculative reasoning tiers.
+ * text interpolated into throws/logs. Reasoning levels come only from the
+ * client catalog's `reasoningEfforts`; a missing or malformed list publishes
+ * none.
  */
 
 import { createAggregatorAdapterClass } from './aggregator-adapter.js';
@@ -28,7 +30,7 @@ export const COMMANDCODE_API_BASE = 'https://api.commandcode.ai';
 export const COMMANDCODE_STUDIO_BASE = 'https://commandcode.ai';
 export const COMMANDCODE_STUDIO_AUTH_PATH = '/studio/auth/cli';
 
-export const COMMANDCODE_MODELS_PATH = '/provider/v1/models';
+export const COMMANDCODE_MODELS_PATH = '/provider/v1/models?view=client';
 export const COMMANDCODE_CHAT_PATH = '/provider/v1/chat/completions';
 export const COMMANDCODE_RESPONSES_PATH = '/provider/v1/responses';
 export const COMMANDCODE_MESSAGES_PATH = '/provider/v1/messages';
@@ -272,17 +274,51 @@ export function commandCodeWireFor(modelId, entry) {
  * `max_output_tokens` (when present and positive) persists as
  * `maxOutputTokens`; `maxTokens` is always the conservative DSH metadata
  * default `min(4096, contextWindow)` — never an upstream ceiling claim, only
- * so `defaultMaxTokens` is never absent. No reasoning tiers are invented.
+ * so `defaultMaxTokens` is never absent. Reasoning levels are the client
+ * view's `reasoningEfforts` only; anything else publishes none.
  */
+const COMMANDCODE_EFFORT_PATTERN = /^[a-z][a-z0-9]{0,15}$/;
+
+/**
+ * The selected level, only when this model's catalog advertised it.
+ * `off` is a chat/responses level; Messages refuses it, so that wire omits it.
+ */
+export function commandCodeWireEffort(intent, row) {
+  if (typeof intent !== 'string' || intent.length === 0) return undefined;
+  const known = row?.reasoning?.efforts;
+  if (!Array.isArray(known) || !known.some((effort) => effort?.id === intent)) return undefined;
+  if (row?.aggregatorWire === 'messages' && intent === 'off') return undefined;
+  return intent;
+}
+
+export function commandCodeReasoning(rawEfforts, ReasoningEffortId = (value) => value) {
+  if (!Array.isArray(rawEfforts) || rawEfforts.length === 0) return undefined;
+  const seen = new Set();
+  const efforts = [];
+  for (const entry of rawEfforts) {
+    if (typeof entry !== 'string' || !COMMANDCODE_EFFORT_PATTERN.test(entry) || seen.has(entry)) continue;
+    seen.add(entry);
+    efforts.push({
+      id: ReasoningEffortId(entry),
+      name: entry === 'xhigh' ? 'Extra High' : entry.charAt(0).toUpperCase() + entry.slice(1),
+    });
+  }
+  return efforts.length === 0 ? undefined : { efforts };
+}
+
 function modelEntryFromCatalog(raw) {
   if (!isRecord(raw) || typeof raw.id !== 'string' || raw.id.length === 0) return undefined;
   if (!isCommandCodeChatModelId(raw.id)) return undefined;
   const name = text(raw.name);
   const contextWindow = finiteNumber(raw.context_length);
   if (name === undefined || contextWindow === undefined || contextWindow <= 0) return undefined;
-  const publishedMax = finiteNumber(raw.max_output_tokens);
+  const publishedMax = finiteNumber(raw.max_output_tokens ?? raw.maxOutputTokens);
   const supportedEndpoints = Array.isArray(raw.supported_endpoints)
     ? raw.supported_endpoints.filter((item) => typeof item === 'string')
+    : [];
+  const reasoning = commandCodeReasoning(raw.reasoningEfforts);
+  const modalities = Array.isArray(raw.inputModalities)
+    ? raw.inputModalities.filter((item) => item === 'text' || item === 'image')
     : [];
   const wire = commandCodeWireFor(raw.id, supportedEndpoints.length === 0 ? undefined : { supportedEndpoints });
   if (wire === undefined) return undefined;
@@ -293,7 +329,9 @@ function modelEntryFromCatalog(raw) {
     maxTokens: Math.min(COMMANDCODE_MESSAGES_DEFAULT_MAX_TOKENS, contextWindow),
     ...(publishedMax === undefined || publishedMax <= 0 ? {} : { maxOutputTokens: Math.min(contextWindow, publishedMax) }),
     ...(supportedEndpoints.length === 0 ? {} : { supportedEndpoints }),
-    inputModalities: ['text'],
+    ...(reasoning === undefined ? {} : { reasoning }),
+    catalogView: 'client',
+    inputModalities: modalities.includes('image') ? ['text', 'image'] : ['text'],
     aggregatorWire: wire,
   };
 }
@@ -480,6 +518,16 @@ export const COMMANDCODE_SPEC = Object.freeze({
 export function createCommandCodeAdapterClass(deps) {
   const Base = createAggregatorAdapterClass(deps, COMMANDCODE_SPEC);
   return class CommandCodeAdapter extends Base {
+    /** One client-view fetch per account when a saved catalog predates it. */
+    async entries(account, signal, preferCached) {
+      const rows = await super.entries(account, signal, preferCached);
+      if (this.clientCatalogSeen?.has(account) || rows.length === 0 || rows.every((row) => row.catalogView === 'client')) return rows;
+      this.clientCatalogSeen ??= new Set();
+      this.clientCatalogSeen.add(account);
+      this.catalogFor(account).invalidate();
+      return super.entries(account, signal, false);
+    }
+
     /**
      * One transport attempt down the catalog-persisted `aggregatorWire`
      * (`await this.findModel(...)`; the base throws NO_ADAPTER when the
@@ -497,6 +545,7 @@ export function createCommandCodeAdapterClass(deps) {
       try {
         const row = await this.findModel(account, options.model, watchdog.signal);
         const wire = row?.aggregatorWire;
+        const effort = commandCodeWireEffort(options.reasoningEffort, row);
         const session = await this.options.tokens.session(account);
         const fetchFn = this.options.fetchFn ?? deps.proxiedFetch ?? fetch;
         const fail = (code, status) => new deps.LlmError(`commandcode API error (HTTP ${status})`, code, { status });
@@ -509,6 +558,7 @@ export function createCommandCodeAdapterClass(deps) {
               system: deps.toAnthropicSystem(options.system, resolved),
               ...(options.tools !== undefined && options.tools.length > 0 ? { tools: deps.toAnthropicTools(options.tools) } : {}),
               max_tokens: options.maxTokens ?? COMMANDCODE_MESSAGES_DEFAULT_MAX_TOKENS,
+              ...(effort === undefined ? {} : { output_config: { effort } }),
               stream: true,
             };
             return fetchFn(`${COMMANDCODE_API_BASE}${COMMANDCODE_MESSAGES_PATH}`, {
@@ -532,6 +582,7 @@ export function createCommandCodeAdapterClass(deps) {
               ...input,
               ...(options.tools !== undefined && options.tools.length > 0 ? { tools: deps.toResponsesTools(options.tools), tool_choice: 'auto' } : {}),
               ...(options.maxTokens !== undefined ? { max_output_tokens: options.maxTokens } : {}),
+              ...(effort === undefined ? {} : { reasoning: { effort } }),
               stream: true,
             };
             return fetchFn(`${COMMANDCODE_API_BASE}${COMMANDCODE_RESPONSES_PATH}`, {
@@ -555,6 +606,7 @@ export function createCommandCodeAdapterClass(deps) {
             messages: deps.toChatMessages(resolved, options.system),
             ...(options.tools !== undefined && options.tools.length > 0 ? { tools: deps.toChatTools(options.tools), tool_choice: 'auto' } : {}),
             ...(options.maxTokens !== undefined ? { max_tokens: options.maxTokens } : {}),
+            ...(effort === undefined ? {} : { reasoning_effort: effort }),
             stream: true,
             stream_options: { include_usage: true },
           };

@@ -80,9 +80,9 @@ Settings → Subscriptions: **Direct** (Codex → Claude → Google/Antigravity 
 | Arquivo | Função |
 |---|---|
 | `aggregator-adapter.js` | Ciclo comum dos catálogos por conta, resolução de modelo e delegação para o protocolo de inferência. O protocolo (`aggregatorWire`) é preservado pelo cache de catálogo. |
-| `commandcode-provider.js` | Cadastro de chave e autorização local do CommandCode, catálogo público, cotas privadas e inferência via protocolo anunciado pelo gateway (`parseLoginCallback`, `createCommandCode*Session`, `fetchCommandCode*`, `createCommandCodeAdapterClass`). |
+| `commandcode-provider.js` | Cadastro de chave e autorização local do CommandCode, catálogo público `?view=client`, cotas privadas e inferência via protocolo anunciado pelo gateway. Níveis de reasoning só de `reasoningEfforts`; o wire recebe o nível escolhido só se a linha o anunciou (`commandCodeReasoning`, `commandCodeWireEffort`). |
 | `commandcode-login.js` | Listener loopback real do login (`POST /callback` em `127.0.0.1`, `Host`/`Origin https://commandcode.ai`/`state`/corpo 10 KB/one-use, fecha em todo caminho; `CommandCodeLoginListener`, `createCommandCodeLoginState`). Sem validação/persistência: o host controla, valida via whoami e persiste após `waitResult()`. |
-| `opencode-provider.js` | Go (assinatura) e Zen (por uso). Modelos incluem a modalidade de cobrança no ID, antes da formação dos pools; cotas da assinatura são exclusivas do Go. |
+| `opencode-provider.js` | Go (assinatura) e Zen (por uso). Modelos incluem a modalidade de cobrança no ID, antes da formação dos pools; cotas da assinatura são exclusivas do Go. Níveis de reasoning só de `capabilities.reasoning.effort`; um booleano sem lista não publica dropdown (`openCodeReasoning`, `openCodeWireEffort`). |
 
 As rotas LLM `spig-commandcode` e `spig-opencode` são distintas das rotas dos plugins de referência. O store/RPC usa `commandcode` e `opencode`.
 

@@ -17,6 +17,8 @@ import {
   buildCommandCodeAuthUrl,
   classifyCommandCodeFailure,
   commandCodeApiBaseOrDefault,
+  commandCodeReasoning,
+  commandCodeWireEffort,
   commandCodeWireFor,
   createCommandCodeAdapterClass,
   createCommandCodeApiKeySession,
@@ -117,7 +119,7 @@ describe('commandcode-provider: official base and auth', () => {
     assert.equal(COMMANDCODE_DISPLAY_NAME, 'CommandCode');
     assert.equal(COMMANDCODE_API_KEY_SENTINEL, 'commandcode-api-key');
     assert.equal(COMMANDCODE_PREEMPT_MS, 0);
-    assert.equal(COMMANDCODE_MODELS_PATH, '/provider/v1/models');
+    assert.equal(COMMANDCODE_MODELS_PATH, '/provider/v1/models?view=client');
     assert.equal(COMMANDCODE_RESPONSES_PATH, '/provider/v1/responses');
     assert.deepEqual(COMMANDCODE_LOGIN_ALLOWED_ORIGINS, ['https://commandcode.ai']);
     assert.equal(normalizeCommandCodeApiBase('https://api.commandcode.ai/'), COMMANDCODE_API_BASE);
@@ -192,6 +194,7 @@ describe('commandcode-provider: public models (no key, wire by supported_endpoin
     assert.equal(chatOnly.maxTokens, 4096);
     assert.equal(chatOnly.aggregatorWire, 'chat-completions');
     assert.equal(chatOnly.reasoning, undefined);
+    assert.deepEqual(chatOnly.inputModalities, ['text']);
     const mixed = models.find((m) => m.id === 'org/mixed-1');
     assert.equal(mixed.maxOutputTokens, undefined);
     assert.equal(mixed.maxTokens, 4096);
@@ -213,6 +216,9 @@ describe('commandcode-provider: public models (no key, wire by supported_endpoin
     assert.equal(commandCodeWireFor('org/y', { supportedEndpoints: ['/responses'] }), 'responses');
     assert.equal(commandCodeWireFor('org/y', { supportedEndpoints: ['/carrier-pigeon'] }), undefined);
     assert.equal(commandCodeWireFor('org/y', { supportedEndpoints: [] }), 'chat-completions');
+    assert.equal(commandCodeReasoning(undefined), undefined);
+    assert.equal(commandCodeReasoning(['HIGH', '']), undefined);
+    assert.deepEqual(commandCodeReasoning(['low', 'xhigh', 'low']).efforts.map((effort) => effort.name), ['Low', 'Extra High']);
     assert.equal(isCommandCodeMessagesOnly('claude-x', { supportedEndpoints: ['/chat/completions', '/messages'] }), false);
     assert.equal(isCommandCodeChatModelId('embedding-x'), false);
   });
@@ -370,6 +376,67 @@ describe('commandcode-provider: streamCore over the shared base with real transl
     for await (const chunk of stream) chunks.push(chunk);
     return chunks;
   }
+
+  it('publishes client-view efforts and image input, and requests the client catalog', async () => {
+    const models = await fetchCommandCodeModels(undefined, catalogFetch([
+      {
+        id: 'deepseek/deepseek-v4-pro',
+        name: 'DeepSeek V4 Pro',
+        context_length: 1_000_000,
+        maxOutputTokens: 384_000,
+        reasoningEfforts: ['off', 'high', 'max'],
+        inputModalities: ['text'],
+      },
+      {
+        id: 'claude-sonnet-5',
+        name: 'Claude Sonnet 5',
+        context_length: 1_000_000,
+        reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+        inputModalities: ['text', 'image'],
+        supported_endpoints: ['/messages'],
+      },
+    ]), undefined);
+    assert.deepEqual(models[0].reasoning.efforts.map((effort) => effort.id), ['off', 'high', 'max']);
+    assert.equal(models[0].maxOutputTokens, 384_000);
+    assert.equal(models[0].aggregatorWire, 'chat-completions');
+    assert.deepEqual(models[1].inputModalities, ['text', 'image']);
+    assert.equal(models[1].aggregatorWire, 'messages');
+    const seen = [];
+    await fetchCommandCodeModels(undefined, async (url) => {
+      seen.push(String(url));
+      return jsonResponse({ data: [] });
+    }, undefined).catch(() => undefined);
+    assert.match(seen[0], /view=client/);
+  });
+
+  it('sends a catalog effort on the wire that accepts it and drops the rest', async () => {
+    const row = {
+      id: 'm',
+      aggregatorWire: 'messages',
+      reasoning: { efforts: [{ id: 'low' }, { id: 'off' }, { id: 'max' }] },
+    };
+    assert.equal(commandCodeWireEffort('max', row), 'max');
+    assert.equal(commandCodeWireEffort('off', row), undefined);
+    assert.equal(commandCodeWireEffort('xhigh', row), undefined);
+    const seen = [];
+    const fetchFn = async (_url, init) => {
+      seen.push(JSON.parse(init.body));
+      return sseResponse([{ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] }]);
+    };
+    const adapter = testAdapter(fetchFn, 'chat-completions');
+    adapter.findModel = async () => ({ ...row, aggregatorWire: 'chat-completions' });
+    await drain(adapter.streamCore(
+      { provider: 'commandcode', model: 'm', messages: harnessMessages(), reasoningEffort: 'max' },
+      undefined,
+    ));
+    assert.equal(seen[0].reasoning_effort, 'max');
+    seen.length = 0;
+    await drain(adapter.streamCore(
+      { provider: 'commandcode', model: 'm', messages: harnessMessages(), reasoningEffort: 'mystery' },
+      undefined,
+    ));
+    assert.equal('reasoning_effort' in seen[0], false);
+  });
 
   it('exposes the base spec and streams chat tool-calls + usage + finish without forced max_tokens', async () => {
     assert.equal(COMMANDCODE_SPEC.name, 'CommandCode');

@@ -270,6 +270,36 @@ function finitePositive(value) {
 	return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : undefined;
 }
 
+const OPENCODE_EFFORT_PATTERN = /^[a-z][a-z0-9]{0,15}$/;
+
+/**
+ * Levels one gateway row advertised under `capabilities.reasoning.effort`.
+ * A missing list, or `supported:false`, publishes none — never a guessed set.
+ */
+export function openCodeReasoning(capabilities, ReasoningEffortId = (value) => value) {
+	const reasoning = isRecord(capabilities) ? capabilities.reasoning : undefined;
+	if (!isRecord(reasoning) || reasoning.supported === false || !Array.isArray(reasoning.effort)) return undefined;
+	const seen = new Set();
+	const efforts = [];
+	for (const entry of reasoning.effort) {
+		if (typeof entry !== "string" || !OPENCODE_EFFORT_PATTERN.test(entry) || seen.has(entry)) continue;
+		seen.add(entry);
+		efforts.push({
+			id: ReasoningEffortId(entry),
+			name: entry === "xhigh" ? "Extra High" : entry.charAt(0).toUpperCase() + entry.slice(1),
+		});
+	}
+	return efforts.length === 0 ? undefined : { efforts };
+}
+
+/** The selected level, only when this model's catalog advertised it. */
+export function openCodeWireEffort(intent, row) {
+	if (typeof intent !== "string" || intent.length === 0) return undefined;
+	const known = row?.reasoning?.efforts;
+	if (!Array.isArray(known) || !known.some((effort) => effort?.id === intent)) return undefined;
+	return intent;
+}
+
 /**
  * Parse one gateway `/models` row. Keeps the exact upstream
  * `recommended_api` value as `aggregatorWire` (the persisted family field
@@ -284,6 +314,7 @@ export function parseOpenCodeModelEntry(entry) {
 	const recommendedApi = nonEmptyString(entry.recommended_api);
 	if (recommendedApi === undefined || !OPENCODE_RECOMMENDED_APIS.includes(recommendedApi)) return undefined;
 	const limit = isRecord(entry.limit) ? entry.limit : undefined;
+	const reasoning = openCodeReasoning(entry.capabilities);
 	return {
 		id,
 		aggregatorWire: recommendedApi,
@@ -291,6 +322,8 @@ export function parseOpenCodeModelEntry(entry) {
 		contextWindow: finitePositive(limit?.context),
 		maxOutputTokens: finitePositive(limit?.output),
 		inputModalities: normalizeModalities(entry.modalities?.input),
+		...(reasoning === undefined ? {} : { reasoning }),
+		catalogView: "lane",
 	};
 }
 
@@ -678,6 +711,16 @@ export function createOpenCodeAdapterClass(deps = {}) {
 	};
 
 	return class OpenCodeAdapter extends Base {
+		/** One lane-catalog fetch per account when a saved catalog predates effort lists. */
+		async entries(account, signal, preferCached) {
+			const rows = await super.entries(account, signal, preferCached);
+			if (this.laneCatalogSeen?.has(account) || rows.length === 0 || rows.every((row) => row.catalogView === "lane")) return rows;
+			this.laneCatalogSeen ??= new Set();
+			this.laneCatalogSeen.add(account);
+			this.catalogFor(account).invalidate();
+			return super.entries(account, signal, false);
+		}
+
 		requestHeaders(session, sessionId) {
 			const extra = typeof attributionHeaders === "function" ? attributionHeaders() : {};
 			return {
@@ -688,13 +731,15 @@ export function createOpenCodeAdapterClass(deps = {}) {
 			};
 		}
 
-		async resolveFamily(prefixedId, account, signal) {
-			let row;
+		async modelRow(prefixedId, account, signal) {
 			try {
-				row = await this.findModel(account, prefixedId, signal);
+				return await this.findModel(account, prefixedId, signal);
 			} catch {
-				row = undefined;
+				return undefined;
 			}
+		}
+
+		async familyOfRow(row, prefixedId, account, signal) {
 			let wire = isRecord(row) ? row.aggregatorWire ?? row.api : undefined;
 			if (wire === undefined) {
 				// Persisted snapshots predating the `aggregatorWire` field:
@@ -723,7 +768,11 @@ export function createOpenCodeAdapterClass(deps = {}) {
 			return family;
 		}
 
-		async buildChatBody(options, signal) {
+		async resolveFamily(prefixedId, account, signal) {
+			return this.familyOfRow(await this.modelRow(prefixedId, account, signal), prefixedId, account, signal);
+		}
+
+		async buildChatBody(options, signal, effort) {
 			const messages = typeof resolveImages === "function"
 				? await resolveImages(options.messages, this.options.resolveAttachments?.(), signal)
 				: options.messages;
@@ -734,12 +783,13 @@ export function createOpenCodeAdapterClass(deps = {}) {
 					? { tools: toChatTools(options.tools), tool_choice: "auto" }
 					: {}),
 				...(options.maxTokens !== undefined ? { max_tokens: options.maxTokens } : {}),
+				...(effort === undefined ? {} : { reasoning_effort: effort }),
 				stream: true,
 				stream_options: { include_usage: true },
 			};
 		}
 
-		async buildResponsesBody(options, signal) {
+		async buildResponsesBody(options, signal, effort) {
 			const messages = typeof resolveImages === "function"
 				? await resolveImages(options.messages, this.options.resolveAttachments?.(), signal)
 				: options.messages;
@@ -752,13 +802,14 @@ export function createOpenCodeAdapterClass(deps = {}) {
 					? { tools: toResponsesTools(options.tools), tool_choice: "auto", parallel_tool_calls: true }
 					: {}),
 				...(options.maxTokens !== undefined ? { max_output_tokens: options.maxTokens } : {}),
+				...(effort === undefined ? {} : { reasoning: { effort } }),
 				...(options.sessionId !== undefined ? { prompt_cache_key: String(options.sessionId) } : {}),
 				store: false,
 				stream: true,
 			};
 		}
 
-		async buildAnthropicBody(options, signal) {
+		async buildAnthropicBody(options, signal, effort) {
 			const messages = typeof resolveImages === "function"
 				? await resolveImages(options.messages, this.options.resolveAttachments?.(), signal)
 				: options.messages;
@@ -771,6 +822,7 @@ export function createOpenCodeAdapterClass(deps = {}) {
 				messages: toAnthropicMessages(messages),
 				...(options.tools !== undefined && options.tools.length > 0 ? { tools: toAnthropicTools(options.tools) } : {}),
 				max_tokens: options.maxTokens ?? OPENCODE_DEFAULT_MAX_TOKENS,
+				...(effort === undefined ? {} : { output_config: { effort } }),
 				stream: true,
 			};
 		}
@@ -785,14 +837,16 @@ export function createOpenCodeAdapterClass(deps = {}) {
 			try {
 				const session = await this.options.tokens.session(account);
 				const { lane } = stripOpenCodeLane(options.model);
-				const family = await this.resolveFamily(options.model, account, watchdog.signal);
+				const row = await this.modelRow(options.model, account, watchdog.signal);
+			const family = await this.familyOfRow(row, options.model, account, watchdog.signal);
+			const effort = openCodeWireEffort(options.reasoningEffort, row);
 				const translator = availableTranslator(family);
 				const url = openCodeInferenceUrl(lane, family);
 				const body = translator === "chat"
-					? await this.buildChatBody(options, watchdog.signal)
+					? await this.buildChatBody(options, watchdog.signal, effort)
 					: translator === "anthropic"
-						? await this.buildAnthropicBody(options, watchdog.signal)
-						: await this.buildResponsesBody(options, watchdog.signal);
+						? await this.buildAnthropicBody(options, watchdog.signal, effort)
+						: await this.buildResponsesBody(options, watchdog.signal, effort);
 				// Single attempt on a pinned lane + origin. API keys cannot be
 				// refreshed, so a 401 is terminal (no refresh retry, no lane
 				// switch, never another origin after this failure).

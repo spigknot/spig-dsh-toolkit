@@ -4380,6 +4380,8 @@ function sanitizeModel(value) {
 	if (thinkingType !== void 0 && thinkingType !== "enabled" && thinkingType !== "adaptive") return void 0;
 	const fastTier = raw.fastTier;
 	if (fastTier !== void 0 && typeof fastTier !== "boolean") return void 0;
+	const catalogView = raw.catalogView === "client" || raw.catalogView === "lane" ? raw.catalogView : void 0;
+	if (raw.catalogView !== void 0 && catalogView === void 0) return;
 	const aggregatorWire = raw.aggregatorWire;
 	if (aggregatorWire !== undefined && !["chat-completions", "responses", "messages"].includes(aggregatorWire)) return;
 	const copilotWire = raw.copilotWire;
@@ -4415,6 +4417,7 @@ function sanitizeModel(value) {
 		...thinkingType === void 0 ? {} : { thinkingType },
 		...antigravity === void 0 ? {} : { antigravity },
 		...fastTier === void 0 ? {} : { fastTier },
+		...catalogView === void 0 ? {} : { catalogView },
 		...aggregatorWire === undefined ? {} : { aggregatorWire },
 		...copilotWire === void 0 ? {} : { copilotWire },
 		...copilotResponses === void 0 ? {} : { copilotResponses },
@@ -14162,10 +14165,11 @@ function apply(ctx, config) {
 			const visible = new Set((await ctx.llm.listProviders()).map((provider) => provider.id));
 			const catalog$1 = [];
 			for (const provider of PROVIDER_IDS) {
-				if (!visible.has(provider)) continue;
+				const route = llmRouteFor(provider);
+				if (!visible.has(route)) continue;
 				let models = [];
 				try {
-					models = await ctx.llm.listModels(provider);
+					models = await ctx.llm.listModels(route);
 				} catch {
 					continue;
 				}
@@ -14179,7 +14183,7 @@ function apply(ctx, config) {
 					if (tierIds.has(model.id) || parseAccountModelId(model.id)) continue;
 					let info;
 					try {
-						info = await ctx.llm.resolveModelInfo(provider, model.id);
+						info = await ctx.llm.resolveModelInfo(route, model.id);
 					} catch {
 						continue;
 					}
