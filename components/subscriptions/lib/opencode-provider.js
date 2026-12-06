@@ -603,8 +603,40 @@ export function classifyOpenCodeFailure(status, bodyText = "") {
 	return "REQUEST";
 }
 
-/** `Retry-After` delay in ms, capped; reads headers then numeric body fields. */
-export function openCodeRetryAfterMs({ headers, body } = {}) {
+/**
+ * The gateway's own structured reason for a failed request, bounded and
+ * redacted. A 400 that only says "failed" costs hours; `invalid_request_error`
+ * plus the validator's sentence is what makes it actionable. Credential-shaped
+ * tokens are stripped so nothing sensitive reaches a log or the turn banner.
+ */
+export function openCodeErrorReason(bodyText) {
+	if (typeof bodyText !== "string" || bodyText.length === 0) return undefined;
+	let payload;
+	try {
+		payload = JSON.parse(bodyText);
+	} catch {
+		return undefined;
+	}
+	if (!isRecord(payload)) return undefined;
+	const nested = isRecord(payload.error) ? payload.error : undefined;
+	const pick = (field) => {
+		const value = nested?.[field] ?? payload[field];
+		return typeof value === "string" && value.length > 0 ? value : undefined;
+	};
+	const type = pick("type");
+	const message = pick("message");
+	if (type === undefined && message === undefined) return undefined;
+	const redact = (text) => text
+		.replace(/\b(?:oc_sk|sk|pk)[-_][A-Za-z0-9_-]{6,}/gu, "[redacted]")
+		.replace(/\bBearer\s+\S+/giu, "Bearer [redacted]")
+		.slice(0, 240);
+	const parts = [type, message].filter((part) => part !== undefined).map(redact);
+	const param = pick("param");
+	if (param !== undefined) parts.push(`param=${redact(param)}`);
+	return parts.length === 0 ? undefined : parts.join(": ");
+}
+
+/** `Retry-After` delay in ms, capped; reads headers then numeric body fields. */export function openCodeRetryAfterMs({ headers, body } = {}) {
 	const pick = (value) => {
 		if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return undefined;
 		return Math.min(Math.floor(value * 1000), 120_000);
@@ -699,17 +731,16 @@ export function createOpenCodeAdapterClass(deps = {}) {
 
 	/**
 	 * Sanitized HTTP failure: stable code + status + the endpoint's own
-	 * Retry-After for the pool. The upstream body is NEVER propagated —
-	 * error text and logs must not echo payloads that can carry key
-	 * material. Classification reads the body only for well-known markers
-	 * and discards it.
+	 * Retry-After for the pool, plus the gateway's own structured reason so a
+	 * rejected request is diagnosable. Only the error type and a bounded,
+	 * redacted message survive; the payload itself is never echoed.
 	 */
-	const sanitizedHttpError = (status, headers) => {
+	const sanitizedHttpError = (status, headers, detail) => {
 		const kind = classifyOpenCodeFailure(status, "");
 		const code = kind === "RATE_LIMIT" ? "RATE_LIMIT" : kind === "TIMEOUT" ? "TIMEOUT" : kind === "SERVER" ? "SERVER" : "REQUEST";
 		const retryAfterMs = openCodeRetryAfterMs({ headers });
 		const ErrorCtor2 = typeof LlmError === "function" ? LlmError : Error;
-		return new ErrorCtor2(`opencode API failed (HTTP ${status})`, code, {
+		return new ErrorCtor2(`opencode API failed (HTTP ${status})${detail === undefined ? "" : `: ${detail}`}`, code, {
 			status,
 			...(retryAfterMs === undefined ? {} : { providerRetryAfterMs: retryAfterMs }),
 		});
@@ -874,7 +905,8 @@ export function createOpenCodeAdapterClass(deps = {}) {
 					throw new ErrorCtor(`opencode request forbidden (HTTP ${response.status})`, "FORBIDDEN", { status: response.status });
 				}
 				if (!response.ok) {
-					throw sanitizedHttpError(response.status, response.headers);
+					const text = await response.text().catch(() => "");
+					throw sanitizedHttpError(response.status, response.headers, openCodeErrorReason(text));
 				}
 				if (response.body === null || response.body === undefined) {
 					throw new ErrorCtor("opencode API returned no response body", typeof EMPTY_RESPONSE_CODE === "string" ? EMPTY_RESPONSE_CODE : "EMPTY_RESPONSE");

@@ -468,6 +468,23 @@ describe("opencode adapter: prefixed ids, pinned origin, single attempt", () => 
 		assert.equal(failure.failure.providerRetryAfterMs, 7000);
 	});
 
+	it("reports the gateway's own reason for a rejected request, without leaking payloads", async () => {
+		const secret = "oc_sk_SECRET-ECHO-PROBE-400";
+		const fetchFn = (url) => {
+			if (String(url).endsWith("/v1/models")) return laneFetch(url);
+			return Promise.resolve(new Response(JSON.stringify({
+				error: { code: null, message: "The request contains invalid parameters.", param: null, type: "invalid_request_error", leaked: secret },
+			}), { status: 400, headers: { "content-type": "application/json" } }));
+		};
+		const OpenCodeAdapter = createOpenCodeAdapterClass(stubDeps());
+		const adapter = new OpenCodeAdapter(hostFor(fetchFn));
+		const failure = await adapter.streamCore({ provider: "opencode", model: "go/gpt-5.6", messages: [] }, "a").next().catch((error) => error);
+		assert.equal(failure.code, "REQUEST");
+		assert.match(String(failure.message), /invalid_request_error/u, "the gateway's own error type must survive so a 400 is diagnosable");
+		assert.match(String(failure.message), /invalid parameters/u);
+		assert.ok(!String(failure.message).includes(secret), "upstream payload leaked into the error message");
+	});
+
 	it("go registration rejects without echoing the upstream body", async () => {
 		const secret = "oc_sk_SECRET-ECHO-PROBE-67890";
 		const fetchFn = () => Promise.resolve(new Response(`EntitlementError ${secret}`, { status: 403 }));
