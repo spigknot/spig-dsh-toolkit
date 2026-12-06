@@ -14,6 +14,8 @@ import {
 	fetchOpenCodeModels,
 	fetchOpenCodeUsage,
 	openCodeFamilyOf,
+	openCodeReasoning,
+	openCodeWireEffort,
 	openCodeInferenceUrl,
 	openCodeLaneOf,
 	openCodeModelsUrl,
@@ -95,7 +97,7 @@ function stubDeps(extra = {}) {
 
 const GO_MODELS = {
 	data: [
-		{ id: "gpt-5.6", name: "GPT 5.6", recommended_api: "responses", limit: { context: 400000, output: 32000 }, modalities: { input: ["text", "image/jpeg"] } },
+		{ id: "gpt-5.6", name: "GPT 5.6", recommended_api: "responses", limit: { context: 400000, output: 32000 }, modalities: { input: ["text", "image/jpeg"] }, capabilities: { reasoning: { supported: true, effort: ["low", "medium", "high", "xhigh"] } } },
 		{ id: "kimi-k3", recommended_api: "chat-completions", limit: { context: 256000, output: 64000 }, modalities: { input: ["text"] } },
 		{ id: "claude-sonnet-5", recommended_api: "messages", limit: { context: 200000, output: 16000 }, modalities: { input: ["text", "image/png"] } },
 		{ id: "qwen3-embedding-8b", recommended_api: "embeddings" },
@@ -161,6 +163,20 @@ describe("opencode catalog: recommended_api gating, aggregatorWire, modalities",
 		assert.equal(models[0].maxOutputTokens, 32000);
 		assert.equal(models[0].contextWindow, 400000);
 		assert.deepEqual(models[0].inputModalities, ["text", "image"]);
+		assert.deepEqual(models[0].reasoning.efforts.map((effort) => effort.id), ["low", "medium", "high", "xhigh"]);
+		assert.equal(models[0].reasoning.efforts[3].name, "Extra High");
+		assert.equal(models[1].reasoning, undefined);
+	});
+
+	it("publishes only advertised efforts and never a boolean-only capability", () => {
+		assert.equal(openCodeReasoning({ reasoning: { supported: true } }), undefined);
+		assert.equal(openCodeReasoning({ reasoning: { supported: false, effort: ["low"] } }), undefined);
+		assert.equal(openCodeReasoning(undefined), undefined);
+		assert.deepEqual(openCodeReasoning({ reasoning: { effort: ["low", "HIGH", "low"] } }).efforts.map((effort) => effort.id), ["low"]);
+		const row = { reasoning: { efforts: [{ id: "low" }, { id: "max" }] } };
+		assert.equal(openCodeWireEffort("max", row), "max");
+		assert.equal(openCodeWireEffort("xhigh", row), undefined);
+		assert.equal(openCodeWireEffort(undefined, row), undefined);
 	});
 
 	it("openCodeFamilyOf is an exact map with no guessing", () => {

@@ -45,7 +45,7 @@ if (executable) {
       if (url.startsWith('http://127.0.0.1:') || url.startsWith('http://localhost:')) {
         return realFetch(input, init);
       }
-      if (url === 'https://api.commandcode.ai/provider/v1/models') {
+      if (url === 'https://api.commandcode.ai/provider/v1/models?view=client') {
         return Response.json({ object: 'list', data: [{ id: 'cmd-model', name: 'Cmd', context_length: 200_000, supported_endpoints: ['/chat/completions'] }] });
       }
       if (url === 'https://api.commandcode.ai/v1/whoami') {

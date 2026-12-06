@@ -75,11 +75,11 @@ if (executable) {
           JSON.stringify({ type: 'response.completed', response: { output: [], usage: { input_tokens: 2, output_tokens: 2 } } }),
         ]);
       }
-      if (url === 'https://api.commandcode.ai/provider/v1/models') {
-        return Response.json({ object: 'list', data: [{ id: 'cmd-model', name: 'Cmd', context_length: 200_000, max_output_tokens: 8192, supported_endpoints: ['/chat/completions'] }] });
+      if (url === 'https://api.commandcode.ai/provider/v1/models?view=client') {
+        return Response.json({ object: 'list', data: [{ id: 'cmd-model', name: 'Cmd', context_length: 200_000, max_output_tokens: 8192, supported_endpoints: ['/chat/completions'], reasoningEfforts: ['low', 'high'] }] });
       }
       if (url === 'https://opencode.ai/inference/go/v1/models' || url === 'https://opencode.ai/inference/v1/models') {
-        return Response.json({ data: [{ id: 'gpt-5', recommended_api: 'chat-completions', name: 'Go', contextWindow: 256_000, maxTokens: 65_536 }] });
+        return Response.json({ data: [{ id: 'gpt-5', recommended_api: 'chat-completions', name: 'Go', contextWindow: 256_000, maxTokens: 65_536, capabilities: { reasoning: { supported: true, effort: ['low', 'max'] } } }] });
       }
       if (url === 'https://api.commandcode.ai/v1/whoami') {
         return Response.json({ user: { name: 'Fixture' }, org: { id: 'org-1' } });
@@ -110,7 +110,7 @@ if (executable) {
     };
 
     const { proxiedFetch } = await import('../components/subscriptions/lib/http.js');
-    const probe = await proxiedFetch('https://api.commandcode.ai/provider/v1/models');
+    const probe = await proxiedFetch('https://api.commandcode.ai/provider/v1/models?view=client');
     assert.equal(probe.status, 200);
 
     const { Context } = requireDsh('@deepseek-ai/cordis');
@@ -279,5 +279,9 @@ if (executable) {
       { route: 'spig-opencode', key: redact('opc-key-one'), url: 'https://opencode.ai/inference/go/openai/v1/chat/completions' },
       { route: 'spig-opencode', key: redact('opc-key-two'), url: 'https://opencode.ai/inference/go/openai/v1/chat/completions' },
     ]);
+    const cmdInfo = await ctx.llm.resolveModelInfo('spig-commandcode', 'cmd-model');
+    assert.deepEqual(cmdInfo.reasoning.efforts.map((effort) => effort.id), ['low', 'high']);
+    const opcInfo = await ctx.llm.resolveModelInfo('spig-opencode', 'go/gpt-5');
+    assert.deepEqual(opcInfo.reasoning.efforts.map((effort) => effort.id), ['low', 'max']);
   });
 }
