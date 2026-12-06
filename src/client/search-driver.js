@@ -1,9 +1,10 @@
 // Page consumption has two cancellation gates: the transport may finish after abort.
-async function consumeSearchPages(signal, fetchPage, publish) {
+async function consumeSearchPages(signal, fetchPage, publish, canRequestPage) {
   let cursor = null;
   const seen = new Set();
   do {
     signal.throwIfAborted();
+    if (canRequestPage && !canRequestPage()) return false;
     const page = await fetchPage(cursor);
     signal.throwIfAborted();
     const next = page.nextCursor;
@@ -31,14 +32,15 @@ function createSearchDriver(connection) {
     async scanSession({sessionId,term,signal,onPage}) {
       await consumeSearchPages(signal, cursor => page('scanSession', {sessionId,term,limit:100,...(cursor ? {cursor} : {})}, signal), onPage);
     },
-    async scanGlobal({ids,term,signal,onHit}) {
+    async scanGlobal({ids,term,signal,onHit,canRequestPage}) {
       const eligible = [...new Set(ids)], unreadable = new Set();
       for (let i = 0; i < eligible.length; i += 200) {
         const group = eligible.slice(i, i + 200);
-        await consumeSearchPages(signal, cursor => page('scanGlobal', {ids:group,term,...(cursor ? {cursor} : {})}, signal), (batch, result) => {
+        const stopped = (await consumeSearchPages(signal, cursor => page('scanGlobal', {ids:group,term,...(cursor ? {cursor} : {})}, signal), (batch, result) => {
           for (const problem of result.unreadable ?? []) unreadable.add(problem.sessionId);
           batch.forEach(onHit);
-        });
+        }, canRequestPage && (() => canRequestPage(group)))) === false;
+        if (stopped) return;
       }
       if (unreadable.size) throw Object.assign(new Error('Some conversations could not be read.'), {code:'search/partial',count:unreadable.size});
     },

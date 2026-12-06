@@ -98,7 +98,7 @@
   };
   var WORKSPACES = {
     items: [{ workspaceId: 'w1', title: 'Work', path: 'C:\\work', sessionIds: ['s1', 's2', 's3'] }],
-    archivedSessionIds: [], pinnedSessionIds: [], phase: 'ready', state: 'ready',
+    archivedSessionIds: [], pinnedSessionIds: [], phase: 'ready', state: 'idle',
   };
 
   var nativeCalls = [];

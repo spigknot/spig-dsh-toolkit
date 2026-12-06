@@ -164,7 +164,7 @@ function sessionsOf(rows) {
   }
   return { list: { getSnapshot: () => ({ byId, ids }) } };
 }
-const noWorkspaces = { list: { getSnapshot: () => ({ items: [], archivedSessionIds: [], pinnedSessionIds: [] }) } };
+const noWorkspaces = { list: { getSnapshot: () => ({ items: [], archivedSessionIds: [], pinnedSessionIds: [], phase: 'ready', state: 'idle' }) } };
 
 function installGlobals(doc) {
   const realDocument = globalThis.document;
@@ -568,6 +568,7 @@ test('scan uses a real AbortController signal; a new submit aborts the old', asy
   const completed = [];
   const seen = [];
   const m = mountShell({
+    rows: [{ id: 's1', title: 'unrelated', updatedAt: 1, retainedBy: {} }],
     scanImpl: async ({ term, signal }) => {
       seen.push(signal);
       await sleep(120);
@@ -657,10 +658,12 @@ test('while searching, only the top line shows the phase', async () => {
 
 test('searching shows a live count that grows with streaming hits', async () => {
   const m = mountShell({
-    rows: [{ id: 's1', title: 'unrelated', updatedAt: 1, retainedBy: {} }],
-    scanImpl: async ({ onHit }) => {
-      onHit({ sessionId: 's1', snippet: 'pool party' });
-      onHit({ sessionId: 's2', snippet: 'pool hall' });
+    rows: [
+      { id: 's1', title: 'unrelated', updatedAt: 1, retainedBy: {} },
+      { id: 's2', title: 'also unrelated', updatedAt: 2, retainedBy: {} },
+    ],
+    scanImpl: async ({ ids, onHit }) => {
+      for (const id of ids) onHit({ sessionId: id, snippet: `pool hit ${id}` });
       return new Promise(() => {});
     },
   });
