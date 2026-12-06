@@ -1,22 +1,25 @@
 import { decodeCursor, encodeCursor, requestFingerprint } from '../session-search/scan.js';
 import { TrashError } from '../../core/trash-registry.js';
+import { matchesDateRange, validDateRange } from './idle.js';
 
 export const ALL_PROJECTS_ID = '__all__';
 export const UNASSIGNED_PROJECT_ID = '__unassigned__';
 export const LIST_DEFAULT_LIMIT = 50;
 export const LIST_MAX_LIMIT = 200;
+export const VALID_SORTS = new Set(['updatedDesc', 'updatedAsc', 'createdDesc', 'titleAsc']);
 
 const EMPTY_SET = new Set();
 
 /**
- * Read-only archived-session catalog backed by `workspaceRegistry` (source of
- * truth for workspaces and `archivedSessionIds`) and `sessionQuery` (metadata
- * and titles only; never opens session bodies).
+ * Read-only archived/unarchived session catalog backed by `workspaceRegistry`
+ * and `sessionQuery` (metadata and titles only; never opens session bodies).
  */
 export function createArchiveCatalog({
   workspaceRegistry,
   sessionQuery,
   hiddenSessionIds = () => EMPTY_SET,
+  favoriteSessionIds = () => EMPTY_SET,
+  sessionsService = null,
 } = {}) {
   if (!workspaceRegistry || typeof workspaceRegistry.list !== 'function') {
     throw new Error('archive-manager requires the native workspaceRegistry service');
@@ -27,6 +30,10 @@ export function createArchiveCatalog({
 
   function getHidden() {
     try { return hiddenSessionIds() ?? EMPTY_SET; } catch { return EMPTY_SET; }
+  }
+
+  function getFavorites() {
+    try { return favoriteSessionIds() ?? EMPTY_SET; } catch { return EMPTY_SET; }
   }
 
   function archivedSet() {
@@ -42,16 +49,23 @@ export function createArchiveCatalog({
     const projects = [];
     for (const ws of workspaces) {
       const ids = Array.isArray(ws.sessionIds) ? ws.sessionIds : [];
-      let count = 0;
+      let archivedCount = 0;
+      let unarchivedCount = 0;
+      const seen = new Set();
       for (const id of ids) {
         claimed.add(id);
-        if (archived.has(id) && !hidden.has(id)) count += 1;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        if (hidden.has(id)) continue;
+        if (archived.has(id)) archivedCount += 1;
+        else unarchivedCount += 1;
       }
       projects.push({
         id: ws.id,
         title: ws.title || ws.path || ws.id,
         path: ws.path ?? '',
-        archivedCount: count,
+        archivedCount,
+        unarchivedCount,
       });
     }
     let unassignedCount = 0;
@@ -65,15 +79,12 @@ export function createArchiveCatalog({
         path: '',
         unassigned: true,
         archivedCount: unassignedCount,
+        unarchivedCount: 0,
       });
     }
     return projects;
   }
 
-  /**
-   * Resolve the ordered list of archived, non-hidden session IDs for one project.
-   * Returns `null` if the project id does not exist.
-   */
   function archivedIdsForProject(workspaceId) {
     const archived = archivedSet();
     const hidden = getHidden();
@@ -96,6 +107,35 @@ export function createArchiveCatalog({
       if (seen.has(id)) continue;
       seen.add(id);
       if (archived.has(id) && !hidden.has(id)) ids.push(id);
+    }
+    return ids;
+  }
+
+  function unarchivedIdsForProject(workspaceId) {
+    const archived = archivedSet();
+    const hidden = getHidden();
+    const workspaces = workspaceRegistry.list() ?? [];
+    if (workspaceId === UNASSIGNED_PROJECT_ID) return [];
+    if (workspaceId === ALL_PROJECTS_ID) {
+      const seen = new Set();
+      const ids = [];
+      for (const ws of workspaces) {
+        for (const id of ws.sessionIds ?? []) {
+          if (seen.has(id)) continue;
+          seen.add(id);
+          if (!archived.has(id) && !hidden.has(id)) ids.push(id);
+        }
+      }
+      return ids;
+    }
+    const ws = workspaces.find((w) => w.id === workspaceId);
+    if (!ws) return null;
+    const seen = new Set();
+    const ids = [];
+    for (const id of ws.sessionIds ?? []) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      if (!archived.has(id) && !hidden.has(id)) ids.push(id);
     }
     return ids;
   }
@@ -151,14 +191,79 @@ export function createArchiveCatalog({
     return map;
   }
 
-  async function listArchived({ workspaceId, limit = LIST_DEFAULT_LIMIT, cursor } = {}, signal) {
-    const ids = archivedIdsForProject(workspaceId);
+  function liveStateFor(sessionId) {
+    const live = typeof sessionsService?.get === 'function' ? sessionsService.get(sessionId) : undefined;
+    if (!live) return {};
+    const running = live.running === true || live.status === 'running' || live.status === 'ongoing';
+    return {
+      running,
+      ...(typeof live.runningSubagentCount === 'number' ? { runningSubagentCount: live.runningSubagentCount } : {}),
+      ...(live.pendingInteraction != null ? { pendingInteraction: true } : {}),
+    };
+  }
+
+  function sortItems(items, sort) {
+    if (sort === 'updatedAsc') {
+      return items.sort((a, b) => ((a.updatedAt || a.createdAt) - (b.updatedAt || b.createdAt)) || a.sessionId.localeCompare(b.sessionId));
+    }
+    if (sort === 'createdDesc') {
+      return items.sort((a, b) => (b.createdAt - a.createdAt) || a.sessionId.localeCompare(b.sessionId));
+    }
+    if (sort === 'titleAsc') {
+      return items.sort((a, b) => (a.title || '').localeCompare(b.title || '') || a.sessionId.localeCompare(b.sessionId));
+    }
+    return items.sort((a, b) => ((b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt)) || a.sessionId.localeCompare(b.sessionId));
+  }
+
+  async function listScope({
+    op,
+    ids,
+    workspaceId,
+    limit = LIST_DEFAULT_LIMIT,
+    cursor,
+    dateFrom = '',
+    dateTo = '',
+    favoritesOnly = false,
+    sort = 'createdDesc',
+  }, signal) {
     if (ids === null) {
       throw new TrashError('archive/not-found', `Project "${workspaceId}" was not found.`);
     }
-    const records = await loadMetadata(ids, signal);
-    const orderedIds = records.map((r) => r.header.id);
-    const fp = requestFingerprint({ v: 1, op: 'listArchived', workspaceId, ids: orderedIds });
+    if (!validDateRange(dateFrom, dateTo)) {
+      throw new TrashError('archive/bad-request', 'Invalid date range.');
+    }
+    if (sort && !VALID_SORTS.has(sort)) {
+      throw new TrashError('archive/bad-request', 'Invalid sort order.');
+    }
+    const favorites = getFavorites();
+    const filteredIds = favoritesOnly ? ids.filter((id) => favorites.has(id)) : ids;
+    const records = await loadMetadata(filteredIds, signal);
+    const needsFullTitles = Boolean(dateFrom || dateTo || sort === 'updatedDesc' || sort === 'updatedAsc' || sort === 'titleAsc');
+    let allItems;
+    if (needsFullTitles) {
+      const titles = await readTitles(records.map((r) => r.header.id), signal);
+      allItems = records.map((r) => {
+        const id = r.header.id;
+        const t = titles.get(id);
+        const owner = workspaceId === ALL_PROJECTS_ID ? workspaceOfSession(id) : null;
+        return {
+          sessionId: id,
+          workspaceId: owner ? owner.id : workspaceId,
+          ...(owner ? { projectTitle: owner.title } : {}),
+          title: t?.title ?? '',
+          createdAt: r.header.createdAt ?? 0,
+          updatedAt: t?.updatedAt ?? r.header.createdAt ?? 0,
+          live: Boolean(r.live),
+          persisted: Boolean(r.persisted),
+          favorite: favorites.has(id),
+          ...liveStateFor(id),
+        };
+      }).filter((it) => matchesDateRange(it.updatedAt || it.createdAt, dateFrom, dateTo));
+      sortItems(allItems, sort);
+    }
+
+    const orderedIds = needsFullTitles ? allItems.map((it) => it.sessionId) : records.map((r) => r.header.id);
+    const fp = requestFingerprint({ v: 1, op, workspaceId, ids: orderedIds, dateFrom, dateTo, favoritesOnly: Boolean(favoritesOnly), sort });
     let offset = 0;
     if (cursor !== undefined) {
       let decoded;
@@ -167,44 +272,83 @@ export function createArchiveCatalog({
       } catch (err) {
         throw new TrashError(err?.code === 'search/stale-cursor' ? 'archive/stale' : 'archive/bad-cursor', 'Invalid or stale pagination cursor.');
       }
-      if (!Number.isSafeInteger(decoded.offset) || decoded.offset < 0 || decoded.offset > records.length) {
+      if (!Number.isSafeInteger(decoded.offset) || decoded.offset < 0 || decoded.offset > orderedIds.length) {
         throw new TrashError('archive/bad-cursor', 'Invalid pagination cursor.');
       }
       offset = decoded.offset;
     }
-    const slice = records.slice(offset, offset + limit);
-    const titles = await readTitles(slice.map((r) => r.header.id), signal);
-    const items = slice.map((r) => {
-      const id = r.header.id;
-      const t = titles.get(id);
-      const owner = workspaceId === ALL_PROJECTS_ID ? workspaceOfSession(id) : null;
-      return {
-        sessionId: id,
-        workspaceId: owner ? owner.id : workspaceId,
-        ...(owner ? { projectTitle: owner.title } : {}),
-        title: t?.title ?? '',
-        createdAt: r.header.createdAt ?? 0,
-        updatedAt: t?.updatedAt ?? r.header.createdAt ?? 0,
-        live: Boolean(r.live),
-        persisted: Boolean(r.persisted),
-      };
-    });
-    const nextOffset = offset + slice.length;
-    const done = nextOffset >= records.length;
+
+    let items;
+    if (needsFullTitles) {
+      items = allItems.slice(offset, offset + limit);
+    } else {
+      const slice = records.slice(offset, offset + limit);
+      const titles = await readTitles(slice.map((r) => r.header.id), signal);
+      items = slice.map((r) => {
+        const id = r.header.id;
+        const t = titles.get(id);
+        const owner = workspaceId === ALL_PROJECTS_ID ? workspaceOfSession(id) : null;
+        return {
+          sessionId: id,
+          workspaceId: owner ? owner.id : workspaceId,
+          ...(owner ? { projectTitle: owner.title } : {}),
+          title: t?.title ?? '',
+          createdAt: r.header.createdAt ?? 0,
+          updatedAt: t?.updatedAt ?? r.header.createdAt ?? 0,
+          live: Boolean(r.live),
+          persisted: Boolean(r.persisted),
+          favorite: favorites.has(id),
+          ...liveStateFor(id),
+        };
+      });
+    }
+
+    const nextOffset = offset + items.length;
+    const done = nextOffset >= orderedIds.length;
     return {
       items,
-      total: records.length,
+      total: orderedIds.length,
       complete: done,
       ...(!done ? { nextCursor: encodeCursor({ fp, offset: nextOffset }) } : {}),
     };
   }
 
+  async function listArchived({ workspaceId, limit = LIST_DEFAULT_LIMIT, cursor, dateFrom, dateTo, favoritesOnly, sort } = {}, signal) {
+    return listScope({
+      op: 'listArchived',
+      ids: archivedIdsForProject(workspaceId),
+      workspaceId,
+      limit,
+      cursor,
+      dateFrom,
+      dateTo,
+      favoritesOnly,
+      sort,
+    }, signal);
+  }
+
+  async function listUnarchived({ workspaceId, limit = LIST_DEFAULT_LIMIT, cursor, dateFrom, dateTo, favoritesOnly, sort = 'updatedDesc' } = {}, signal) {
+    return listScope({
+      op: 'listUnarchived',
+      ids: unarchivedIdsForProject(workspaceId),
+      workspaceId,
+      limit,
+      cursor,
+      dateFrom,
+      dateTo,
+      favoritesOnly,
+      sort,
+    }, signal);
+  }
+
   return {
     listProjects,
     archivedIdsForProject,
+    unarchivedIdsForProject,
     workspaceOfSession,
     isArchived: (sessionId) => archivedSet().has(sessionId),
     readTitles,
     listArchived,
+    listUnarchived,
   };
 }

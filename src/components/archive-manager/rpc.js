@@ -1,12 +1,28 @@
 import { TrashError } from '../../core/trash-registry.js';
-import { LIST_MAX_LIMIT } from './catalog.js';
+import { LIST_MAX_LIMIT, VALID_SORTS } from './catalog.js';
 import { ARCHIVE_SEARCH_MAX_LIMIT } from './search.js';
+import { IDLE_MAX_DAYS, IDLE_MIN_DAYS } from './idle.js';
+import { CACHE_REBUILD_MAX_BATCH } from './cache-rebuild.js';
 
 export const ARCHIVE_METHODS = [
   'spig-archive.capabilities',
   'spig-archive.projects',
   'spig-archive.listArchived',
+  'spig-archive.listUnarchived',
   'spig-archive.searchArchived',
+  'spig-archive.preview',
+  'spig-archive.archive',
+  'spig-archive.idleCandidates',
+  'spig-archive.listFavorites',
+  'spig-archive.setFavorite',
+  'spig-archive.getSettings',
+  'spig-archive.updateSettings',
+  'spig-archive.openWorkspaceFolder',
+  'spig-archive.diagnoseOrphans',
+  'spig-archive.cleanOrphans',
+  'spig-archive.diagnoseCaches',
+  'spig-archive.rebuildCaches',
+  'spig-archive.moveSession',
   'spig-archive.listTrash',
   'spig-archive.trash',
   'spig-archive.trashAll',
@@ -47,24 +63,81 @@ function admittedOwner(connection, request) {
 const isNonEmptyString = (v) => typeof v === 'string' && v.length > 0;
 const isLimit = (v, max) => v === undefined || (Number.isSafeInteger(v) && v >= 1 && v <= max);
 
+function validateListFilters(p) {
+  if (!isNonEmptyString(p.workspaceId)) return 'workspaceId must be a non-empty string';
+  if (!isLimit(p.limit, LIST_MAX_LIMIT)) return `limit must be between 1 and ${LIST_MAX_LIMIT}`;
+  if (p.cursor !== undefined && typeof p.cursor !== 'string') return 'cursor must be a string';
+  if (p.dateFrom !== undefined && typeof p.dateFrom !== 'string') return 'dateFrom must be a string';
+  if (p.dateTo !== undefined && typeof p.dateTo !== 'string') return 'dateTo must be a string';
+  if (p.favoritesOnly !== undefined && typeof p.favoritesOnly !== 'boolean') return 'favoritesOnly must be a boolean';
+  if (p.sort !== undefined && (typeof p.sort !== 'string' || !VALID_SORTS.has(p.sort))) return 'invalid sort value';
+  return null;
+}
+
 function validate(method, p) {
   if (!p || typeof p !== 'object' || Array.isArray(p)) return 'payload must be an object';
   switch (method) {
     case 'spig-archive.capabilities':
     case 'spig-archive.projects':
+    case 'spig-archive.listFavorites':
+    case 'spig-archive.getSettings':
+    case 'spig-archive.diagnoseOrphans':
+    case 'spig-archive.diagnoseCaches':
     case 'spig-archive.listTrash':
     case 'spig-archive.listSafe':
       return null;
     case 'spig-archive.listArchived':
-      if (!isNonEmptyString(p.workspaceId)) return 'workspaceId must be a non-empty string';
-      if (!isLimit(p.limit, LIST_MAX_LIMIT)) return `limit must be between 1 and ${LIST_MAX_LIMIT}`;
-      if (p.cursor !== undefined && typeof p.cursor !== 'string') return 'cursor must be a string';
-      return null;
+    case 'spig-archive.listUnarchived':
+      return validateListFilters(p);
     case 'spig-archive.searchArchived':
       if (!isNonEmptyString(p.workspaceId)) return 'workspaceId must be a non-empty string';
       if (typeof p.term !== 'string' || p.term.trim().length === 0) return 'term must be a non-empty string';
       if (!isLimit(p.limit, ARCHIVE_SEARCH_MAX_LIMIT)) return `limit must be between 1 and ${ARCHIVE_SEARCH_MAX_LIMIT}`;
       if (p.cursor !== undefined && typeof p.cursor !== 'string') return 'cursor must be a string';
+      return null;
+    case 'spig-archive.preview':
+      if (!isNonEmptyString(p.sessionId)) return 'sessionId must be a non-empty string';
+      if (p.term !== undefined && typeof p.term !== 'string') return 'term must be a string';
+      return null;
+    case 'spig-archive.archive':
+    case 'spig-archive.unarchive':
+      if (!isNonEmptyString(p.sessionId)) return 'sessionId must be a non-empty string';
+      return null;
+    case 'spig-archive.idleCandidates':
+      if (p.workspaceId !== undefined && !isNonEmptyString(p.workspaceId)) return 'workspaceId must be a non-empty string';
+      if (!Number.isInteger(p.days) || p.days < IDLE_MIN_DAYS || p.days > IDLE_MAX_DAYS) {
+        return `days must be an integer between ${IDLE_MIN_DAYS} and ${IDLE_MAX_DAYS}`;
+      }
+      if (p.currentSessionId !== undefined && typeof p.currentSessionId !== 'string') return 'currentSessionId must be a string';
+      return null;
+    case 'spig-archive.setFavorite':
+      if (!isNonEmptyString(p.sessionId)) return 'sessionId must be a non-empty string';
+      if (typeof p.favorite !== 'boolean') return 'favorite must be a boolean';
+      return null;
+    case 'spig-archive.updateSettings':
+      if ('sidebarEntry' in p && typeof p.sidebarEntry !== 'boolean') return 'sidebarEntry must be a boolean';
+      return null;
+    case 'spig-archive.openWorkspaceFolder':
+      if (!isNonEmptyString(p.workspaceId)) return 'workspaceId must be a non-empty string';
+      return null;
+    case 'spig-archive.cleanOrphans':
+      if (p.sessionIds !== undefined && (!Array.isArray(p.sessionIds) || p.sessionIds.some((id) => !isNonEmptyString(id)))) {
+        return 'sessionIds must be an array of non-empty strings';
+      }
+      return null;
+    case 'spig-archive.rebuildCaches':
+      if (!Array.isArray(p.items) || p.items.length === 0 || p.items.length > CACHE_REBUILD_MAX_BATCH) {
+        return `items must contain 1 to ${CACHE_REBUILD_MAX_BATCH} entries`;
+      }
+      for (const item of p.items) {
+        if (!item || typeof item !== 'object' || !isNonEmptyString(item.sessionId) || !isNonEmptyString(item.identity)) {
+          return 'each item must have non-empty sessionId and identity';
+        }
+      }
+      return null;
+    case 'spig-archive.moveSession':
+      if (!isNonEmptyString(p.sessionId)) return 'sessionId must be a non-empty string';
+      if (!isNonEmptyString(p.targetWorkspaceId)) return 'targetWorkspaceId must be a non-empty string';
       return null;
     case 'spig-archive.trash':
     case 'spig-archive.moveToSafe':
@@ -84,9 +157,6 @@ function validate(method, p) {
     case 'spig-archive.confirmPurge':
       if (!isNonEmptyString(p.token)) return 'token must be a non-empty string';
       return null;
-    case 'spig-archive.unarchive':
-      if (!isNonEmptyString(p.sessionId)) return 'sessionId must be a non-empty string';
-      return null;
     default:
       return 'unknown method';
   }
@@ -96,7 +166,21 @@ const HANDLER_KEY = {
   'spig-archive.capabilities': 'capabilities',
   'spig-archive.projects': 'projects',
   'spig-archive.listArchived': 'listArchived',
+  'spig-archive.listUnarchived': 'listUnarchived',
   'spig-archive.searchArchived': 'searchArchived',
+  'spig-archive.preview': 'previewSession',
+  'spig-archive.archive': 'archive',
+  'spig-archive.idleCandidates': 'idleCandidates',
+  'spig-archive.listFavorites': 'listFavorites',
+  'spig-archive.setFavorite': 'setFavorite',
+  'spig-archive.getSettings': 'getSettings',
+  'spig-archive.updateSettings': 'updateSettings',
+  'spig-archive.openWorkspaceFolder': 'openWorkspaceFolder',
+  'spig-archive.diagnoseOrphans': 'diagnoseOrphans',
+  'spig-archive.cleanOrphans': 'cleanOrphans',
+  'spig-archive.diagnoseCaches': 'diagnoseCaches',
+  'spig-archive.rebuildCaches': 'rebuildCaches',
+  'spig-archive.moveSession': 'moveSession',
   'spig-archive.listTrash': 'listTrash',
   'spig-archive.trash': 'trash',
   'spig-archive.trashAll': 'trashAll',
@@ -118,35 +202,31 @@ export function registerArchiveManagerRpc(ctx, connection, host) {
       methods: ['POST'],
       requestBody: 'buffered',
       async fetch(request) {
-        if (request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
-          return new Response('content type must be application/json', { status: 415 });
-        }
         let body;
-        try { body = await request.json(); } catch { return new Response('body is not JSON', { status: 400 }); }
-        const envelope = readEnvelope(body);
-        if (envelope === undefined) {
-          return reply(typeof body?.rpcId === 'string' ? body.rpcId : 'invalid-request', failure('gateway/bad-request', 'invalid client-request message'));
+        try { body = await request.json(); } catch {
+          return Response.json({ error: 'Invalid JSON body.' }, { status: 400 });
         }
-        if (envelope.method !== method) {
-          return reply(envelope.rpcId, failure('gateway/bad-request', `expected method ${method}, got ${envelope.method}`));
+        const env = readEnvelope(body);
+        if (!env || env.method !== method) {
+          return Response.json({ error: 'Invalid RPC envelope.' }, { status: 400 });
         }
         if (!admittedOwner(connection, request)) {
-          return reply(envelope.rpcId, failure('archive/forbidden', 'Only the authenticated browser owner can manage archived sessions.'));
+          return reply(env.rpcId, failure('archive/forbidden', 'Archive manager is restricted to the workspace owner.'));
         }
-        const invalid = validate(method, envelope.payload);
+        const invalid = validate(method, env.payload);
         if (invalid) {
-          return reply(envelope.rpcId, failure('archive/bad-request', invalid));
+          return reply(env.rpcId, failure('archive/bad-request', invalid));
         }
         try {
-          const value = await host[key](envelope.payload, request.signal);
-          return reply(envelope.rpcId, { ok: true, value });
+          const value = await host[key](env.payload, request.signal);
+          return reply(env.rpcId, { ok: true, value });
         } catch (error) {
           if (error instanceof TrashError) {
-            return reply(envelope.rpcId, failure(error.code, error.message));
+            return reply(env.rpcId, failure(error.code, error.message));
           }
-          return reply(envelope.rpcId, failure('archive/unavailable', 'Archive Manager is temporarily unavailable.'));
+          return reply(env.rpcId, failure('archive/internal', error?.message ?? 'Archive manager error.'));
         }
       },
-    }), `spig-dsh-toolkit: /api/${method} route`);
+    }), `spig-dsh-toolkit: ${method}`);
   }
 }

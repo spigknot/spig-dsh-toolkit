@@ -240,15 +240,25 @@ Regra de UI: Thinking ativo → `Slider`; Thinking off → `ModelSelect` nativo;
 
 ## 7. Archive Manager — `src/components/archive-manager*`
 
-`defaultEnabled:false`, `inject ['workspaceRegistry','sessionQuery','connection','loader']`. Lixeira simulada + **Safe**; DSH 0.2.2 não tem delete físico.
+`defaultEnabled:false`, `inject ['workspaceRegistry','sessionQuery','connection','loader']` (serviços internos opcionais via `ctx.get`: `sessionPersistence`, `sessionProjectionCache`, `sessions`, `agents`, `sessionController`, `workingDirectory`, `spillStore`). Lixeira com **deleção física real** (quando o host expõe `sessionPersistence.locate`) + **Safe** + Favoritos + Idle Cleanup + Quick Preview + Manutenção + Mover entre workspaces.
 
 | Arquivo | Exports | Função |
 |---|---|---|
-| `archive-manager/catalog.js` | `ALL_PROJECTS_ID` (`__all__`), `UNASSIGNED_PROJECT_ID`, `LIST_DEFAULT_LIMIT` (50), `LIST_MAX_LIMIT` (200), `createArchiveCatalog` | Catálogo read-only por projeto via `workspaceRegistry` + `sessionQuery` (só metadados), escondendo trash+Safe. |
-| `archive-manager/search.js` | `ARCHIVE_SEARCH_DEFAULT/MAX_LIMIT` (20/50), `ARCHIVE_SEARCH_TIME_BUDGET_MS` (1500), `ARCHIVE_SEARCH_MAX_SESSIONS_PER_CALL` (25), `createArchiveSearch` | Full-text só no corpus arquivado (reusa o scanner do session-search). |
-| `archive-manager/runtime.js` | `createArchiveManagerHost`, `installArchiveManager` | Compõe catalog+search+`TrashStore`: `capabilities` (`mode:'simulated-trash'`, `physicalDeleteSupported:false`, `canSafe`), fluxo trash/restore/purge e Safe (`moveToSafe`, `safeToArchive`, `safeUnarchive` desarquiva antes de soltar). |
-| `archive-manager/rpc.js` | `ARCHIVE_METHODS` (15), `registerArchiveManagerRpc` | `spig-archive.*`: `capabilities`, `projects`, `listArchived`, `searchArchived`, `listTrash`, `trash`, `trashAll`, `restore`, `preparePurge`, `confirmPurge`, `unarchive`, `listSafe`, `moveToSafe`, `safeToArchive`, `safeUnarchive`; **todos** owner-only. |
-| `src/client/archive-manager-client.js` | `createArchiveManagerClient`, `ArchiveManagerPanel` | Abas Archived/Trash/Safe, busca por projeto, seleção em lote, undo do trash, purge em 2 fases (`preparePurge → confirmPurge`). |
+| `archive-manager/catalog.js` | `ALL_PROJECTS_ID` (`__all__`), `UNASSIGNED_PROJECT_ID`, `LIST_DEFAULT_LIMIT` (50), `LIST_MAX_LIMIT` (200), `VALID_SORTS`, `createArchiveCatalog` | Catálogo read-only de arquivadas e não arquivadas por projeto, com filtros de data, favoritas e ordenação, escondendo trash+Safe. |
+| `archive-manager/search.js` | `ARCHIVE_SEARCH_DEFAULT/MAX_LIMIT` (20/50), `ARCHIVE_SEARCH_TIME_BUDGET_MS` (1500), `ARCHIVE_SEARCH_MAX_SESSIONS_PER_CALL` (25), `createArchiveSearch` | Full-text só no corpus arquivado (reusa o scanner puro). |
+| `archive-manager/preview.js` | `PREVIEW_MAX_MESSAGES` (8), `PREVIEW_MAX_TEXT_CHARS` (2000), `extractConversationMessages`, `findTextRange`, `buildPreview`, `createArchivePreview` | Preview rápido somente-leitura (`user`/`assistant`) sem desarquivar, centrado no termo buscado. |
+| `archive-manager/idle.js` | `IDLE_MIN_DAYS`, `IDLE_MAX_DAYS`, `localDayBoundary`, `validDateRange`, `matchesDateRange`, `isIdleCandidate`, `filterIdleCandidates` | Limites de data no fuso local e elegibilidade de sessões ociosas protegendo favoritas, abertas, em execução e pendentes. |
+| `archive-manager/favorites.js` | `FAVORITES_FORMAT`, `defaultFavoritesPath`, `FavoritesStore` | Persistência atômica de favoritos (`archive-favorites.json`). |
+| `archive-manager/settings.js` | `ARCHIVE_SETTINGS_FORMAT`, `DEFAULT_ARCHIVE_SETTINGS`, `defaultArchiveSettingsPath`, `ArchiveSettingsStore` | Persistência atômica das preferências do Archive Manager (`archive-settings.json`, ex.: `sidebarEntry`). |
+| `archive-manager/explorer.js` | `resolveAuthorizedWorkspacePath`, `revealDirectoryInSystem`, `openAuthorizedWorkspaceFolder` | Abre pasta de workspace no Explorer com allowlist estrita por `workspaceId`. |
+| `archive-manager/physical-delete.js` | `isJsonlPersistence`, `jsonlSessionDirectory`, `isSessionArtifactMissing`, `estimatePathSize`, `listStoredHeaders`, `createPhysicalDeleter` | Deleção física segura (flush+detach, cache, cascata apenas `origin==='subagent'`, spill, guarda `lstat` contra symlinks, limpeza de registry/favoritos). |
+| `archive-manager/orphans.js` | `isOrphanSubagent`, `createOrphanManager` | Diagnóstico e limpeza de subagentes órfãos cuja sessão pai sumiu do disco e da memória. |
+| `archive-manager/cache-rebuild.js` | `CACHE_REBUILD_MAX_BATCH` (20), `cacheIdentity`, `createCacheRebuilder` | Diagnóstico e reconstrução read-only do `sessionProjectionCache` via `coldSnapshot`. |
+| `archive-manager/session-lifecycle.js` | `migrationContext`, `installSessionLifecycle`, `lifecycleFor`, `withReleasedSession` | Hooks reversíveis em `agents.create`/`resume` para soltar e reanexar sessões residentes ociosas durante migração. |
+| `archive-manager/session-move.js` | `scanFirstZstdFrame`, `rewriteSessionArtifactCwd`, `moveSessionToWorkspace` | Migração segura entre workspaces (reescreve 1º frame zstd ou 1ª linha JSONL com backup e rollback completo). |
+| `archive-manager/runtime.js` | `createArchiveManagerHost`, `installArchiveManager` | Compõe todos os módulos do Archive Manager com degradação graciosa e fila serial de operações em disco. |
+| `archive-manager/rpc.js` | `ARCHIVE_METHODS` (29), `registerArchiveManagerRpc` | 29 RPCs `spig-archive.*` (**todos** owner-only): catálogo, busca, preview, archive/unarchive, idle, favoritos, settings, explorer, órfãos, cache, move, trash/purge físico e Safe. |
+| `src/client/archive-manager-client.js` | `createArchiveManagerClient`, `ArchiveManagerPanel`, `createArchivedNavigator` | Abas Archived/Unarchived/Trash/Safe/Maintenance, toggle de entrada na Sidebar (`sidebar.panellist` + `main` largo), preview, filtros, favoritos, idle cleanup + undo, mover workspace e abrir arquivada mantendo arquivada. |
 
 ## 8. General Configs — `src/components/general-configs*`
 
@@ -314,7 +324,7 @@ Regra de UI: Thinking ativo → `Slider`; Thinking off → `ModelSelect` nativo;
 | Subscriptions | 21 endpoints `/api/subscriptions-auth.*` | `plugins/subscriptions/auth.json` (0600), `proxy.json`, `models.json`, `model-defaults.json`, `model-speeds.json`, `provider-settings.json`, `subscriptions-lifecycle.log` |
 | Subagentes | `POST /api/spig-subagent.get/set` (owner; `scope:global`, `role:fallback`) | `plugins/spig-dsh-toolkit/subagent-model-selection.json` (0600). Herança chega ao picker sem persistir (`inheritedRoute`). |
 | Busca | `spig-search.scanSession`, `spig-search.scanGlobal` (owner; lote global ≤200 ids) | nada (cursores stateless, `GLOBAL_CURSOR_VERSION:3` no global); elegibilidade = `workspaceRegistry.archivedSessionIds` lido em tempo de chamada |
-| Archive | 15 métodos `spig-archive.*` (owner) | `archive-trash.json` + `archive-safe.json` (só hide; purge marca `purged`) |
+| Archive | 29 métodos `spig-archive.*` (owner) | `archive-trash.json`, `archive-safe.json`, `archive-favorites.json`, `archive-settings.json` (purge executa deleção física quando suportado) |
 | General | `POST /api/spig-general.get/update` | `general-configs.json` |
 | Compaction | `POST /api/spig-compaction.get/set/notices` (só `set` owner) | `compaction-selector.json` (legados migrados 1×) |
 

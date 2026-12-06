@@ -204,6 +204,17 @@ export class TrashStore {
     return { token, entryId: entry.entryId, title: entry.title, workspaceId: entry.workspaceId };
   }
 
+  peekPurgeToken(token) {
+    if (this.kind === 'safe') throw new TrashError('archive/safe-no-delete', 'Sessions in the Safe cannot be deleted.');
+    const grant = typeof token === 'string' ? this.tokens.get(token) : undefined;
+    if (!grant || grant.expires < this.now()) {
+      if (typeof token === 'string') this.tokens.delete(token);
+      throw new TrashError('archive/bad-token', 'The confirmation expired or was already used.');
+    }
+    const entry = this._find(this.entries, grant.entryId, grant.revision);
+    return { entry: { ...entry }, grant };
+  }
+
   confirmPurge({ token }) {
     if (this.kind === 'safe') return Promise.reject(new TrashError('archive/safe-no-delete', 'Sessions in the Safe cannot be deleted.'));
     const grant = typeof token === 'string' ? this.tokens.get(token) : undefined;
