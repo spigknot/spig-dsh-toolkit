@@ -5,12 +5,65 @@
  * state machine ({@link ResponsesStreamTranslator}) so tests need no streams.
  */
 import { CONTEXT_WINDOW_EXCEEDED_CODE, EMPTY_RESPONSE_CODE, isContextWindowExceededError, isQuotaExceededError, LlmError, QUOTA_EXCEEDED_CODE, } from '@deepseek-ai/dsh-llm';
+import { createHash } from 'node:crypto';
 import { ToolCallId } from '../compat.js';
 import { parseSse } from './sse.js';
 import { withToolResultImages } from './resolved.js';
 /** Flatten a tool result's content to plain text for `function_call_output`. */
 function toolResultText(block) {
     return block.content.map(part => (part.type === 'text' ? part.text : '')).join('');
+}
+/**
+ * The gateway rejects `input[N].call_id` longer than this with
+ * `invalid_request_error: The length of the value must be <= 64`. Providers
+ * that emit longer ids (Muse uses ~100 characters) would otherwise poison any
+ * conversation that replays their history.
+ */
+export const RESPONSES_CALL_ID_MAX_LENGTH = 64;
+/**
+ * Shorten over-long tool-call ids so a `function_call` and its
+ * `function_call_output` keep referring to each other. The mapping is
+ * deterministic, so replaying the same history yields the same ids across
+ * turns; ids already within the limit are returned untouched.
+ */
+export function normalizeResponsesCallIds(input) {
+    if (!Array.isArray(input))
+        return input;
+    const idOf = (item) => item !== null && typeof item === 'object'
+        && (item.type === 'function_call' || item.type === 'function_call_output')
+        && typeof item.call_id === 'string' ? item.call_id : undefined;
+    const mapping = new Map();
+    const used = new Set();
+    for (const item of input) {
+        const id = idOf(item);
+        if (id !== undefined && id.length <= RESPONSES_CALL_ID_MAX_LENGTH) {
+            mapping.set(id, id);
+            used.add(id);
+        }
+    }
+    for (const item of input) {
+        const id = idOf(item);
+        if (id === undefined || mapping.has(id))
+            continue;
+        let attempt = 0;
+        let shortened;
+        do {
+            const hash = createHash('sha256');
+            if (attempt > 0)
+                hash.update(String(attempt)).update('\0');
+            shortened = `call_${hash.update(id).digest('hex').slice(0, RESPONSES_CALL_ID_MAX_LENGTH - 5)}`;
+            attempt += 1;
+        } while (used.has(shortened));
+        mapping.set(id, shortened);
+        used.add(shortened);
+    }
+    return input.map((item) => {
+        const id = idOf(item);
+        if (id === undefined)
+            return item;
+        const next = mapping.get(id) ?? id;
+        return next === id ? item : { ...item, call_id: next };
+    });
 }
 /**
  * Convert harness messages into Responses `instructions` + `input` items.
@@ -123,7 +176,7 @@ export function toResponsesInput(messages, system, reasoningFor) {
         flushMessage();
     }
     const instructions = system ?? (systemTexts.length > 0 ? systemTexts.join('\n\n') : undefined);
-    return { ...instructions === undefined ? {} : { instructions }, input };
+    return { ...instructions === undefined ? {} : { instructions }, input: normalizeResponsesCallIds(input) };
 }
 /**
  * Map harness tool schemas to Responses function tools.

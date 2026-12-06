@@ -5737,8 +5737,57 @@ function toResponsesInput(messages, system, reasoningFor) {
 	const instructions = system ?? (systemTexts.length > 0 ? systemTexts.join("\n\n") : void 0);
 	return {
 		...instructions === void 0 ? {} : { instructions },
-		input
+		input: normalizeResponsesCallIds$1(input)
 	};
+}
+/**
+* The gateway rejects `input[N].call_id` longer than this with
+* `invalid_request_error: The length of the value must be <= 64`. Providers
+* that emit longer ids (Muse uses ~100 characters) would otherwise poison any
+* conversation that replays their history.
+*/
+const RESPONSES_CALL_ID_MAX_LENGTH$1 = 64;
+/**
+* Shorten over-long tool-call ids so a `function_call` and its
+* `function_call_output` keep referring to each other. The mapping is
+* deterministic, so replaying the same history yields the same ids across
+* turns; ids already within the limit are returned untouched.
+*/
+function normalizeResponsesCallIds$1(input) {
+	if (!Array.isArray(input)) return input;
+	const idOf = (item) => item !== null && typeof item === "object" && (item.type === "function_call" || item.type === "function_call_output") && typeof item.call_id === "string" ? item.call_id : void 0;
+	const mapping = /* @__PURE__ */ new Map();
+	const used = /* @__PURE__ */ new Set();
+	for (const item of input) {
+		const id = idOf(item);
+		if (id !== void 0 && id.length <= RESPONSES_CALL_ID_MAX_LENGTH$1) {
+			mapping.set(id, id);
+			used.add(id);
+		}
+	}
+	for (const item of input) {
+		const id = idOf(item);
+		if (id === void 0 || mapping.has(id)) continue;
+		let attempt = 0;
+		let shortened;
+		do {
+			const hash = createHash("sha256");
+			if (attempt > 0) hash.update(String(attempt)).update("\0");
+			shortened = `call_${hash.update(id).digest("hex").slice(0, RESPONSES_CALL_ID_MAX_LENGTH$1 - 5)}`;
+			attempt += 1;
+		} while (used.has(shortened));
+		mapping.set(id, shortened);
+		used.add(shortened);
+	}
+	return input.map((item) => {
+		const id = idOf(item);
+		if (id === void 0) return item;
+		const next = mapping.get(id) ?? id;
+		return next === id ? item : {
+			...item,
+			call_id: next
+		};
+	});
 }
 /**
 * Map harness tool schemas to Responses function tools.
