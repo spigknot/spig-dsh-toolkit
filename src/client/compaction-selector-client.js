@@ -6,7 +6,10 @@
  * per-session outcome metadata only (no prompt text).
  *
  * Chat line: `conversation.chat.turnTail` occupant `compaction-notice`,
- * injected per sessionId. It fetches `notices {sessionId}` on mount/session
+ * injected per sessionId. The slot renders on every completed turn, so the
+ * line is anchored: it shows only on the turn whose number matches
+ * `notice.turn` (stamped by the host from `compaction/start`); other turns
+ * and unanchored notices render nothing. It fetches `notices {sessionId}` on mount/session
  * change and re-fetches on the session's verified event source
  * (`binding.eventSource`: durable accepted `compaction/end` appends reload
  * the board, reconnect replaces reconcile it). A bounded stale-retry covers
@@ -279,6 +282,37 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
     if (fails > 0) line += `(${t("chatFallbackMark").repeat(fails)})`;
     if (notice.outcome === "session" && fails === 0 && notice.sessionEqualsPrimary !== true) line += t("chatSessionTag");
     return line;
+  }
+
+  function isTurnNumber(value) {
+    return Number.isSafeInteger(value) && value >= 0;
+  }
+
+  /**
+   * Turn number of a turn-tail owner context. Verified owner props
+   * (`TurnTailOwnerProps`): `{ turn: TurnLocation, seq, openFile }` with
+   * `TurnLocation.turn: number`. A bare number is accepted too; anything
+   * else is unknown.
+   */
+  function turnNumberOf(...args) {
+    for (const arg of args) {
+      if (!arg || typeof arg !== "object" || Array.isArray(arg)) continue;
+      const turn = arg.turn;
+      if (isTurnNumber(turn)) return turn;
+      if (turn && typeof turn === "object" && isTurnNumber(turn.turn)) return turn.turn;
+    }
+    return undefined;
+  }
+
+  /**
+   * Notices anchored to one turn. The turn tail renders on every completed
+   * turn, so the line must only show on the turn whose compaction produced
+   * the notice (`notice.turn`, stamped by the host). An unknown turn or an
+   * unanchored notice matches nothing: no line beats a repeated line.
+   */
+  function noticesForTurn(notices, turn) {
+    if (!Array.isArray(notices) || !isTurnNumber(turn)) return [];
+    return notices.filter((notice) => isValidNotice(notice) && notice.turn === turn);
   }
 
   function shouldCloseAfterSave(saveState) {
@@ -896,9 +930,10 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
    * so the previous session's line never flashes. RPC failures render
    * nothing — never raw text.
    */
-  function CompactionChatNotice({ connection, sessionId, sessionsOf, t }) {
+  function CompactionChatNotice({ connection, sessionId, sessionsOf, t, turnNumber, turn }) {
     const React = require("react");
     const h = React.createElement;
+    const anchor = isTurnNumber(turnNumber) ? turnNumber : turnNumberOf({ turn });
     const source = React.useMemo(
       () => createNoticeSource(connection, sessionId, sessionsOf, undefined, ATTACH_RETRY_DELAYS_MS),
       // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -912,7 +947,8 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
     }, [source]);
 
     if (snapshot.error) return null;
-    return h(ChatNoticeLine, { notices: snapshot.notices, t });
+    // Only the turn the compaction ran in shows the line.
+    return h(ChatNoticeLine, { notices: noticesForTurn(snapshot.notices, anchor), t });
   }
 
   function mountLocales(ctx) {
@@ -975,7 +1011,7 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
       id: "compaction-notice",
       order: 11,
       locale: NS,
-      inject: (...turnArgs) => ({ connection, sessionId: sessionIdFromTurn(...turnArgs), sessionsOf, t }),
+      inject: (...turnArgs) => ({ connection, sessionId: sessionIdFromTurn(...turnArgs), turnNumber: turnNumberOf(...turnArgs), sessionsOf, t }),
     }, CompactionChatNotice));
   }
 
@@ -995,6 +1031,8 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
     chatLineForSession,
     latestValidNotice,
     latestAt,
+    turnNumberOf,
+    noticesForTurn,
     routeNameOf,
     compactionEndSeq,
     shouldCloseAfterSave,

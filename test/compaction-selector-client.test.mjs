@@ -821,3 +821,44 @@ test('compaction reads rich session catalog without writing to chat or rediscove
   assert.deepEqual((await c.save({primary:{provider:'p',model:'m',effort:'custom'}})).view.providers,groups);
   assert.equal(calls.at(-1)[1].includeCatalog,false);
 });
+
+test("turn anchor: the chat line shows only on the turn the compaction ran in", () => {
+  const factory = new Function(`${readFileSync(selectorSource, "utf8")}\nreturn createCompactionSelectorClient;`)();
+  const notices = [
+    { at: "1", outcome: "primary", reasonCode: "ok", model: "p/old", turn: 3 },
+    { at: "2", outcome: "primary", reasonCode: "ok", model: { provider: "p", model: "new", effort: "medium" }, turn: 7 },
+    { at: "3", outcome: "primary", reasonCode: "ok", model: "p/unanchored" },
+  ];
+  const h = (tag, props, ...children) => ({ tag, props: props ?? null, children: children.flat(Infinity) });
+  const react = {
+    createElement: h,
+    useMemo: (fn) => fn(),
+    useEffect: () => {},
+    useSyncExternalStore: () => ({ notices, loading: false, error: undefined, revision: 1 }),
+  };
+  const mod = factory(requireFor(react));
+  const { CompactionChatNotice, ChatNoticeLine, noticesForTurn, turnNumberOf } = mod;
+  const t = enT();
+  const connection = { rpc: { async call() { return { ok: true, value: { notices } }; } } };
+  const lineFor = (extra) => {
+    const node = CompactionChatNotice({ connection, sessionId: "s", sessionsOf: () => undefined, t, ...extra });
+    return node === null ? "" : textOf(ChatNoticeLine(node.props));
+  };
+  // Owner props of the slot (`TurnTailOwnerProps`): { turn: TurnLocation, seq }.
+  assert.equal(lineFor({ turn: { turn: 7, status: "closed" }, seq: 90 }), "Compacted by p/new (medium)");
+  assert.equal(lineFor({ turn: { turn: 3 }, seq: 40 }), "Compacted by p/old (default)");
+  // Turns without a compaction render nothing (the reported bug: every turn repeated the line).
+  for (const turn of [1, 2, 4, 5, 6, 8]) assert.equal(lineFor({ turn: { turn }, seq: 1 }), "", `turn ${turn} must stay empty`);
+  // Unknown turn context or unanchored notices never fall back to "latest notice".
+  assert.equal(lineFor({}), "");
+  assert.equal(lineFor({ turn: undefined }), "");
+  assert.equal(lineFor({ turnNumber: 7 }), "Compacted by p/new (medium)");
+  assert.deepEqual(noticesForTurn(notices, 7).map((n) => n.at), ["2"]);
+  assert.deepEqual(noticesForTurn(notices, undefined), []);
+  assert.deepEqual(noticesForTurn([{ at: "1", outcome: "weird", turn: 7 }], 7), []);
+  assert.equal(turnNumberOf({ turn: { turn: 4 } }), 4);
+  assert.equal(turnNumberOf({ turn: 5 }), 5);
+  assert.equal(turnNumberOf("session-1"), undefined);
+  assert.equal(turnNumberOf({ turn: { turn: -1 } }), undefined);
+  assert.equal(turnNumberOf({ turn: { turn: 1.5 } }), undefined);
+});

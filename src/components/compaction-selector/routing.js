@@ -171,13 +171,19 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 		while (list.length > MAX_QUEUE) list.shift();
 		confirmQueue.set(entry.sessionId, list);
 	};
-	const confirmOldest = (sessionId) => {
+	/** Turn anchor of the chat line: the turn the compaction ran in, or (manual
+	 * compaction, `turn: null`) the last turn seen before it. Without an anchor
+	 * the client renders no line rather than repeating it on every turn. */
+	const lastTurn = new WeakMap();
+	const compactionTurn = new WeakMap();
+	const isTurn = (value) => Number.isSafeInteger(value) && value >= 0;
+	const confirmOldest = (sessionId, turn) => {
 		const list = confirmQueue.get(sessionId);
 		if (!list || list.length === 0) return;
 		const entry = list.shift();
 		if (list.length === 0) confirmQueue.delete(sessionId);
 		try {
-			onOutcome({ sessionId: entry.sessionId, outcome: entry.outcome, reasonCode: entry.reasonCode, model: entry.model, failedAttempts: entry.failedAttempts ?? 0, sessionEqualsPrimary: entry.sessionEqualsPrimary ?? false });
+			onOutcome({ sessionId: entry.sessionId, outcome: entry.outcome, reasonCode: entry.reasonCode, model: entry.model, failedAttempts: entry.failedAttempts ?? 0, sessionEqualsPrimary: entry.sessionEqualsPrimary ?? false, ...(isTurn(turn) ? { turn } : {}) });
 		} catch { /* host must never break on a notice */ }
 	};
 	const dropPending = (sessionId) => {
@@ -210,12 +216,21 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 			}
 		}
 		const sid = session?.id;
+		const trackable = session !== null && typeof session === 'object';
+		if (trackable && type === 'compaction/start') {
+			compactionTurn.set(session, isTurn(data?.turn) ? data.turn : lastTurn.get(session));
+		}
+		if (trackable && isTurn(data?.turn)) lastTurn.set(session, data.turn);
+		const anchor = trackable && compactionTurn.has(session)
+			? compactionTurn.get(session)
+			: (isTurn(data?.turn) ? data.turn : (trackable ? lastTurn.get(session) : undefined));
+		if (trackable && type === 'compaction/end') compactionTurn.delete(session);
 		if (typeof sid !== 'string' || !sid) return;
 		if (type === 'compaction/summary') {
-			confirmOldest(sid);
+			confirmOldest(sid, anchor);
 		} else if (type === 'compaction/end') {
 			if (data?.error !== undefined && data?.error !== null) dropPending(sid);
-			else if (data !== undefined) confirmOldest(sid);
+			else if (data !== undefined) confirmOldest(sid, anchor);
 		}
 	});
 

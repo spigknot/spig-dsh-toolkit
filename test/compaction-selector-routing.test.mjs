@@ -914,3 +914,39 @@ test('two failures then session records two fallbacks with the session route and
 	assert.deepEqual(outcomes[0].model, { provider: 'codex', model: 'g', effort: 'low' }, 'session route carries the session effort');
 	assert.equal(outcomes[0].failedAttempts, 2, 'two failed candidates before the session');
 });
+
+test('TURN-ANCHOR: outcome carries the turn the compaction ran in', async () => {
+	const store = { get: () => ({ primary: { provider: 'deepseek', model: 'd' }, scope: 'all' }) };
+	const { ctx, hooks } = ctxWithHooks(meterOf());
+	const outcomes = [];
+	installCompactionRouting(ctx, { store, onOutcome: (o) => outcomes.push(o) });
+	const run = async (session) => drain(hooks.get('llm/stream').call(fakeRuntime(), { provider: 'codex', model: 'g', purpose: 'compaction', messages: [], sessionId: session.id, signal: new AbortController().signal }, nextMarker));
+	// Automatic compaction inside turn 7: summary (no turn of its own) confirms with the start turn.
+	const auto = { id: 's-auto' };
+	confirm(hooks, auto, 'step/start', { turn: 7, step: 0 });
+	confirm(hooks, auto, 'compaction/start', { compactionId: 'c1', turn: 7 });
+	await run(auto);
+	confirm(hooks, auto, 'compaction/summary', { shadowedSeqs: [1] });
+	confirm(hooks, auto, 'compaction/end', { compactionId: 'c1', turn: 7 });
+	assert.equal(outcomes.length, 1);
+	assert.equal(outcomes[0].turn, 7);
+	// Later turns never re-anchor or re-emit the confirmed outcome.
+	confirm(hooks, auto, 'step/start', { turn: 8, step: 0 });
+	confirm(hooks, auto, 'turn/end', { turn: 8 });
+	assert.equal(outcomes.length, 1);
+	// Manual compaction (turn: null) anchors to the last turn seen before it.
+	const manual = { id: 's-manual' };
+	confirm(hooks, manual, 'step/start', { turn: 4, step: 2 });
+	confirm(hooks, manual, 'compaction/start', { compactionId: 'c2', turn: null });
+	await run(manual);
+	confirm(hooks, manual, 'compaction/end', { compactionId: 'c2', turn: null });
+	assert.equal(outcomes.length, 2);
+	assert.equal(outcomes[1].turn, 4);
+	// No turn ever seen: no anchor key at all (the client then renders no line).
+	const bare = { id: 's-bare' };
+	confirm(hooks, bare, 'compaction/start', { compactionId: 'c3', turn: null });
+	await run(bare);
+	confirm(hooks, bare, 'compaction/summary', { shadowedSeqs: [1] });
+	assert.equal(outcomes.length, 3);
+	assert.equal('turn' in outcomes[2], false);
+});

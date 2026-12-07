@@ -523,3 +523,14 @@ test("lifecycle fingerprint covers the selector without dropping the old fields"
 test("default selector path lives next to the other toolkit stores", () => {
   assert.ok(defaultCompactionSelectorPath((...parts) => parts.join("/")).endsWith("plugins/spig-dsh-toolkit/compaction-selector.json"));
 });
+
+test("notice board keeps only a valid turn anchor", () => {
+  const board = createNoticeBoard();
+  board.push("s", { outcome: "primary", model: "p/m", turn: 7 });
+  board.push("s", { outcome: "primary", model: "p/m", turn: "PRIVATE" });
+  board.push("s", { outcome: "primary", model: "p/m", turn: -1 });
+  board.push("s", { outcome: "primary", model: "p/m" });
+  const rows = board.forSession("s");
+  assert.equal(rows[0].turn, 7);
+  for (const row of rows.slice(1)) assert.equal("turn" in row, false);
+});

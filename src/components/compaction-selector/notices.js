@@ -36,6 +36,8 @@ export function createNoticeBoard({ limit = DEFAULT_LIMIT, maxSessions = DEFAULT
         ...(Number.isInteger(notice.failedAttempts) && notice.failedAttempts >= 0 && notice.failedAttempts <= 2
           ? { failedAttempts: notice.failedAttempts } : {}),
         ...(typeof notice.sessionEqualsPrimary === "boolean" ? { sessionEqualsPrimary: notice.sessionEqualsPrimary } : {}),
+        // Turn anchor: the client shows the line only on this turn's tail.
+        ...(Number.isSafeInteger(notice.turn) && notice.turn >= 0 ? { turn: notice.turn } : {}),
       };
       // Refresh recency so eviction below drops the stalest session.
       const list = rows.get(sessionId) ?? [];
