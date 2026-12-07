@@ -4,12 +4,22 @@
  * 1. Syntax-checks lib/, src/, scripts/, and Subscriptions/Antigravity host files.
  * 2. Dynamically imports every standalone Antigravity route module so missing
  *    exports or broken relative imports fail immediately.
+ * 3. Runs the two map gates, one parser each:
+ *    - `check-map.mjs`  → INVENTORY (orphan, missing, duplicate; set comparison).
+ *    - `code-map.mjs`   → ROUTES + curated-block mirror (routes and block only).
+ *
+ * Both checkers are imported statically on purpose: if one is ever deleted, the
+ * module resolver fails before any work happens. No extra presence check exists,
+ * because ESM resolution already fails closed — there is no path where a missing
+ * gate turns into a green run.
  */
 import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildClientBundle } from './build.mjs';
+import { checkMapCoverage } from './check-map.mjs';
+import { checkCodeMap } from './code-map.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -79,4 +89,18 @@ if (actualClient !== expectedClient) {
 	process.exit(1);
 }
 
+const mapResult = checkMapCoverage();
+if (mapResult.errors.length > 0) {
+	console.error(`check failed: MAPA-TOOLKIT.md inventory out of sync:\n- ${mapResult.errors.join('\n- ')}`);
+	process.exit(1);
+}
+
+// Routes + curated block (imported statically at the top).
+const routeResult = await checkCodeMap();
+if (routeResult.errors.length > 0) {
+	console.error(`check failed: routes/curated block out of sync:\n- ${routeResult.errors.join('\n- ')}`);
+	process.exit(1);
+}
+
 console.log(`check ok: ${syntaxTargets.length} syntax-checked, ${importTargets.length} route modules imported, lib/client.js parity verified (${relative(ROOT, ROOT) || '.'}).`);
+console.log(`map ok: ${mapResult.scopeFiles} sources covered by ${mapResult.cited} inventory paths (no orphan, no missing, no duplicate); routes ${routeResult.routes ?? '?'} ids, curated block mirrored.`);

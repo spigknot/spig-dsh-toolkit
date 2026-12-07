@@ -1,0 +1,27 @@
+# Contexto de busca (ripgrep do harness) — não é .gitignore.
+#
+# Objetivo: manter gerados e artefatos fora da busca textual sem esconder
+# fonte que alguém precisa ler. Só entra aqui o que é (a) gerado por script,
+# (b) artefato, (c) lockfile, ou (d) texto grande que ninguém lê linha a linha.
+#
+# REGRA DURA: fonte grande editada à mão NUNCA fica fora da busca. Os três
+# bundles abaixo têm regiões `//#region` editadas diretamente (nenhum script
+# deste repo os gera) e por isso aparecem com negação explícita no fim.
+
+# (a) Gerado por scripts/build.mjs — comparado byte a byte pelo `npm run check`.
+lib/client.js
+
+# (b) Artefatos de build.
+*.map
+
+# (c) Lockfile: reproduzível a partir do package.json, não é fonte.
+pnpm-lock.yaml
+
+# (d) Textos grandes que ninguém lê: nada além dos casos acima hoje.
+# (novo texto >= 200 KB deve ser adicionado aqui OU negado explicitamente)
+
+# ---------------------------------------------------------------------------
+# Allowlist: fonte grande editada à mão, precisa permanecer pesquisável.
+!components/subscriptions/lib/index.js
+!components/subscriptions/lib/client.js
+!components/thinking-provider/lib/client.js

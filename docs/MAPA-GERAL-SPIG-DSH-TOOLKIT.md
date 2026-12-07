@@ -1,6 +1,6 @@
 # Mapa geral — spig-dsh-toolkit
 
-> Relação objetiva dos componentes, arquivos e funções principais. Detalhe de implementação fica nos testes e no `ARCHITECTURE.md`.
+> **Retrato histórico de integração.** Para localizar código atual, comece por [Rotas por tarefa no mapa da raiz](../MAPA-TOOLKIT.md#rotas-por-tarefa). Este arquivo registra a árvore descrita abaixo; não é um segundo inventário a manter.
 > Mapa da integração: `main` (archive-manager + rebuild da busca) + `fix/compaction-selector-fechamento-1` (`c891150`, seletor de compactação aprovado no reaceite). Descreve a árvore de integração, não o perfil instalado.
 
 ## Entrypoints
