@@ -60,6 +60,18 @@ function clearProbes() {
 }
 
 /**
+ * Ambiente para git de inspeção: herda o processo, mas descarta o estado que
+ * um hook de commit exporta (`GIT_DIR` e correlatos). Sem isso, um `ls-files`
+ * num fixture fora de repo enxergaria o repositório do commit e o gate
+ * "sem Git falha fechado" viraria falso verde justamente no pre-commit.
+ */
+function repoGitEnv() {
+  const env = { ...process.env, GIT_CONFIG_COUNT: '0' };
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_NAMESPACE']) delete env[key];
+  return env;
+}
+
+/**
  * Repo git vazio usado como `cwd` dos probes. Existe para isolar a medição do
  * `.gitignore` do repo: dentro do repo real um `.gitignore` que casa o mesmo
  * caminho vence a última palavra e esconde tanto a cobertura do `.ignore`
@@ -71,7 +83,7 @@ function probeRepoDir() {
   if (probeRepo) return probeRepo;
   const dir = mkdtempSync(join(tmpdir(), 'dsh-code-map-repo-'));
   probeDirs.push(dir);
-  execFileSync('git', ['init', '-q'], { cwd: dir, stdio: 'ignore', env: { ...process.env, GIT_CONFIG_COUNT: '0' } });
+  execFileSync('git', ['init', '-q'], { cwd: dir, stdio: 'ignore', env: repoGitEnv() });
   probeRepo = dir;
   return dir;
 }
@@ -158,7 +170,7 @@ function readRepoFiles(root) {
       cwd: root,
       encoding: 'utf8',
       maxBuffer: 32 * 1024 * 1024,
-      env: { ...process.env, GIT_CONFIG_COUNT: '0' },
+      env: repoGitEnv(),
     });
     return out
       .split('\u0000')
@@ -286,7 +298,7 @@ function checkIgnore(root, excludesFile, paths) {
         input: `${paths.join('\u0000')}\u0000`,
         encoding: 'utf8',
         maxBuffer: 64 * 1024 * 1024,
-        env: { ...process.env, GIT_CONFIG_COUNT: '0' },
+        env: repoGitEnv(),
       },
     );
   } catch (error) {
@@ -334,7 +346,7 @@ function rgEffectiveFiles(root) {
         cwd: root,
         encoding: 'utf8',
         maxBuffer: 64 * 1024 * 1024,
-        env: { ...process.env, GIT_CONFIG_COUNT: '0' },
+        env: repoGitEnv(),
       },
     );
   } catch {

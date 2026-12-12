@@ -151,7 +151,7 @@ test("effective chain inserts reserve before hydrogen and session last", () => {
   assert.equal(without[2].conditional, true);
 });
 
-test("chain line explains blocks only on the last two steps with existing labels", () => {
+test("chain line explains conditional plans and uses existing labels", () => {
   const { chainLineForSelection, LOCALES } = loadFactory();
   assert.ok(typeof LOCALES.en.chainBlocksNote === "string" && LOCALES.en.chainBlocksNote.length > 0);
   assert.ok(typeof LOCALES["pt-BR"].chainBlocksNote === "string");
@@ -294,4 +294,158 @@ test("onOutcome forwards recovery to the board (descriptor passthrough)", () => 
   const source = readFileSync(descriptorSource, "utf8");
   assert.match(source, /recovery[^]*board\.push|board\.push\([^]*recovery/u, "onOutcome must forward recovery");
   assert.match(source, /\{\s*sessionId,\s*outcome,\s*reasonCode,\s*model,\s*failedAttempts,\s*sessionEqualsPrimary,\s*turn,\s*recovery\s*\}/u);
+});
+
+test("board stores only the allowlisted health diagnosis, never raw fields", () => {
+  const board = createNoticeBoard();
+  board.push("s1", {
+    outcome: "health",
+    reasonCode: "over-budget",
+    turn: 55,
+    health: {
+      bytes: 3306809,
+      limit: 16,
+      calls: 0,
+      rejected: [
+        { stage: "primary", code: "single-only", prompt: "PRIVATE-PROMPT" },
+        { stage: "fallback", code: "single-only" },
+        { stage: "hydrogen", code: "over-budget" },
+        { stage: "session", code: "over-budget" },
+      ],
+      prompt: "PRIVATE-PROMPT",
+      error: "PRIVATE-STACK",
+    },
+    model: { provider: "p", model: "must-not-stick" },
+    recovery: { routes: [{ provider: "p", model: "must-not-stick" }], blocks: 9, calls: 9 },
+    messages: "PRIVATE-PROMPT",
+  });
+  const [notice] = board.forSession("s1");
+  assert.deepEqual(Object.keys(notice).sort(), ["at", "health", "outcome", "reasonCode", "turn"]);
+  assert.equal(notice.outcome, "health");
+  assert.equal(notice.reasonCode, "over-budget");
+  assert.equal(notice.turn, 55);
+  assert.deepEqual(notice.health, {
+    bytes: 3306809,
+    limit: 16,
+    calls: 0,
+    rejected: [
+      { stage: "primary", code: "single-only" },
+      { stage: "fallback", code: "single-only" },
+      { stage: "hydrogen", code: "over-budget" },
+      { stage: "session", code: "over-budget" },
+    ],
+  });
+  assert.doesNotMatch(JSON.stringify(notice), /PRIVATE|must-not-stick/u);
+});
+
+test("board drops malformed health notices and invalid rejected entries fail closed", () => {
+  const board = createNoticeBoard();
+  // Unknown reason codes are not diagnostics.
+  board.push("s", { outcome: "health", reasonCode: "bogus", health: { bytes: 10, limit: 16, calls: 0 } });
+  // Non-integer / out-of-contract numbers leave nothing substantive to show.
+  const impossible = { outcome: "health", reasonCode: "pressure", health: { bytes: "3MB", limit: 15, calls: 17 } };
+  board.push("s", impossible);
+  assert.equal(loadFactory().formatOutcomeLine([impossible], enT()), "");
+  board.push("s", { outcome: "health", reasonCode: "pressure", health: { bytes: 0, limit: 16 } });
+  assert.deepEqual(board.forSession("s"), []);
+  // Invalid rejected entries are dropped individually; valid siblings survive cleaned.
+  board.push("s", {
+    outcome: "health",
+    reasonCode: "recovery-failed",
+    health: {
+      bytes: 1401788,
+      limit: 16,
+      calls: 4,
+      rejected: [
+        { stage: "primary", code: "bogus-code" },
+        { stage: "evil<script>", code: "failed" },
+        { stage: "hydrogen", code: "finish-error", error: "RAW-ERROR" },
+        { stage: "session", code: "timeout" },
+      ],
+    },
+  });
+  const [notice] = board.forSession("s");
+  assert.deepEqual(notice.health, {
+    bytes: 1401788,
+    limit: 16,
+    calls: 4,
+    rejected: [
+      { stage: "hydrogen", code: "finish-error" },
+      { stage: "session", code: "timeout" },
+    ],
+  });
+  assert.doesNotMatch(JSON.stringify(notice), /RAW-ERROR|bogus-code|evil/u);
+});
+
+test("Antigravity checkbox authorizes external summarizers without guaranteeing a result", () => {
+  const { LOCALES } = loadFactory();
+  for (const lang of ["en", "pt-BR"]) {
+    assert.ok(LOCALES[lang].allowAgyLabel.length > 0, `${lang} label`);
+    assert.ok(LOCALES[lang].allowAgyHint.length > 0, `${lang} hint`);
+    assert.match(LOCALES[lang].allowAgyHint, /16/u, `${lang} hint states the call budget`);
+  }
+  assert.match(LOCALES.en.allowAgyLabel, /external summarizers/iu);
+  assert.match(LOCALES.en.allowAgyHint, /authoriz/iu);
+  assert.match(LOCALES.en.allowAgyHint, /does not guarantee/iu);
+  assert.match(LOCALES.en.allowAgyHint, /only when available/iu);
+  assert.match(LOCALES["pt-BR"].allowAgyLabel, /resumidores externos/iu);
+  assert.match(LOCALES["pt-BR"].allowAgyHint, /autoriza/iu);
+  assert.match(LOCALES["pt-BR"].allowAgyHint, /não garante/iu);
+});
+
+test("chain copy describes conditional regional splits under one 16-call total", () => {
+  const { LOCALES } = loadFactory();
+  assert.match(LOCALES.en.chainLabel, /conditional/iu);
+  assert.match(LOCALES["pt-BR"].chainLabel, /condicional/iu);
+  assert.match(LOCALES.en.chainBlocksNote, /regions/iu);
+  assert.match(LOCALES.en.chainBlocksNote, /16 total|total limit is 16/iu);
+  assert.match(LOCALES.en.chainBlocksNote, /only when available and safe/iu);
+  assert.match(LOCALES["pt-BR"].chainBlocksNote, /regiões/iu);
+  assert.match(LOCALES["pt-BR"].chainBlocksNote, /limite total é de 16/iu);
+  assert.match(LOCALES["pt-BR"].chainBlocksNote, /disponível e segura/iu);
+});
+
+test("settings diagnosis renders last health plan and route rejections without raw data", () => {
+  const { formatOutcomeLine, chatLineForSession, LOCALES } = loadFactory();
+  const success = { outcome: "primary", reasonCode: "ok", model: { provider: "p", model: "m" } };
+  const health = {
+    outcome: "health",
+    reasonCode: "over-budget",
+    turn: 55,
+    health: {
+      bytes: 3306809,
+      limit: 16,
+      calls: 0,
+      rejected: [
+        { stage: "primary", code: "single-only" },
+        { stage: "fallback", code: "single-only" },
+        { stage: "hydrogen", code: "over-budget" },
+        { stage: "session", code: "over-budget" },
+      ],
+    },
+  };
+  const en = formatOutcomeLine([success, health], enT());
+  assert.match(en, /3306809/u, "shows eligible-history size, not a prompt");
+  assert.match(en, /16/u, "shows the call limit");
+  assert.match(en, /primary single-only/u);
+  assert.match(en, /hydrogen over-budget/u);
+  assert.match(en, /session over-budget/u);
+  assert.match(en, /new session/iu, "failure is actionable");
+  const pt = formatOutcomeLine([success, health], ptT());
+  assert.match(pt, /3306809/u);
+  assert.match(pt, /primary single-only/u);
+  assert.match(pt, /nova sessão/iu);
+  // Pressure is a diagnosis, not a completed compaction: reason is localized
+  // and the chat dock line ignores health notices entirely.
+  const pressure = { outcome: "health", reasonCode: "pressure", health: { bytes: 629174, limit: 16, calls: 0 } };
+  assert.match(formatOutcomeLine([pressure], ptT()), new RegExp(LOCALES["pt-BR"].healthReason_pressure, "u"));
+  assert.equal(chatLineForSession([health], enT()), null);
+  // Client-side cleaning fails closed too: nothing raw is echoed.
+  const dirty = { outcome: "health", reasonCode: "PRIVATE-REASON", health: { bytes: "RAW-BYTES", limit: 16, calls: 99, rejected: [{ stage: "primary", code: "RAW-CODE" }] } };
+  const cleaned = formatOutcomeLine([success, dirty], enT());
+  assert.doesNotMatch(cleaned, /PRIVATE-REASON|RAW-BYTES|RAW-CODE/u);
+  // Section wires the translator and a diagnosis label (informative only).
+  const source = readFileSync(selectorSource, "utf8");
+  assert.match(source, /formatOutcomeLine\(view\.notices,\s*t\)/u);
+  assert.match(source, /diagnosticLabel/u);
 });

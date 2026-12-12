@@ -1,4 +1,5 @@
 import { C as thresholdTokens, S as retainTokens, a as pluginSectionId, b as compactionPolicyFrom, g as LOG_PREFIX, o as readSettingsSection, t as Config, w as isUnknownRecord, x as policyForModel } from "../src-Cwr6N05S.js";
+import { activeRequestStart, publicHistoryBytes } from "../../../subscriptions/lib/antigravity-cli-local.js";
 //#region packages/compaction/src/index.ts
 /**
 * Host-side execution of the plugin's own context-compaction percentages.
@@ -43,9 +44,6 @@ const TOKEN_METER_SERVICE = "tokenMeter";
 const LLM_SERVICE = "llm";
 function log(...args) {
 	console.log(LOG_PREFIX, ...args);
-}
-function messageOf(error) {
-	return error instanceof Error ? error.message : String(error);
 }
 /** A non-empty string, or `undefined` so an empty route half cannot win a fallback. */
 function nonEmptyString(value) {
@@ -220,6 +218,7 @@ async function targetOf(ctx, agent, signal, policy, modelSelection) {
 	const ratios = policyForModel(policy, route.provider, route.model);
 	return {
 		session,
+		route,
 		backend,
 		meter,
 		threshold: thresholdTokens(contextWindow, ratios.thresholdRatio),
@@ -289,16 +288,31 @@ function balanceCuts(session, seqs) {
 * @param retainBudget - minimum recent-tail tokens kept verbatim.
 * @returns the inclusive positional seq range, or `null` when nothing is safe.
 */
-function activeTurnStartIdx(session, seqs, firstIdx) {
-	const eventAt = session.eventAt;
-	if (typeof eventAt !== "function") return seqs.length;
-	for (let index = seqs.length - 1; index >= firstIdx; index -= 1) {
-		const event = Reflect.apply(eventAt, session, [seqs[index]]);
-		if (isUnknownRecord(event) && event.type === "user/message") return index;
-	}
-	return seqs.length;
+function surfaceMessages(session, seqs) {
+	return seqs.map(seq => {
+		const event = session.eventAt(seq);
+		if (!event) return null;
+		if (typeof session.deriveEventMessage === "function") return session.deriveEventMessage(event);
+		return event.type === "user/message" ? event.data : event.data?.message;
+	});
 }
-function selectCompactableRange(session, measurement, retainBudget) {
+// A steering message can follow an apparent answer within the same turn.
+// A replacement checkpoint has a new seq but belongs to the older span.
+function protectedTail(session, seqs, messages, turn) {
+	const fallback = activeRequestStart(messages);
+	if (!Number.isSafeInteger(turn) || !Number.isSafeInteger(session.seq)) return fallback;
+	for (let seq = session.seq - 1; seq >= 0; seq--) {
+		const event = session.eventAt(seq);
+		if (event?.type === "turn/end") break;
+		if (event?.type !== "turn/start") continue;
+		if (event.data?.turn !== turn) break;
+		const admitted = seqs.findIndex((id, i) => id > seq && messages[i]?.source?.kind !== "compact-checkpoint");
+		if (admitted >= 0) return Math.min(fallback, admitted);
+		break;
+	}
+	return fallback;
+}
+function selectCompactableRange(session, measurement, retainBudget, turn) {
 	const nodes = measurement.nodes;
 	if (nodes.length === 0) return null;
 	const surface = session.surface;
@@ -314,29 +328,18 @@ function selectCompactableRange(session, measurement, retainBudget) {
 		keepFromIdx = index;
 		if (accumulated >= retainBudget) break;
 	}
-	const activeTurnIdx = activeTurnStartIdx(session, seqs, firstIdx);
+	const messages = surfaceMessages(session, seqs);
+	const activeTurnIdx = protectedTail(session, seqs, messages, turn);
 	if (activeTurnIdx < keepFromIdx) keepFromIdx = activeTurnIdx;
 	if (keepFromIdx <= firstIdx) return null;
 	while (keepFromIdx > firstIdx && cuts[keepFromIdx] !== true) keepFromIdx -= 1;
 	if (keepFromIdx <= firstIdx) return null;
 	return {
 		start: seqs[firstIdx],
-		end: seqs[keepFromIdx - 1]
+		end: seqs[keepFromIdx - 1],
+		tokens: nodes.slice(firstIdx, keepFromIdx).reduce((sum, node) => sum + node.tokens, 0),
+		messages: messages.slice(firstIdx, keepFromIdx)
 	};
-}
-/**
-* {@link compactSessionRegion} over an already-taken measurement.
-*
-* The pressure path measures once to decide `totalTokens >= threshold` and then
-* needs the same snapshot for selection; taking it again would double the only
-* O(surface) cost in the pass and could in principle select against a newer
-* generation than the one that triggered.
-*/
-async function compactMeasuredRegion(deps, agent, session, measurement, retainBudget, signal) {
-	const range = selectCompactableRange(session, measurement, retainBudget);
-	if (range === null) return null;
-	const result = await deps.compaction.compactRegion(range.start, range.end, agent, signal);
-	return isUnknownRecord(result) ? result : {};
 }
 /** One log line for a completed compaction, tolerant of a backend result that omits fields. */
 function describeResult(result) {
@@ -350,7 +353,7 @@ function describeResult(result) {
 * pressure pass immediately after this one with a surface that is either already
 * under its higher threshold or still a valid target for it.
 */
-async function compactOnPressure(ctx, payload, toolkitConfig) {
+async function compactOnPressure(ctx, payload, toolkitConfig, attempts) {
 	const policy = policyOf(ctx, toolkitConfig);
 	if (!isUnknownRecord(payload) || !isUnknownRecord(payload.agent)) return;
 	const agent = payload.agent;
@@ -358,16 +361,49 @@ async function compactOnPressure(ctx, payload, toolkitConfig) {
 	if (target === void 0) return;
 	const measurement = measurementOf(target.meter, target.session);
 	if (measurement === void 0) return;
-	if (measurement.totalTokens < target.threshold) return;
-	const result = await compactMeasuredRegion({
-		meter: target.meter,
-		compaction: target.backend
-	}, agent, target.session, measurement, target.retainBudget, signalOf(payload));
-	if (result === null) {
-		log("compaction policy: above threshold but no safe range to compact");
+	const { session, route } = target;
+	const prevention = route.provider === "antigravity" && requestConfigOf(session)?.provider === "antigravity"
+		? ctx.get?.("spigCompactionBudget")?.forPrevention?.() : undefined;
+	const highTokens = measurement.totalTokens >= target.threshold;
+	if (!highTokens && !prevention) return;
+	const signal = signalOf(payload);
+	if (signal?.aborted) return;
+	const range = selectCompactableRange(session, measurement, target.retainBudget, payload.turn);
+	const bytes = prevention && range ? publicHistoryBytes(range.messages) : 0;
+	if (!highTokens && bytes < prevention.thresholdBytes) return;
+	const report = reason => {
+		try { prevention?.report(session.id, reason, bytes, payload.turn); } catch { /* best effort */ }
+	};
+	// A lone checkpoint or a prefix smaller than the framing allowance
+	// cannot usefully relieve pressure from the retained tail.
+	if (!range || (prevention && (range.tokens <= 128 || range.messages.every(m => !m || m.source?.kind === "compact-checkpoint")))) {
+		if (prevention && attempts.get(session) !== "no-safe-range") {
+			attempts.set(session, "no-safe-range");
+			report("no-safe-range");
+		}
 		return;
 	}
-	log(`compaction policy: ${describeResult(result)}`);
+	// The surface is positional. Tail appends and compaction/start or /end
+	// events alone do not change the selected history. Never key on session.seq.
+	const generation = session.surface.replaceGeneration;
+	const key = JSON.stringify([route.provider, route.model, prevention?.selectionKey, generation,
+		range.start, range.end, range.messages.length, bytes]);
+	if (prevention && attempts.get(session) === key) return;
+	if (prevention) attempts.set(session, key);
+	report("pressure");
+	try {
+		const result = await target.backend.compactRegion(range.start, range.end, agent, signal);
+		if (prevention && session.surface.replaceGeneration === generation && session.surface.nodes.includes(range.start)) {
+			report("unchanged");
+			return;
+		}
+		attempts.delete(session);
+		log(`compaction policy: ${describeResult(result ?? {})}`);
+	} catch (error) {
+		if (signal?.aborted) attempts.delete(session);
+		else if (error?.code !== "recovery-failed" && error?.code !== "recovery-deadline") report("unchanged");
+		throw error;
+	}
 }
 /**
 * The `agent/pre-step` waterfall listener.
@@ -375,11 +411,11 @@ async function compactOnPressure(ctx, payload, toolkitConfig) {
 * The decision is always forwarded to `next()`, whether or not this pass did any
 * work, so a later listener (including the official backend's) still runs.
 */
-async function handlePreStep(ctx, payload, next, toolkitConfig) {
+async function handlePreStep(ctx, payload, next, toolkitConfig, attempts) {
 	try {
-		await compactOnPressure(ctx, payload, toolkitConfig);
-	} catch (error) {
-		log("compaction policy error:", messageOf(error));
+		await compactOnPressure(ctx, payload, toolkitConfig, attempts);
+	} catch {
+		log("compaction policy: attempt did not finish; forwarding step");
 	}
 	return typeof next === "function" ? Reflect.apply(next, void 0, []) : void 0;
 }
@@ -394,7 +430,8 @@ async function handlePreStep(ctx, payload, next, toolkitConfig) {
 */
 function installCompactionPolicy(ctx, toolkitConfig) {
 	ctx.effect(() => {
-		const disposer = ctx.on("agent/pre-step", (...args) => handlePreStep(ctx, args[0], args[1], toolkitConfig), { global: true });
+		const attempts = new WeakMap();
+		const disposer = ctx.on("agent/pre-step", (payload, next) => handlePreStep(ctx, payload, next, toolkitConfig, attempts), { global: true });
 		return typeof disposer === "function" ? disposer : void 0;
 	}, `${LOG_PREFIX}: compaction policy`);
 }

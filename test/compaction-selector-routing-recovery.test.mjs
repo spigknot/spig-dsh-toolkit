@@ -106,7 +106,7 @@ test('RECOVERY-TRACER: sessão agy opt-in com primário que cabe resolve em 1 ch
 	});
 });
 
-test('primário/reserva oversized são single-only mesmo com chunking:true legado (zero blocos, zero chamadas)', async () => {
+test('primário sem janela declarada não parcela mesmo com chunking:true legado; reserva com capacidade executa', async () => {
 	const store = { get: () => ({ primary: { provider: 'deepseek', model: 'd' }, fallback: { provider: 'p2', model: 'm2' }, scope: 'all', useAntigravity: true, chunking: true }) };
 	const { ctx, hooks } = ctxWithHooks(lenMeter());
 	const outcomes = [];
@@ -404,7 +404,7 @@ test('reasoning privado é removido da cópia de dispatch (fluxo normal, histór
 	const messages = [
 		textMsg('system', 'sys'),
 		{
-			role: 'assistant', source: { kind: 'history' },
+			role: 'assistant', source: { kind: 'model', provider: 'antigravity', model: 'gem', replayState: { trace: 'sig-secreta' } },
 			content: [
 				{ type: 'reasoning', text: 'cadeia privada gigantesca' },
 				{ type: 'tool-call', id: 'c1', name: 'pwsh', arguments: '{"a":1}', signature: 'sig-secreta' },
@@ -412,14 +412,16 @@ test('reasoning privado é removido da cópia de dispatch (fluxo normal, histór
 				{ type: 'text', text: 'resposta-' + 'x'.repeat(400) },
 			],
 		},
+		{ role: 'tool', source: { kind: 'tool', callId: 'c1' }, toolCallId: 'c1', content: [{ type: 'text', text: 'ok' }] },
 		{ role: 'user', content: [{ type: 'text', text: INSTRUCTION }] },
 	];
 	const before = JSON.parse(JSON.stringify(messages));
 	await drain(hooks.get('llm/stream').call(runtime, agySession('gem', { messages }), () => { throw new Error('native extra must never run'); }));
 	assert.equal(calls.length, 1, 'sem skip por reasoning: fluxo normal');
 	const sent = calls[0].messages;
-	assert.deepEqual(sent.map((m) => m.role), ['system', 'assistant', 'user'], 'ordem e papéis preservados');
-	assert.deepEqual(sent[1].source, { kind: 'history' }, 'source preservado');
+	assert.deepEqual(sent.map((m) => m.role), ['system', 'assistant', 'tool', 'user'], 'ordem e papéis preservados');
+	assert.deepEqual(sent[1].source, { kind: 'model', provider: 'antigravity', model: 'gem' }, 'source real preservado sem replay');
+	assert.doesNotMatch(JSON.stringify(sent), /sig-secreta|sig2|cadeia privada|privado/u);
 	assert.deepEqual(sent[1].content.map((b) => b.type), ['tool-call', 'text'], 'só blocos públicos, em ordem');
 	assert.equal(sent[1].content[0].signature, undefined, 'campo privado removido do bloco público');
 	assert.deepEqual(messages, before, 'histórico original nunca é alterado');

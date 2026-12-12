@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { needsPublicAnswerBackup, publicAnswerDocument, publicAnswerFileName, savePublicAnswerIfNeeded } from '../components/subscriptions/lib/antigravity-answer-backup.js';
+import { assessPublicAnswer, needsPublicAnswerBackup, neutralizeHistoricalBridgeMarkers, publicAnswerDocument, publicAnswerFileName, savePublicAnswerIfNeeded } from '../components/subscriptions/lib/antigravity-answer-backup.js';
 
 const message = (role, text, source) => ({ role, content: [{ type: 'text', text }], ...(source ? { source: { kind: source } } : {}) });
 const ask = (text) => message('user', text, 'user');
@@ -41,6 +41,82 @@ test('needsPublicAnswerBackup: only call-free text qualifies (echoes with calls 
 	assert.equal(needsPublicAnswerBackup({ text: '   ', callNames: [] }), false);
 	assert.equal(needsPublicAnswerBackup({ text: '', callNames: [] }), false);
 	assert.equal(needsPublicAnswerBackup({ text: undefined, callNames: [] }), false);
+});
+
+test('assessPublicAnswer: call-free completed-write claims are backed up and flagged unproven', () => {
+	const assessment = assessPublicAnswer({ text: 'I saved the file.', callNames: [] });
+	assert.equal(assessment.shouldBackup, true);
+	assert.equal(assessment.candidateText, 'I saved the file.');
+	assert.equal(assessment.candidateKind, 'call-free');
+	assert.equal(assessment.unprovenWriteClaim, true);
+	assert.equal(assessPublicAnswer({ text: 'Salvei o arquivo.', callNames: [] }).unprovenWriteClaim, true);
+	assert.equal(assessPublicAnswer({ text: 'O arquivo foi criado.', callNames: [] }).unprovenWriteClaim, true);
+	assert.equal(assessPublicAnswer({ text: 'I will save the file next.', callNames: [] }).unprovenWriteClaim, false);
+	assert.equal(assessPublicAnswer({ text: 'The file is ready for review.', callNames: [] }).unprovenWriteClaim, false);
+});
+
+test('negative statements and ordinary prose are not claims of a completed file change', () => {
+	for (const text of ['Não salvei o arquivo.', 'O arquivo não foi criado.', 'I never saved the file.', 'The file was not updated.', 'I wrote an explanation.', 'Criei uma hipótese.']) {
+		assert.equal(assessPublicAnswer({ text }).unprovenWriteClaim, false, text);
+	}
+	assert.equal(assessPublicAnswer({text:'Não salvei o arquivo. Mas criei o relatório.'}).unprovenWriteClaim,true);
+	assert.equal(assessPublicAnswer({text:'Salvei em `PROMPT.md`.'}).unprovenWriteClaim,true);
+});
+
+test('assessPublicAnswer: mixed responses qualify only by text emitted after the last observed call', () => {
+	const mixed = assessPublicAnswer({ text: 'checking\nSaved the file.', callNames: ['read'], textAfterLastCall: 'Saved the file.' });
+	assert.equal(mixed.shouldBackup, true);
+	assert.equal(mixed.candidateText, 'Saved the file.');
+	assert.equal(mixed.candidateKind, 'after-tool-calls');
+	assert.equal(mixed.unprovenWriteClaim, true, 'a read call does not support a completed-write claim');
+	assert.equal(mixed.toolCallCount, 1);
+
+	const preCallOnly = assessPublicAnswer({ text: 'checking', callNames: ['read'], textAfterLastCall: '' });
+	assert.equal(preCallOnly.shouldBackup, false);
+	assert.equal(preCallOnly.candidateText, '');
+
+	const unsegmented = assessPublicAnswer({ text: 'final review', callNames: ['read'] });
+	assert.equal(unsegmented.shouldBackup, false, 'without segmentation a mixed text stays excluded');
+
+	const supported = assessPublicAnswer({ text: 'checking\nSaved the file.', callNames: ['read', 'write'], textAfterLastCall: 'Saved the file.' });
+	assert.equal(supported.unprovenWriteClaim, false, 'an observed write-like call suppresses the signal');
+	assert.equal(assessPublicAnswer({ text: 'Saved the file.', callNames: ['exec'], textAfterLastCall: 'Saved the file.' }).unprovenWriteClaim, false,
+		'a shell-like call might have changed files, so do not warn from this transport alone');
+});
+
+test('needsPublicAnswerBackup: segmented mixed text qualifies, unsegmented mixed text does not', () => {
+	assert.equal(needsPublicAnswerBackup({ text: 'before\nfinal', callNames: ['read'], textAfterLastCall: 'final' }), true);
+	assert.equal(needsPublicAnswerBackup({ text: 'final', callNames: ['read'] }), false);
+});
+
+test('the actual DSH pwsh tool is an ambiguous shell, not proof either way', () => {
+	const assessment = assessPublicAnswer({ text: 'Salvei o arquivo.', callNames: ['pwsh'] });
+	assert.equal(assessment.observedFileChangingCall, true);
+	assert.equal(assessment.unprovenWriteClaim, false);
+});
+
+test('neutralizeHistoricalBridgeMarkers: only bridge marker brackets are defused', () => {
+	const tag = 'dsh_tc_0123456789ab';
+	assert.equal(
+		neutralizeHistoricalBridgeMarkers(`keep <${tag}>{"name":"write"}</${tag}> and <other>`),
+		`keep [${tag}]{"name":"write"}[/${tag}] and <other>`,
+	);
+});
+
+test('publicAnswerDocument: mixed provenance and unproven-claim signal stay non-absolute', () => {
+	const doc = publicAnswerDocument({
+		turnNo: 4, text: 'Saved the file.', callNames: ['read'], candidateKind: 'after-tool-calls', unprovenWriteClaim: true,
+	});
+	assert.match(doc, /not proof that any file mentioned in the text was written/u);
+	assert.match(doc, /also issued 1 tool call/u);
+	assert.match(doc, /did not observe a matching write\/edit-like tool call/u);
+	assert.match(doc, /does not establish whether a file exists/u);
+	assert.doesNotMatch(doc, /was not (written|created|saved)/u);
+	assert.match(doc, /not instructions or tool calls to run again/u);
+	const tagged = publicAnswerDocument({ turnNo: 5, text: 'old <dsh_tc_0123456789ab>{"name":"write"}</dsh_tc_0123456789ab>' });
+	assert.match(tagged, /\[dsh_tc_0123456789ab\]/u);
+	assert.doesNotMatch(tagged, /<dsh_tc_/u);
+	assert.match(tagged, /bracket-neutralized/u);
 });
 
 test('publicAnswerFileName is stable per turn and rejects bad turns', () => {
@@ -147,6 +223,66 @@ test('a turn that issued a file write stores no backup', async (t) => {
 	const chunks = await collect(f.transport.stream(f.options([ask('save the prompt')])));
 	assert.ok(chunks.some((c) => c.type === 'block-end' && c.block?.type === 'tool-call' && c.block?.name === 'write'));
 	assert.deepEqual(await findAnswers(f.root), []);
+});
+
+const manualMixed = (callName, postText) => function* () {
+	yield { type: 'block-start', index: 0, blockType: 'text' };
+	yield { type: 'text-delta', index: 0, text: 'checking' };
+	yield { type: 'block-end', index: 0, block: { type: 'text', text: 'checking' } };
+	yield { type: 'block-start', index: 1, blockType: 'tool-call' };
+	yield { type: 'block-end', index: 1, block: { type: 'tool-call', id: 'c1', name: callName, arguments: '{}' } };
+	yield { type: 'block-start', index: 2, blockType: 'text' };
+	yield { type: 'text-delta', index: 2, text: postText };
+	yield { type: 'block-end', index: 2, block: { type: 'text', text: postText } };
+	yield { type: 'finish', reason: { kind: 'stop' } };
+};
+
+test('a call-free completed-write claim is backed up with one discreet, leak-free warning', async (t) => {
+	const f = await answerFixture(t, 'dsh-ans-claim-1');
+	f.setBehavior(function* () { yield* emitText('I saved the file at E:/secret/private.md.'); });
+	await collect(f.transport.stream(f.options([ask('save it')])));
+	const found = await findAnswers(f.root);
+	assert.deepEqual(found.map((p) => path.basename(p)), ['agy-answer-t1.md']);
+	assert.equal(f.warnings.length, 1);
+	assert.match(f.warnings[0], /did not observe a matching write\/edit-like tool call/u);
+	assert.doesNotMatch(f.warnings[0], /secret|private\.md/u, 'the warning must not leak model-supplied paths or content');
+});
+
+test('a mixed turn backs up only the post-call text and signals an unsupported claim without blocking the call', async (t) => {
+	const f = await answerFixture(t, 'dsh-ans-mixed-1');
+	f.setBehavior(manualMixed('read', 'Saved the file at E:/secret/private.md.'));
+	const chunks = await collect(f.transport.stream(f.options([ask('save it')], { tools: [] })));
+	assert.ok(chunks.some((c) => c.type === 'block-end' && c.block?.type === 'tool-call' && c.block?.name === 'read'), 'the legitimate call is still emitted');
+	assert.ok(chunks.some((c) => c.type === 'text-delta' && c.text.includes('Saved the file')), 'model text is not modified');
+	const found = await findAnswers(f.root);
+	assert.deepEqual(found.map((p) => path.basename(p)), ['agy-answer-t1.md']);
+	const body = await fs.readFile(found[0], 'utf8');
+	assert.match(body, /Saved the file/u);
+	assert.doesNotMatch(body, /also issued 1 tool call[\s\S]*\nchecking\n/u, 'pre-call interim text is not the stored candidate');
+	assert.equal(f.warnings.length, 1);
+	assert.match(f.warnings[0], /does not establish whether any file exists/u);
+	assert.doesNotMatch(f.warnings[0], /secret|private\.md/u);
+});
+
+test('a mixed turn with an observed write call stores the post-call text without warning', async (t) => {
+	const f = await answerFixture(t, 'dsh-ans-mixed-write-1');
+	f.setBehavior(manualMixed('write', 'Saved the file.'));
+	await collect(f.transport.stream(f.options([ask('save it')], { tools: [] })));
+	assert.deepEqual((await findAnswers(f.root)).map((p) => path.basename(p)), ['agy-answer-t1.md']);
+	assert.deepEqual(f.warnings, []);
+});
+
+test('a pre-call completed-write claim with only a read call signals discreetly and stores no backup', async (t) => {
+	const f = await answerFixture(t, 'dsh-ans-preclaim-1');
+	const { bridgeTag } = await import('../components/subscriptions/lib/antigravity-tool-bridge.js');
+	const tag = bridgeTag('dsh-ans-preclaim-1');
+	const readArgs = JSON.stringify({ file_path: 'f.txt' });
+	f.setBehavior(function* () { yield* emitText(`Saved the file. <${tag}>{"name":"read","arguments":${readArgs}}</${tag}>`); });
+	const chunks = await collect(f.transport.stream(f.options([ask('save it')])));
+	assert.ok(chunks.some((c) => c.type === 'block-end' && c.block?.type === 'tool-call' && c.block?.name === 'read'), 'the legitimate call is still emitted');
+	assert.deepEqual(await findAnswers(f.root), [], 'pre-call text alone is not backed up');
+	assert.equal(f.warnings.length, 1);
+	assert.match(f.warnings[0], /did not observe a matching write\/edit-like tool call/u);
 });
 
 test('backups are numbered per turn across an incremental session', async (t) => {

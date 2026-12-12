@@ -46,10 +46,15 @@ const REPO_PATH = /^(?:(?:src|components|scripts|docs|locale|lib|test)\/[\w./-]+
  * one. Run `npm run check` from a git checkout.
  */
 export function listFiles({ root = ROOT } = {}) {
+	// Discard hook-exported git state (GIT_DIR and relatives): a stray
+	// GIT_DIR would make ls-files answer for another repository entirely.
+	const env = { ...process.env, GIT_CONFIG_COUNT: '0' };
+	for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_NAMESPACE']) delete env[key];
 	const out = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
 		cwd: root,
 		encoding: 'utf8',
 		maxBuffer: 32 * 1024 * 1024,
+		env,
 	});
 	return out.split('\0').map((s) => s.trim()).filter(Boolean);
 }

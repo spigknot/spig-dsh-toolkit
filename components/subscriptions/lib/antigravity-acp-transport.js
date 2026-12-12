@@ -7,7 +7,7 @@ import { AGY_TEXT_LIMITS, measureAgyText } from './antigravity-budget.js';
 import { beginBudgetOperation, emitAgyBudget, noopBudget } from './antigravity-budget-metrics.js';
 import { agyBridgeFor, agyRouteFix, agyToolBridge, agyTransport, AGY_PROMPT_TOO_LARGE, AgyCliError, buildPrompt, createAgy, finalPrompt, MAX_AGY_PROMPT_BYTES, runAgy, splitPrompt } from './antigravity-cli-local.js';
 import { answerChunks, canonicalAnswer, deniedNativeToolFeedback, invalidCallFeedback, noteInvalidCalls, parseToolBridgeOutput } from './antigravity-tool-bridge.js';
-import { savePublicAnswerIfNeeded } from './antigravity-answer-backup.js';
+import { assessPublicAnswer, savePublicAnswerIfNeeded } from './antigravity-answer-backup.js';
 import { streamCliResult } from './antigravity-cli-adapter.js';
 
 const STATE_VERSION = 1;
@@ -337,6 +337,10 @@ export function createAcpTransport({
           const text = [];
           let calls = '';
           const callNames = [];
+          // Public text emitted after the last observed tool call in this
+          // step. Reset on every call so a mixed step backs up only its
+          // post-call segment, never pre-call interim/echo text.
+          let textAfterLastCall = [];
           let acpTurnsSent = 0;
           let lastRawAnswer = '';
           const promptAcp = (promptText) => {
@@ -367,10 +371,14 @@ export function createAcpTransport({
               limitBytes, retryAttempt, startedAt, requestCorrelation });
           };
           for await (const chunk of bridge === undefined ? source : bridged(source, bridge, promptAcp, limitBytes, { onBudget, requestCorrelation, retryAttempt, startedAt, limitBytes, onCorrection })) {
-            if (chunk.type === 'text-delta') text.push(chunk.text);
+            if (chunk.type === 'text-delta') {
+              text.push(chunk.text);
+              if (callNames.length > 0) textAfterLastCall.push(chunk.text);
+            }
             if (chunk.type === 'block-end' && chunk.block?.type === 'tool-call') {
               calls += canonicalAnswer([chunk.block]);
               if (typeof chunk.block.name === 'string') callNames.push(chunk.block.name);
+              textAfterLastCall = [];
             }
             if (chunk.type === 'finish' && chunk.reason.kind !== 'error' && chunk.reason.kind !== 'aborted' && text.join('') !== ACP_DENIED_ANSWER) {
               if (generation === epoch && !stopped) {
@@ -381,16 +389,23 @@ export function createAcpTransport({
                 await save();
                 committed = true;
                 scheduleIdle(key,rec);
-                // Public-answer backup: this turn produced text with zero
-                // tool calls, so the text itself is the deliverable (text
-                // with calls may be result echo, never backed up). Best
-                // effort and silent on success (a notice every call-free
-                // turn would be log spam; the stable path is the record):
-                // only a failure warns, and it must never fail the turn.
+                // Public-answer backup: call-free text, or (for a mixed
+                // step) only the segment emitted after the last observed
+                // tool call. Best effort and silent on success (a notice
+                // every backed-up turn would be log spam; the stable path
+                // is the record): only a failure warns, and it must never
+                // fail the turn. A completed-write claim with no observed
+                // write/edit-like call in this step gets one discreet,
+                // content-free warning — unverified, never "not written" —
+                // and never blocks or alters the emitted chunks.
+                const assessment = assessPublicAnswer({ text: text.join(''), callNames, textAfterLastCall: textAfterLastCall.join('') });
                 try {
-                  await savePublicAnswerIfNeeded({ dir: rec.contextDir, turnNo: priorTurns + acpTurnsSent, text: text.join(''), callNames });
+                  await savePublicAnswerIfNeeded({ dir: rec.contextDir, turnNo: priorTurns + acpTurnsSent, text: text.join(''), callNames, textAfterLastCall: textAfterLastCall.join('') });
                 } catch {
                   warn('Antigravity public answer could not be saved to the session directory.');
+                }
+                if (assessment.unprovenWriteClaim) {
+                  warn('Antigravity public text mentioned a completed file write, but this transport did not observe a matching write/edit-like tool call in this step; treat it as unverified (this does not establish whether any file exists).');
                 }
               }
             }

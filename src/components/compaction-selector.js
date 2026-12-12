@@ -1,6 +1,6 @@
 import { dshHomePath } from "@deepseek-ai/dsh-home-paths";
 import { lifecycleLog, newMountId } from "../../components/subscriptions/lib/lifecycle-journal.js";
-import { installCompactionRouting, summaryChunkBudget } from "./compaction-selector/routing.js";
+import { installCompactionRouting, summaryChunkBudget, RECOVERY_MAX_CALLS, RECOVERY_PRESSURE_BYTES } from "./compaction-selector/routing.js";
 import {
   CompactionSelectorStore,
   defaultCompactionSelectorPath,
@@ -52,6 +52,8 @@ export const compactionSelectorComponent = {
 
       const board = createNoticeBoard();
       const llmOf = () => ctx.get?.("llm") ?? ctx.llm;
+      // Diagnostics are not accepted summaries: no lifecycle success event.
+      const onHealth = ({ sessionId, ...notice }) => board.push(sessionId, notice);
 
       // Allowlisted outcome handler. The journal receives only outcome and
       // reasonCode — never session id, model, component, mountId, prompts,
@@ -69,7 +71,7 @@ export const compactionSelectorComponent = {
         });
       };
 
-      const disposeRouting = installCompactionRouting(ctx, { store, onWarn, onOutcome });
+      const disposeRouting = installCompactionRouting(ctx, { store, onWarn, onOutcome, onHealth });
 
       // Size the adapter-owned Antigravity recovery from the chosen
       // summarizer. Absent (toggle off or no saved choice) the adapter keeps
@@ -78,6 +80,19 @@ export const compactionSelectorComponent = {
       let mounted = true;
       ctx.reflect?.provide?.("spigCompactionBudget", {
         forSummary: (signal) => (mounted ? summaryChunkBudget({ store, llm: llmOf(), signal }) : undefined),
+        forPrevention() {
+          const selection = mounted && store.get();
+          if (selection?.useAntigravity !== true) return undefined;
+          return {
+            thresholdBytes: RECOVERY_PRESSURE_BYTES,
+            selectionKey: JSON.stringify(selection),
+            report(sessionId, reasonCode, bytes, turn) {
+              const health = { bytes, limit: RECOVERY_MAX_CALLS };
+              if (reasonCode === "no-safe-range") health.calls = 0;
+              if (mounted) onHealth({ sessionId, outcome: "health", reasonCode, turn, health });
+            },
+          };
+        },
       });
 
       registerCompactionRpc(ctx, { store, board, ctx, llm: llmOf });

@@ -594,6 +594,20 @@ export function estimateMessageBytes(messages) {
 	return total;
 }
 
+/** Visible history only. This pressure signal is not a wire-size check:
+ * no prompts, framing, attachments, signatures, reasoning or replay state. */
+export function publicHistoryBytes(messages) {
+	let bytes = 0;
+	for (const message of messages) {
+		if (!Array.isArray(message?.content)) continue;
+		for (const block of message.content) {
+			if (block?.type === 'text' && typeof block.text === 'string') bytes += Buffer.byteLength(block.text);
+			if (block?.type === 'tool-call' && typeof block.arguments === 'string') bytes += Buffer.byteLength(block.arguments);
+		}
+	}
+	return bytes;
+}
+
 /** Bytes of the route note and framing every CLI prompt carries. */
 export const AGY_PROMPT_OVERHEAD_BYTES = Buffer.byteLength(`${ROUTE_NOTE}\n\nSystem instructions:\n\n\n`, 'utf8');
 

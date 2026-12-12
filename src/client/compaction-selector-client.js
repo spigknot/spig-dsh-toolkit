@@ -26,6 +26,24 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
   const RPC_PREFIX = "spig-compaction.";
   const ENDPOINTS = ["get", "set", "notices"];
   const VALID_OUTCOMES = ["primary", "fallback", "session"];
+  // Health diagnostics (`onHealth`) are informative only: fixed reason/stage/
+  // code allowlists, a 16-call budget, and bounded counts. Anything else is
+  // dropped client-side too, so a malformed notice can never echo raw text.
+  const HEALTH_LIMIT = 16;
+  const MAX_HEALTH_BYTES = 1_000_000_000;
+  const MAX_HEALTH_CALLS = HEALTH_LIMIT;
+  const MAX_HEALTH_REJECTED = 8;
+  const HEALTH_REASON_CODES = new Set([
+    "over-budget", "unplannable", "deadline", "no-safe-range",
+    "recovery-failed", "pressure", "unchanged",
+  ]);
+  const HEALTH_STAGES = new Set(["primary", "fallback", "hydrogen", "session"]);
+  const HEALTH_REJECTED_CODES = new Set([
+    "single-only", "over-budget", "unplannable", "unsupported-effort",
+    "provider-unavailable", "oversized-blocks", "non-shrinking",
+    "empty-summary", "finish-error", "resolve-failed", "no-planner",
+    "plan-failed", "timeout", "failed",
+  ]);
   const RETRY_DELAYS_MS = [300, 900];
   // Bounded attach retries: bindings are exposed lazily, so a missing
   // binding at mount is retried a few times, then the source degrades to
@@ -49,8 +67,8 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
       scopeLabel: "Use it for",
       scopeAll: "all conversations",
       scopeAntigravity: "Antigravity conversations only",
-      allowAgyLabel: "Include Antigravity conversations",
-      allowAgyHint: "Off keeps Antigravity chats on the CLI ceiling.",
+      allowAgyLabel: "Allow external summarizers for Antigravity conversations",
+      allowAgyHint: "Authorizes sending eligible Antigravity history to the configured primary/fallback summarizers and, when needed, the Antigravity reserves. This does not guarantee a summary or a model switch: each step runs only when available and safe, within 16 total calls.",
       choose: "Choose…",
       configure: "Configure…",
       save: "Save",
@@ -69,10 +87,25 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
       chatSession: "Summarized with the session model",
       chatRecovery: "Recovered via {routes} — {blocks} blocks in {calls} calls",
       chatRecoveryNoRoute: "Recovered with the session model",
-      chainLabel: "Effective chain",
+      chainLabel: "Effective chain (conditional)",
       chainSession: "conversation model (current effort)",
-      chainBlocksNote: "Only the last two steps can split into blocks; each block is a billed call.",
+      chainBlocksNote: "Primary/fallback may split into safe regions (1-16 calls) and the Antigravity reserves may paginate; the total limit is 16 calls per operation, and each step runs only when available and safe.",
       chainHydrogenConditional: "medium if available",
+      diagnosticLabel: "Last compaction diagnosis",
+      "healthReason_over-budget": "over the call budget",
+      healthReason_unplannable: "could not be planned safely",
+      healthReason_deadline: "deadline exceeded",
+      "healthReason_no-safe-range": "no safe range to compact",
+      "healthReason_recovery-failed": "recovery failed on every route",
+      healthReason_pressure: "context pressure",
+      healthReason_unchanged: "unchanged",
+      healthBytes: "~{bytes} bytes of eligible history",
+      healthCallsLimit: "{calls} of {limit} calls used",
+      healthCallsOnly: "{calls} calls used",
+      healthRejected: "rejected: {items}",
+      healthActionFailure: "Action: start a new session from a handoff summary and continue there; retrying this same region is unlikely to fit.",
+      healthActionPressure: "Pressure only: compaction is attempted at the next safe point; if failures repeat, start a new session from a handoff summary.",
+      healthActionUnchanged: "No change accepted: treat this as no compaction progress; if it persists, start a new session from a handoff summary.",
     },
     "pt-BR": {
       nav: "Compactação",
@@ -90,8 +123,8 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
       scopeLabel: "Aplicar em",
       scopeAll: "todas as conversas",
       scopeAntigravity: "apenas conversas Antigravity",
-      allowAgyLabel: "Incluir conversas Antigravity",
-      allowAgyHint: "Desligado mantém conversas Antigravity no teto do CLI.",
+      allowAgyLabel: "Autorizar resumidores externos para conversas Antigravity",
+      allowAgyHint: "Autoriza enviar o histórico elegível do Antigravity aos resumidores principal/reserva configurados e, quando necessário, às reservas Antigravity. Não garante resumo nem troca de modelo: cada etapa só roda quando disponível e segura, dentro de 16 chamadas no total.",
       choose: "Escolher…",
       configure: "Configurar…",
       save: "Salvar",
@@ -110,10 +143,25 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
       chatSession: "Compactado com modelo da sessão",
       chatRecovery: "Recuperação via {routes} — {blocks} blocos em {calls} chamadas",
       chatRecoveryNoRoute: "Recuperado com o modelo da sessão",
-      chainLabel: "Cadeia efetiva",
+      chainLabel: "Cadeia efetiva (condicional)",
       chainSession: "modelo da conversa (esforço atual)",
-      chainBlocksNote: "Somente as duas últimas etapas podem dividir em blocos; cada bloco é uma chamada faturada.",
+      chainBlocksNote: "O principal e a reserva podem dividir em regiões seguras (1-16 chamadas) e as reservas Antigravity podem paginar; o limite total é de 16 chamadas por operação, e cada etapa só roda quando disponível e segura.",
       chainHydrogenConditional: "médio se disponível",
+      diagnosticLabel: "Último diagnóstico de compactação",
+      "healthReason_over-budget": "acima do orçamento de chamadas",
+      healthReason_unplannable: "não pôde ser planejado com segurança",
+      healthReason_deadline: "prazo excedido",
+      "healthReason_no-safe-range": "sem região segura para compactar",
+      "healthReason_recovery-failed": "a recuperação falhou em todas as rotas",
+      healthReason_pressure: "pressão de contexto",
+      healthReason_unchanged: "sem alteração",
+      healthBytes: "~{bytes} bytes de histórico elegível",
+      healthCallsLimit: "{calls} de {limit} chamadas usadas",
+      healthCallsOnly: "{calls} chamadas usadas",
+      healthRejected: "descartadas: {items}",
+      healthActionFailure: "Ação: inicie uma nova sessão a partir de um resumo de retomada e continue nela; repetir essa mesma região provavelmente não caberá.",
+      healthActionPressure: "Apenas pressão: a compactação é tentada no próximo ponto seguro; se as falhas se repetirem, inicie uma nova sessão a partir de um resumo de retomada.",
+      healthActionUnchanged: "Nenhuma alteração aceita: trate como ausência de progresso de compactação; se persistir, inicie uma nova sessão a partir de um resumo de retomada.",
     },
   };
 
@@ -259,8 +307,65 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
       .replace("{calls}", String(calls));
   }
 
-  function formatNotice(notice) {
+  function localize(t, key) {
+    const value = typeof t === "function" ? t(key) : undefined;
+    return typeof value === "string" && value !== key ? value : (LOCALES.en[key] ?? key);
+  }
+
+  function cleanHealth(health) {
+    if (health === null || health === undefined || typeof health !== "object" || Array.isArray(health)) return undefined;
+    const out = {};
+    if (Number.isSafeInteger(health.bytes) && health.bytes > 0 && health.bytes <= MAX_HEALTH_BYTES) out.bytes = health.bytes;
+    if (health.limit === HEALTH_LIMIT) out.limit = HEALTH_LIMIT;
+    if (Number.isSafeInteger(health.calls) && health.calls >= 0 && health.calls <= MAX_HEALTH_CALLS) out.calls = health.calls;
+    if (Array.isArray(health.rejected)) {
+      const rejected = [];
+      for (const entry of health.rejected) {
+        if (entry === null || typeof entry !== "object" || Array.isArray(entry)) continue;
+        if (!HEALTH_STAGES.has(entry.stage) || !HEALTH_REJECTED_CODES.has(entry.code)) continue;
+        rejected.push({ stage: entry.stage, code: entry.code });
+        if (rejected.length >= MAX_HEALTH_REJECTED) break;
+      }
+      if (rejected.length > 0) out.rejected = rejected;
+    }
+    return out.bytes === undefined && out.calls === undefined && out.rejected === undefined ? undefined : out;
+  }
+
+  function cleanHealthNotice(notice) {
+    if (notice === null || notice === undefined || typeof notice !== "object" || Array.isArray(notice)) return undefined;
+    if (notice.outcome !== "health" || !HEALTH_REASON_CODES.has(notice.reasonCode)) return undefined;
+    const health = cleanHealth(notice.health);
+    return health === undefined ? undefined : { reasonCode: notice.reasonCode, health };
+  }
+
+  /**
+   * One actionable diagnosis from the latest `health` notice: estimated
+   * eligible-history bytes, calls used against the 16-call budget, the
+   * discarded stages with allowlisted codes, and a next step. Returns null
+   * for anything that does not clean — never echoes raw reason/error text.
+   */
+  function formatHealthLine(notice, t) {
+    const cleaned = cleanHealthNotice(notice);
+    if (cleaned === undefined) return null;
+    const { reasonCode, health } = cleaned;
+    const parts = [localize(t, `healthReason_${reasonCode}`)];
+    if (health.bytes !== undefined) parts.push(localize(t, "healthBytes").replace("{bytes}", String(health.bytes)));
+    if (health.calls !== undefined) {
+      parts.push(health.limit !== undefined
+        ? localize(t, "healthCallsLimit").replace("{calls}", String(health.calls)).replace("{limit}", String(health.limit))
+        : localize(t, "healthCallsOnly").replace("{calls}", String(health.calls)));
+    }
+    if (health.rejected !== undefined) {
+      const items = health.rejected.map((entry) => `${entry.stage} ${entry.code}`).join(", ");
+      parts.push(localize(t, "healthRejected").replace("{items}", items));
+    }
+    parts.push(localize(t, reasonCode === "pressure" ? "healthActionPressure" : reasonCode === "unchanged" ? "healthActionUnchanged" : "healthActionFailure"));
+    return parts.join(" · ");
+  }
+
+  function formatNotice(notice, t) {
     if (notice === null || notice === undefined || typeof notice !== "object") return "";
+    if (notice.outcome === "health") return formatHealthLine(notice, t) ?? "";
     const outcome = typeof notice.outcome === "string" ? notice.outcome : "unknown";
     const reason = typeof notice.reasonCode === "string" ? notice.reasonCode : "";
     const recovery = recoveryDetailOf(notice);
@@ -279,9 +384,16 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
     return [outcome, reason, model].filter((part) => part !== null && part !== "").join(" · ");
   }
 
-  function formatOutcomeLine(notices) {
+  function formatOutcomeLine(notices, t) {
     if (!Array.isArray(notices) || notices.length === 0) return "";
-    return formatNotice(notices[notices.length - 1]);
+    const last = notices[notices.length - 1];
+    if (last?.outcome === "health") {
+      const diagnosis = formatHealthLine(last, t);
+      if (diagnosis !== null) return diagnosis;
+      const previous = latestValidNotice(notices);
+      return previous === undefined ? "" : formatNotice(previous, t);
+    }
+    return formatNotice(last, t);
   }
 
   function isValidNotice(notice) {
@@ -896,7 +1008,8 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
         : t("statusChosen")
           .replace("{primary}", routeLabel(current.primary, view.providers))
           .replace("{scope}", t(current.scope === "antigravity" ? "scopeAntigravity" : "scopeAll"));
-    const outcomeLine = formatOutcomeLine(view.notices);
+    const outcomeLine = formatOutcomeLine(view.notices, t);
+    const lastNotice = Array.isArray(view.notices) && view.notices.length > 0 ? view.notices[view.notices.length - 1] : undefined;
     const chainLine = chainLineForSelection(current, view.providers, t);
     const patch = (field) => (value) => setEditor((prev) => editorFieldReducer(prev, field, value));
 
@@ -961,7 +1074,7 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
       outcomeLine && h(
         "div",
         { role: "status", style: { fontSize: "12px", opacity: 0.75 } },
-        `${t("noticeLabel")}: ${outcomeLine}`,
+        `${t(lastNotice?.outcome === "health" ? "diagnosticLabel" : "noticeLabel")}: ${outcomeLine}`,
       ),
       h(
         "div",
@@ -1186,6 +1299,8 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
     buildSetPayload,
     formatNotice,
     formatOutcomeLine,
+    cleanHealth,
+    formatHealthLine,
     chatLineForSession,
     latestValidNotice,
     latestAt,

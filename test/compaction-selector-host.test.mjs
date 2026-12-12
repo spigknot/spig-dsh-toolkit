@@ -438,6 +438,7 @@ test("descriptor mount provides spigCompactionBudget and dispose stops sizing", 
   const hooks = new Map();
   const effects = [];
   const provided = new Map();
+  const endpoints = [];
   const ownerPeer = { principal: { kind: "owner" } };
   const budgetLlm = {
     resolveModelInfo: async () => ({ context: { contextWindow: 100_000 } }),
@@ -452,7 +453,7 @@ test("descriptor mount provides spigCompactionBudget and dispose stops sizing", 
     reflect: { provide: (name, service) => { provided.set(name, service); } },
     inject: (names, cb) => cb({
       get: (key) => (key === "connection"
-        ? { browserPeer: ownerPeer, fetch: { register: () => () => {} }, admit: () => ({ peer: ownerPeer }) }
+        ? { browserPeer: ownerPeer, fetch: { register: route => { endpoints.push(route); return () => {}; } }, admit: () => ({ peer: ownerPeer }) }
         : undefined),
       effect: (fn) => {
         const cleanup = fn();
@@ -479,7 +480,30 @@ test("descriptor mount provides spigCompactionBudget and dispose stops sizing", 
   // Window 100000 -> share 150000 tokens*bytes, below the 179822 CLI-wire reserve.
   assert.equal(bytes, 150_000, `sized budget fits the CLI ceiling: ${bytes}`);
   assert.ok(hooks.has("llm/stream"), "routing listeners installed");
+  const policy = budget.forPrevention();
+  assert.equal(policy.thresholdBytes, (180_000 - 4096) * 8);
+  policy.report('health-test', 'pressure', 1_500_000, 11);
+  policy.report('health-test', 'no-safe-range', 0, 12);
+  const stream = hooks.get('llm/stream').call(budgetLlm, {
+    provider:'antigravity', model:'neon', sessionId:'health-test', purpose:'compaction', signal,
+    messages:[{role:'user',content:[{type:'image',attachment:{attachmentId:'secret'}}]}],
+  }, () => assert.fail('native fallback'));
+  await assert.rejects(async()=>{for await(const _ of stream) assert.fail('unexpected chunk');},{code:'recovery-failed'});
+  const route = endpoints.find(r=>r.path==='/api/spig-compaction.notices');
+  const response = await route.fetch(new Request('http://x/api/spig-compaction.notices', {
+    method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({type:'client-request',rpcId:'health',method:'spig-compaction.notices',payload:{sessionId:'health-test'}}),
+  }));
+  const notices = (await response.json()).result.value.notices;
+  assert.equal(notices[0]?.reasonCode, 'pressure');
+  assert.equal(notices[0].turn, 11);
+  assert.deepEqual(notices[0].health, {bytes: 1_500_000, limit: 16});
+  assert.equal(notices[1]?.reasonCode, 'no-safe-range');
+  assert.deepEqual(notices[1].health, {calls: 0, limit: 16});
+  assert.equal(notices.at(-1)?.reasonCode,'unplannable');
+  assert.ok(!JSON.stringify(notices).includes('secret'));
   dispose();
+  assert.equal(budget.forPrevention(), undefined, 'unmount also disables preventive pressure');
   assert.equal(await budget.forSummary(undefined), undefined, "unmount stops sizing: toggle off keeps the CLI ceiling");
   assert.equal(hooks.size, 0, "routing listeners disposed");
   const { flushLifecycleLogs } = await import("../components/subscriptions/lib/lifecycle-journal.js");

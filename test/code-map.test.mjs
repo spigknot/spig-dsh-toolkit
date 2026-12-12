@@ -51,6 +51,15 @@ after(() => {
   for (const root of tempRoots) rmSync(root, { recursive: true, force: true });
 });
 
+/** Fixtures must not inherit hook-exported git state: em worktree ligada o
+ * pre-commit roda com GIT_DIR/GIT_INDEX_FILE do repo real, e um `git init`
+ * herdando isso inicializaria o repositório errado, nunca o fixture. */
+const FIXTURE_GIT_ENV = (() => {
+  const env = { ...process.env, GIT_CONFIG_COUNT: '0' };
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_NAMESPACE']) delete env[key];
+  return env;
+})();
+
 function tempRepo(label) {
   const root = mkdtempSync(join(tmpdir(), `dsh-code-map-${label}-`));
   tempRoots.push(root);
@@ -148,7 +157,7 @@ function makeRepo(label, options = {}) {
     write(root, '.ignore', [...ignore, ''].join('\n'));
     files.push('.ignore');
   }
-  if (git) execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'ignore' });
+  if (git) execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'ignore', env: FIXTURE_GIT_ENV });
   return { root, mapName, files, block };
 
 }
@@ -172,7 +181,7 @@ describe('code-map: mapa válido passa e reporta o que mediu', () => {
 
   it('autodetecta o mapa raiz quando só um candidato existe', () => {
     const root = tempRepo('autodetect');
-    execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'ignore' });
+    execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'ignore', env: FIXTURE_GIT_ENV });
     const mapName = 'MAPA-TOOLKIT.md';
     write(root, mapName, mapText(mapName, ROWS));
     write(root, AGENTS, `# agentes\n\n${blockFor(mapName)}\n`);
@@ -377,7 +386,7 @@ describe('code-map: --sync preserva bytes fora dos marcadores', () => {
     const fresh = blockFor(mapName, { steps: 5 });
     const stale = blockFor(mapName, { steps: 1 });
     const root = tempRepo('sync-keep');
-    execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'ignore' });
+    execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'ignore', env: FIXTURE_GIT_ENV });
     write(root, mapName, mapText(mapName, ROWS, fresh));
     const prefix = '\uFEFF# AGENTS\r\n\r\nPrefixo com acento ção 😀\r\n\r\n';
     const suffix = '\r\n\r\nSufixo preservado.\r\n';
@@ -410,7 +419,7 @@ describe('code-map: --sync preserva bytes fora dos marcadores', () => {
   it('mantém EOL LF e ausência de BOM quando o alvo é LF', () => {
     const mapName = MAP;
     const root = tempRepo('sync-lf');
-    execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'ignore' });
+    execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'ignore', env: FIXTURE_GIT_ENV });
     write(root, mapName, mapText(mapName, ROWS, blockFor(mapName, { steps: 3 })));
     write(root, AGENTS, `# agentes\n\n${blockFor(mapName, { steps: 1 })}\n\nfim\n`);
     write(root, '.ignore', '# fixture\nMAPA-*.md\n');

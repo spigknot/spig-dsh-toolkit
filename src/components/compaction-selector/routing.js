@@ -1,7 +1,8 @@
 import { declaresReasoningEffort, linkedController, awaitWithAbort, RESOLVE_TIMEOUT_MS } from '../route-attempt.js';
 import { isSwitchSummaryMessages, markSwitchSummaryMessages, switchSummaryHint } from '../../../components/subscriptions/lib/compaction-switch-wire.js';
-import { AGY_PROMPT_OVERHEAD_BYTES, MAX_AGY_PROMPT_BYTES, estimateMessageBytes, buildPrompt, finalPrompt } from '../../../components/subscriptions/lib/antigravity-cli-local.js';
-import { planRecoveryBlocks as recoveryPlanBlocks } from './recovery-plan.js';
+import { AGY_PROMPT_OVERHEAD_BYTES, MAX_AGY_PROMPT_BYTES, estimateMessageBytes, buildPrompt, finalPrompt, publicHistoryBytes } from '../../../components/subscriptions/lib/antigravity-cli-local.js';
+import { compatibleSummaryMessages, planRecoveryBlocks as recoveryPlanBlocks } from './recovery-plan.js';
+import { planSummaryRegions } from './regional-plan.js';
 import { isCompactionEffortId } from './store.js';
 
 export { RESOLVE_TIMEOUT_MS } from '../route-attempt.js';
@@ -11,42 +12,41 @@ export const STREAM_TIMEOUT_MS = 120_000;
 export const MAX_ATTEMPT_BYTES = 4_000_000;
 /** Conservative last-resort budget for an Antigravity summarizer: CLI ceiling minus route framing. */
 export const AGY_RESERVE_BUDGET_BYTES = MAX_AGY_PROMPT_BYTES - AGY_PROMPT_OVERHEAD_BYTES;
-/** Opt-in block summarization: window share per chunk and hard chunk cap.
- * Chunking multiplies billed calls, so it stays off unless the selection
- * sets `chunking: true`; the cap bounds total spend per compaction. */
+/** Window share and dispatch cap. Ordinary routing still requires legacy
+ * `chunking: true` to split; Antigravity recovery has its own explicit opt-in. */
 export const CHUNK_WINDOW_SHARE = 0.6;
 export const MAX_CHUNKS = 16;
 
 /** Recovery chain for opt-in Antigravity sessions (`useAntigravity: true`):
  * primary → fallback → Antigravity hydrogen (medium, when supported) →
- * the conversation's own model and effort. Each route runs one call when it
- * fits, else blocks planned by the sibling `./recovery-plan.js` module (same
- * bundle) on the ORIGINAL span messages (never the sanitized text:
- * sanitizing truncates tool arguments). This file only consumes
- * `planRecoveryBlocks(messages, fits)`. */
+ * the conversation's own model and effort. Prefer one call; otherwise plan
+ * token-priced external regions or wire-priced CLI transcript pages. Both
+ * preserve public data, unlike legacy chunking which can shorten arguments. */
 export const RECOVERY_AGY_PROVIDER = 'antigravity';
 export const RECOVERY_AGY_MODEL = 'gemini-4-hydrogen';
 export const RECOVERY_AGY_EFFORT = 'medium';
-/** Joint ceiling on hydrogen + session-route calls for one recovery run
- * (primary/fallback singles are independent of it): a step needing more
- * than the remaining budget is skipped with zero billing. */
+/** One budget across ALL routes, retries and regional pages. */
 export const RECOVERY_MAX_CALLS = MAX_CHUNKS;
+export const RECOVERY_DEADLINE_MS = 300_000;
 /** Wire margin below the CLI ceiling: a fit must leave room for framing. */
 export const RECOVERY_WIRE_MARGIN_BYTES = 4096;
+/** Early warning only: half the aggregate wire leaves room for repeated
+ * instructions, transcripts and retries. Not a fit guarantee. */
+export const RECOVERY_PRESSURE_BYTES = (MAX_AGY_PROMPT_BYTES - RECOVERY_WIRE_MARGIN_BYTES) * (RECOVERY_MAX_CALLS / 2);
 
 /** Block types carrying private model scaffolding: real histories always
  * carry them, so recovery never skips a route for them. Instead every
  * dispatch runs on an in-memory copy without them (see below). */
 const PRIVATE_REASONING_TYPES = new Set(['reasoning', 'thinking', 'redacted_thinking']);
-/** Signature payloads that must not travel even on public blocks. */
-const PRIVATE_BLOCK_FIELDS = new Set(['signature', 'redactedData']);
+/** Compatibility ceiling for a small single call with no declared window. */
+const SMALL_UNPRICED_BYTES = 8_192;
 
 /** Copy of the span without private reasoning, for dispatch only: drops
  * private-reasoning blocks and signature fields, preserves message order,
  * roles, `source` and the order of public blocks, and never mutates the
  * history (messages without private content keep their identity). Messages
- * left content-empty are dropped from the copy. Never throws: an
- * unscannable shape passes through untouched and fails closed later. */
+ * left content-empty are dropped from the copy. The caller rejects any
+ * unscannable history before planning a route. */
 function stripPrivateReasoning(messages) {
 	if (!Array.isArray(messages)) return [];
 	try {
@@ -61,49 +61,71 @@ function stripPrivateReasoning(messages) {
 			for (const block of message.content) {
 				if (block && PRIVATE_REASONING_TYPES.has(block?.type)) { dropped = true; continue; }
 				if (block !== null && typeof block === 'object' && !Array.isArray(block)
-					&& (Object.hasOwn(block, 'signature') || Object.hasOwn(block, 'redactedData'))) {
-					const { signature: _droppedSignature, redactedData: _droppedRedacted, ...kept } = block;
+					&& (Object.hasOwn(block, 'signature') || Object.hasOwn(block, 'redactedData') || Object.hasOwn(block, 'replayState'))) {
+					const { signature: _droppedSignature, redactedData: _droppedRedacted, replayState: _replay, ...kept } = block;
 					content.push(kept);
 					dropped = true;
 				} else content.push(block);
 			}
-			out.push(dropped ? { ...message, content } : message);
+			let clean = dropped ? { ...message, content } : message;
+			if (message.source && Object.hasOwn(message.source, 'replayState')) {
+				const { replayState: _privateState, ...source } = message.source;
+				clean = { ...clean, source };
+			}
+			out.push(clean);
 		}
 		return out.filter((m) => m === null || typeof m !== 'object' || !Array.isArray(m.content) || m.content.length > 0);
 	} catch {
-		return Array.isArray(messages) ? [...messages] : [];
+		throw new Error('unreadable historical message');
 	}
 }
 
-/** Real wire fit for one recovery envelope on one route. Antigravity checks
- * the estimate AND the real prompt (`buildPrompt` + `finalPrompt` with the
- * summarizer framing, no tools): the estimate is explicitly approximate and
- * skips scaffolding, so only the rendered wire proves the CLI ceiling, with
- * margin. Other providers use the token window share minus the output
- * reservation when the window is known, else an honest small-prompt byte
- * fallback. Never throws: an unmeasurable (opaque) envelope honestly does
- * not fit. */
-function recoveryFitsFor(route, info, maxTokens, meter) {
-	return async (messages) => {
+/** No tool catalog/bridge on recovery calls. The CLI auxiliary renderer
+ * normally drops historical tool calls, so require inert transcript pages
+ * even for short tool runs. Never treat attachment placeholders as data. */
+function recoveryBudget({ provider, maxTokens, system }, info, meter, check) {
+	const window = info?.context?.contextWindow;
+	const agy = provider === RECOVERY_AGY_PROVIDER;
+	let inputBudget;
+	if (Number.isSafeInteger(window) && window > 0 && meter) {
+		try {
+			const extra = system ? meter.estimateMessage({ role: 'system', content: [{type:'text', text:system}] }) : 0;
+			inputBudget = Math.floor(window * CHUNK_WINDOW_SHARE) - (maxTokens ?? 8192) - extra;
+		} catch { inputBudget = 0; }
+	}
+	async function fits(messages) {
+		check();
 		try {
 			if (!Array.isArray(messages)) return false;
-			if (route?.provider === 'antigravity') {
-				const bytes = AGY_PROMPT_OVERHEAD_BYTES + estimateMessageBytes(messages);
-				if (bytes > MAX_AGY_PROMPT_BYTES - RECOVERY_WIRE_MARGIN_BYTES) return false;
-				const wire = finalPrompt(buildPrompt({ messages }, undefined), true, undefined);
-				return Buffer.byteLength(wire, 'utf8') <= MAX_AGY_PROMPT_BYTES - RECOVERY_WIRE_MARGIN_BYTES;
+			for (const m of messages) {
+				if (!Array.isArray(m?.content) || (agy && m.role === 'tool')) return false;
+				if (m.isError !== undefined && typeof m.isError !== 'boolean') return false;
+				for (const b of m.content) {
+					if (b?.type === 'text' && typeof b.text === 'string') continue;
+					if (!agy && b?.type === 'tool-call' && typeof b.arguments === 'string') continue;
+					return false;
+				}
 			}
-			const window = info?.context?.contextWindow;
-			if (typeof window === 'number' && window > 0 && meter) {
-				let total = 0;
-				for (const m of messages) total += meter.estimateMessage(m);
-				return total + (maxTokens ?? 0) <= Math.floor(window * CHUNK_WINDOW_SHARE);
+			if (agy) {
+				const wire = finalPrompt(buildPrompt({ messages, system }, undefined), true, undefined);
+				const hint = isSwitchSummaryMessages(messages) && maxTokens ? switchSummaryHint(maxTokens) : '';
+				if (Buffer.byteLength(wire) + Buffer.byteLength(hint) > MAX_AGY_PROMPT_BYTES - RECOVERY_WIRE_MARGIN_BYTES) return false;
 			}
-			return estimateMessageBytes(messages) <= AGY_RESERVE_BUDGET_BYTES;
-		} catch {
-			return false;
-		}
-	};
+			if (inputBudget === undefined) {
+				// Compatibility for small, legacy single calls only. Never infer
+				// another provider's capacity from the CLI or plan pages on it.
+				return agy || (window == null && Buffer.byteLength(JSON.stringify({ messages, system })) <= SMALL_UNPRICED_BYTES);
+			}
+			let total = 0;
+			for (const m of messages) {
+				const price = meter.estimateMessage(m);
+				if (!Number.isSafeInteger(price) || price < 0) return false;
+				total += price;
+			}
+			return total <= inputBudget;
+		} catch { return false; }
+	}
+	return { fits, inputBudget };
 }
 
 /** Stock DSH compaction-instruction tail: only this shape is chunkable
@@ -374,7 +396,7 @@ function failureError(failure) {
  * (the session's own summary) propagates its native error so the DSH
  * preserves history and stops with the native failure.
  */
-export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutcome = () => {}, recoveryPlan = recoveryPlanBlocks } = {}) {
+export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutcome = () => {}, onHealth = () => {}, recoveryPlan = recoveryPlanBlocks, recoveryDeadlineMs = RECOVERY_DEADLINE_MS } = {}) {
 	const pendingSwitch = new WeakMap();
 	const activeSwitch = new WeakMap();
 	/** sessionId -> queue of confirmed-pending outcomes (bounded; leaks closed by cap). */
@@ -670,46 +692,36 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 		};
 	}
 
-	/** Recovery chain for one opt-in Antigravity compaction. Order: primary
-	 * and fallback single-only (no blocks, regardless of `chunking`), then
-	 * Antigravity hydrogen with medium effort when the model supports it,
-	 * then the conversation's own model and effort; the last two run one
-	 * call when they fit, else blocks planned by the sibling planner on the
-	 * ORIGINAL span messages. Rules: every dispatch runs on an in-memory
-	 * copy without private reasoning (order, roles, `source` and public
-	 * blocks preserved; the history is never mutated); the plan is
-	 * pre-validated envelope by envelope before the first paid call; a
-	 * joint call cap (RECOVERY_MAX_CALLS over hydrogen + session only)
-	 * bounds billed calls and skips with zero billing when exceeded —
-	 * every dispatch counts before it runs, failures included; a
-	 * provider-wide failure blocks later routes of the same provider (a
-	 * generic 429 does not); the first blocks plan is frozen and later
-	 * routes revalidate the SAME envelopes (never mixed plans); per-route
-	 * block counts include partial failures (the winner only owns what it
-	 * produced); duplicate routes run once; user abort throws immediately;
-	 * total exhaustion throws ONE shared error carrying per-route evidence
-	 * (codes only, never prompt text; quota is only claimed with structured
-	 * provider-wide evidence) and never touches `next()`. Returns the
-	 * winning synthesis; throws on abort or exhaustion. */
-	async function runRecoveryChain(runtime, { config, options, rest, span, switched, userSignal, planner }) {
+	/** Only the CLI may share a frozen transcript across routes. Each external
+	 * regional plan uses its own window, so discard its provisional output on
+	 * failure. Nothing reaches the outer DSH assembler until all pages pass. */
+	async function runRecoveryChain(runtime, { config, options, rest, span, switched, userSignal, planner, operation }) {
 		const shared = new Error('compaction recovery failed on every route');
 		shared.code = 'recovery-failed';
 		const routeFailures = [];
 		const attempted = [];
 		let failedAttempts = 0;
-		let calls = 0;
-		let capped = 0;
+		const { check } = operation;
 		let frozen = null;
 		const seen = new Set();
 		const providerBlocked = new Set();
-		const clean = stripPrivateReasoning(options.messages);
+		let clean;
+		try {
+			clean = compatibleSummaryMessages(stripPrivateReasoning(options.messages));
+		} catch {
+			// Abandon the whole plan rather than falling back to unfiltered
+			// source records or forwarding an exception with private content.
+			shared.message += ' (unrepresentable history; dispatches=0)';
+			throw shared;
+		}
 		const candidates = [
 			{ kind: 'primary', route: config.primary, allowBlocks: false },
 			...(config.fallback ? [{ kind: 'fallback', route: config.fallback, allowBlocks: false }] : []),
 			{ kind: 'hydrogen', route: { provider: RECOVERY_AGY_PROVIDER, model: RECOVERY_AGY_MODEL, effort: RECOVERY_AGY_EFFORT }, allowBlocks: true, needsSupport: true },
 			{ kind: 'session', route: { provider: options.provider, model: options.model, effort: options.reasoningEffort ?? 'default' }, allowBlocks: true },
 		];
-		const cappedRoute = (step) => step.kind === 'hydrogen' || step.kind === 'session';
+		let stage;
+		const rejected = [];
 		const evidenceOf = (failure) => {
 			const cause = failure?.cause;
 			const causeCode = cause && typeof cause === 'object' && typeof cause.code === 'string' ? cause.code : undefined;
@@ -727,8 +739,11 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 			}
 			if (entry.quotaScope === 'provider') providerBlocked.add(route.provider);
 			routeFailures.push(entry);
+			rejected.push({ stage, code });
 		};
 		for (const step of candidates) {
+			check();
+			stage = step.kind;
 			const route = step.route;
 			const effort = route.effort ?? 'default';
 			const key = `${route.provider}|${route.model}|${effort}`;
@@ -774,132 +789,98 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 				failRoute(route, effort, prepared.skip);
 				continue;
 			}
-			seen.add(key);
 			const effortUsed = prepared.effortUsed;
-			const fits = recoveryFitsFor({ provider: route.provider, model: route.model }, prepared.info, prepared.callOptions.maxTokens, meterOf());
-			let singleChunks = null;
-			let produced = 0;
-			if (await fits(prepared.callOptions.messages)) {
-				if (cappedRoute(step) && capped >= RECOVERY_MAX_CALLS) {
-					onWarn(`${label} is over the joint hydrogen+session call cap; skipping candidate`);
-					failRoute(route, effortUsed, 'over-budget');
-					continue;
-				}
-				const callKey = inflightKeyOf(options.sessionId, route.provider, route.model);
-				inflightKeys.add(callKey);
-				try {
-					if (cappedRoute(step)) capped += 1;
-					calls += 1;
-					const got = await collectAttempt(runtime, prepared.callOptions, userSignal, span);
-					const text = summaryTextOf(got.chunks);
-					if (text.length === 0) throw { code: 'empty-summary' };
-					singleChunks = got.chunks;
-					produced = 1;
-				} catch (failure) {
-					if (failure?.code === 'user-abort' || userSignal?.aborted) throw abortError(userSignal);
-					onWarn(`${label} attempt failed (${failure?.code ?? 'error'}); trying next`);
-					failRoute(route, effortUsed, failure?.code ?? 'error', 0, failure);
-					continue;
-				} finally {
-					inflightKeys.delete(callKey);
-				}
-			} else if (!step.allowBlocks) {
-				onWarn(`${label} does not fit in one call and runs single-only; skipping candidate`);
-				failRoute(route, effortUsed, 'single-only');
-				continue;
+			const { fits, inputBudget } = recoveryBudget(prepared.callOptions, prepared.info, meterOf(), check);
+			const messages = prepared.callOptions.messages;
+			const single = await fits(messages);
+			let plan;
+			if (single) {
+				plan = { envelopes: [messages], texts: [] };
+			} else if (step.allowBlocks && frozen) {
+				plan = frozen;
 			} else {
-				if (typeof planner !== 'function') {
-					onWarn(`${label} does not fit in one call and no recovery planner is available; skipping candidate`);
-					failRoute(route, effortUsed, 'no-planner');
-					continue;
-				}
 				let envelopes;
-				if (frozen) {
-					let ok = true;
-					for (const envelope of frozen.envelopes) {
-						if (!(await fits(envelope))) { ok = false; break; }
-					}
-					if (!ok) {
-						onWarn(`${label} frozen plan does not fit this route; failing without mixing`);
-						frozen = null;
-						failRoute(route, effortUsed, 'oversized-blocks');
-						continue;
-					}
-					envelopes = frozen.envelopes;
-				} else {
-					let plan;
-					try {
-						plan = await planner(prepared.callOptions.messages, fits);
-					} catch (error) {
-						if (error?.code === 'over-budget') {
-							onWarn(`${label} needs more than ${RECOVERY_MAX_CALLS} blocks; skipping candidate`);
-							failRoute(route, effortUsed, 'over-budget');
-						} else {
-							onWarn(`${label} plan failed (${error instanceof Error ? error.message : 'error'}); trying next`);
-							failRoute(route, effortUsed, 'plan-failed');
-						}
-						continue;
-					}
-					if (!Array.isArray(plan) || plan.length === 0) {
-						onWarn(`${label} cannot be split into blocks (indivisible or over cap); skipping candidate`);
-						failRoute(route, effortUsed, 'unplannable');
-						continue;
-					}
-					let valid = true;
-					for (const envelope of plan) {
-						if (!Array.isArray(envelope) || !(await fits(envelope))) { valid = false; break; }
-					}
-					if (!valid) {
-						onWarn(`${label} plan failed pre-validation; skipping candidate`);
-						failRoute(route, effortUsed, 'oversized-blocks');
-						continue;
-					}
-					frozen = { envelopes: plan, texts: new Array(plan.length) };
-					envelopes = plan;
-				}
-				const missing = [];
-				for (let i = 0; i < envelopes.length; i++) if (frozen.texts[i] === undefined) missing.push(i);
-				if (capped + missing.length > RECOVERY_MAX_CALLS) {
-					onWarn(`${label} needs ${missing.length} calls over the joint hydrogen+session cap; skipping candidate`);
-					failRoute(route, effortUsed, 'over-budget');
-					continue;
-				}
-				const callKey = inflightKeyOf(options.sessionId, route.provider, route.model);
-				inflightKeys.add(callKey);
 				try {
-					for (const i of missing) {
-						if (userSignal?.aborted) throw { code: 'user-abort' };
-						const envelopeSpan = spanTokensOf(frozen.envelopes[i], meterOf());
-						capped += 1;
-						calls += 1;
-						const got = await collectAttempt(runtime, { ...prepared.callOptions, messages: frozen.envelopes[i] }, userSignal, envelopeSpan);
-						const text = summaryTextOf(got.chunks);
-						if (text.length === 0) throw { code: 'empty-summary' };
-						frozen.texts[i] = text;
-						produced += 1;
+					if (step.allowBlocks) {
+						envelopes = await awaitWithAbort(planner(messages, fits), userSignal, userSignal);
+					} else if (route.provider !== RECOVERY_AGY_PROVIDER && isStockSummaryTail(messages) && inputBudget > 0) {
+						envelopes = planSummaryRegions(messages, meterOf(), inputBudget, RECOVERY_MAX_CALLS - operation.calls);
 					}
 				} catch (failure) {
-					if (failure?.code === 'user-abort' || userSignal?.aborted) throw abortError(userSignal);
-					onWarn(`${label} attempt failed (${failure?.code ?? 'error'}); trying next`);
-					failRoute(route, effortUsed, failure?.code ?? 'error', produced, failure);
-					continue;
-				} finally {
-					inflightKeys.delete(callKey);
-				}
-				const joined = frozen.texts.join('\n\n');
-				const total = outputTokensOf(joined, meterOf());
-				if (total !== undefined && span !== undefined && !(total < span)) {
-					frozen = null;
-					onWarn(`${label} summary is not smaller than the span; trying next`);
-					failRoute(route, effortUsed, 'non-shrinking', produced);
+					check();
+					const code = failure?.code === 'over-budget' ? 'over-budget' : 'plan-failed';
+					onWarn(label + ' skipped (' + code + ')');
+					failRoute(route, effortUsed, code);
 					continue;
 				}
+				if (!Array.isArray(envelopes) || envelopes.length === 0) {
+					const code = step.allowBlocks ? 'unplannable' : 'single-only';
+					onWarn(label + ' skipped (' + code + ')');
+					failRoute(route, effortUsed, code);
+					// Do not mark an oversized single as dispatched: the same
+					// model may be eligible for pages later in the chain.
+					continue;
+				}
+				plan = { envelopes, texts: [] };
+			}
+			const { envelopes, texts } = plan;
+			if (operation.calls + envelopes.length - texts.length > RECOVERY_MAX_CALLS) {
+				failRoute(route, effortUsed, 'over-budget');
+				continue;
+			}
+			if (!single) {
+				let valid = true;
+				for (const envelope of envelopes) {
+					if (!(await fits(envelope))) { valid = false; break; }
+				}
+				if (!valid) {
+					failRoute(route, effortUsed, 'oversized-blocks');
+					continue;
+				}
+				if (step.allowBlocks) frozen = plan;
+			}
+			seen.add(key);
+			const callKey = inflightKeyOf(options.sessionId, route.provider, route.model);
+			inflightKeys.add(callKey);
+			let produced = 0;
+			let chunks;
+			try {
+				for (let i = texts.length; i < envelopes.length; i++) {
+					check();
+					const envelope = envelopes[i];
+					const price = single ? span : spanTokensOf(envelope, meterOf());
+					operation.calls++;
+					const got = await collectAttempt(runtime, { ...prepared.callOptions, messages: envelope }, userSignal, price);
+					check();
+					const text = summaryTextOf(got.chunks);
+					if (!text.trim()) throw { code: 'empty-summary' };
+					texts.push(text);
+					produced++;
+				}
+				const joined = texts.join('\n\n');
+				if (!single) {
+					const total = outputTokensOf(joined, meterOf());
+					if (Buffer.byteLength(joined) > MAX_ATTEMPT_BYTES || (span !== undefined && !(total < span))) {
+						if (plan === frozen) frozen = null;
+						throw { code: 'non-shrinking' };
+					}
+				}
+				// Never forward provider reasoning, signatures or replay state to
+				// the checkpoint assembler, even when just one call was needed.
+				chunks = [
+					{ type: 'block-end', index: 0, block: { type: 'text', text: joined } },
+					{ type: 'finish', reason: { kind: 'stop' } },
+				];
+			} catch (failure) {
+				check();
+				onWarn(label + ' attempt failed; trying next');
+				// Only a frozen CLI prefix can contribute to the accepted synthesis.
+				failRoute(route, effortUsed, failure?.code ?? 'error', plan === frozen ? produced : 0, failure);
+				continue;
+			} finally {
+				inflightKeys.delete(callKey);
 			}
 			attempted.push({ provider: route.provider, model: route.model, effort: effortUsed, blocks: produced });
-			const chunks = singleChunks ?? [
-				{ type: 'block-end', index: 0, block: { type: 'text', text: frozen.texts.join('\n\n') } },
-				{ type: 'finish', reason: { kind: 'stop' } },
-			];
 			return {
 				chunks,
 				outcome: step.kind === 'primary' ? 'primary' : step.kind === 'session' ? 'session' : 'fallback',
@@ -908,10 +889,11 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 				sessionEqualsPrimary: step.kind === 'session'
 					&& options.provider === config.primary.provider
 					&& options.model === config.primary.model,
-				recovery: { routes: attempted, blocks: singleChunks ? 1 : frozen.texts.length, calls },
+				recovery: { routes: attempted, blocks: texts.length, calls: operation.calls },
 			};
 		}
 		if (userSignal?.aborted) throw abortError(userSignal);
+		const calls = operation.calls;
 		shared.routeFailures = routeFailures;
 		shared.recovery = { routes: attempted, blocks: frozen ? frozen.texts.filter((t) => t !== undefined).length : 0, calls };
 		const quota = routeFailures
@@ -921,10 +903,8 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 		// DSH persists Error.message, not the structured per-route evidence. Use
 		// only fixed stage labels and known codes (never raw provider errors).
 		const safeCodes = new Set(['single-only','unplannable','over-budget','unsupported-effort','provider-unavailable','oversized-blocks','non-shrinking','empty-summary','finish-error','resolve-failed','no-planner','plan-failed','error','timeout']);
-		const detail = routeFailures.map(f => {
-			const stage = candidates.find(s => s.route.provider === f.provider && s.route.model === f.model && (s.route.effort ?? 'default') === f.effort)?.kind ?? 'route';
-			return `${stage}=${safeCodes.has(f.code) ? f.code : 'failed'}`;
-		});
+		shared.rejected = rejected.map(({stage, code}) => ({stage, code: safeCodes.has(code) ? code : 'failed'}));
+		const detail = shared.rejected.map(({stage, code}) => stage + '=' + code);
 		shared.message += ` (${detail.join(', ')}; dispatches=${calls})`;
 		throw shared;
 	}
@@ -992,24 +972,37 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 		if (config === undefined) return noRoute('no-route');
 		if (!scopeAllows(config, options)) return noRoute('scope-mismatch');
 		if (!sessionAllows(config, options)) return noRoute('session-agy-opt-out');
-		// The session already runs the primary summarizer: rerouting would be a
-		// no-op cycle and the fallback must stay untouched.
-		if (options?.provider === config.primary.provider && options?.model === config.primary.model) return noRoute('no-route', 0, true);
-		const ordered = [config.primary, config.fallback].filter((r) => r !== undefined);
-		const target = ordered.find((r) => shouldRouteTo(r, options));
-		if (target === undefined) return noRoute('no-route');
-
-		// Recovery chain: opt-in Antigravity sessions only. It replaces the
-		// normal loop (primary/fallback single-only, then hydrogen and the
-		// session route single-or-blocks); total failure throws the shared
-		// error and never falls through to an extra native call.
+		// Apply the opt-in recovery contract even for primary === session.
 		if (options.provider === 'antigravity' && config.useAntigravity === true) {
 			return (async function* () {
-				const { reasoningEffort: _dropped, ...rest } = options;
-				const span = spanTokensOf(options.messages, meterOf());
-				const switched = switchArmed();
-				const planner = recoveryPlan ?? recoveryPlanBlocks;
-				const won = await runRecoveryChain(runtime, { config, options, rest, span, switched, userSignal, planner });
+				const { reasoningEffort: _dropped, tools: _catalog, toolHistory: _history, ...rest } = options;
+				const deadline = linkedController(userSignal, recoveryDeadlineMs);
+				const until = performance.now() + recoveryDeadlineMs;
+				const check = () => {
+					if (userSignal?.aborted) throw abortError(userSignal);
+					if (deadline.signal.aborted || performance.now() >= until) throw failureError({code:'recovery-deadline'});
+				};
+				const operation = { calls: 0, check };
+				let won;
+				try {
+					const span = spanTokensOf(options.messages, meterOf());
+					won = await runRecoveryChain(runtime, { config, options, rest, span, switched: switchArmed(), userSignal: deadline.signal, planner: recoveryPlan ?? recoveryPlanBlocks, operation });
+					check();
+				} catch (error) {
+					if (userSignal?.aborted) throw abortError(userSignal);
+					const expired = deadline.signal.aborted || error?.code === 'recovery-deadline';
+					const rejected = error?.rejected ?? [];
+					const reasonCode = expired ? 'deadline' : rejected.some(r => r.code === 'over-budget') ? 'over-budget'
+						: rejected.some(r => r.code === 'unplannable') ? 'unplannable' : 'recovery-failed';
+					try {
+						const messages = options.messages ?? [];
+						const bytes = publicHistoryBytes(messages.slice(messages[0]?.role === 'system' ? 1 : 0, -1));
+						onHealth({ sessionId: options.sessionId, outcome: 'health', reasonCode,
+							health: { bytes, calls: operation.calls, limit: RECOVERY_MAX_CALLS, rejected } });
+					} catch { /* diagnostics never change the result */ }
+					if (expired) throw failureError({code:'recovery-deadline'});
+					throw error;
+				} finally { deadline.dispose(); }
 				try {
 					for (const chunk of won.chunks) {
 						if (userSignal?.aborted) throw abortError(userSignal);
@@ -1033,6 +1026,9 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 			})();
 		}
 
+		if (options.provider === config.primary.provider && options.model === config.primary.model) return noRoute('no-route', 0, true);
+		const ordered = [config.primary, config.fallback].filter(r => r !== undefined);
+		if (!ordered.some(r => shouldRouteTo(r, options))) return noRoute('no-route');
 		return (async function* () {
 			const { reasoningEffort: _dropped, ...rest } = options;
 			const span = spanTokensOf(options.messages, meterOf());
