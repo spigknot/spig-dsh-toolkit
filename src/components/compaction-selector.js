@@ -58,9 +58,9 @@ export const compactionSelectorComponent = {
       // paths, or exception text (also enforced sink-side). The per-session
       // board keeps outcome metadata (including model) for the client
       // `notices` endpoint.
-      const onOutcome = ({ sessionId, outcome, reasonCode, model, failedAttempts, sessionEqualsPrimary, turn } = {}) => {
+      const onOutcome = ({ sessionId, outcome, reasonCode, model, failedAttempts, sessionEqualsPrimary, turn, recovery } = {}) => {
         if (typeof sessionId === "string" && sessionId) {
-          board.push(sessionId, { outcome, reasonCode, model, failedAttempts, sessionEqualsPrimary, turn });
+          board.push(sessionId, { outcome, reasonCode, model, failedAttempts, sessionEqualsPrimary, turn, recovery });
         }
         void lifecycleLog({
           event: "compaction-outcome",

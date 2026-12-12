@@ -6,7 +6,7 @@ import { PassThrough } from 'node:stream';
 import { createAgy } from '../components/subscriptions/lib/antigravity-cli-local.js';
 import { createCliAdapter } from '../components/subscriptions/lib/antigravity-cli-adapter.js';
 import { dshIntegrationRuntime, runDshIntegrationFile } from '../scripts/strict-integration.mjs';
-import { installCompactionRouting } from '../src/components/compaction-selector/routing.js';
+import { installCompactionRouting, RECOVERY_AGY_MODEL, RECOVERY_AGY_EFFORT } from '../src/components/compaction-selector/routing.js';
 
 const packages = ['llm', 'agent', 'tools', 'system-prompt', 'session-projection', 'session', 'token-meter',
 	'tool-executor-native', 'agent-loop', 'compaction-basic'];
@@ -36,7 +36,10 @@ function offlineCli(sent) {
 		});
 		return child;
 	} });
-	return createCliAdapter({ list: async () => [{ id: 'summary', name: 'summary' }], run: agy.run });
+	return createCliAdapter({ list: async () => [{ id: 'summary', name: 'summary' },
+		{ id: 'gemini-4-neon', name: 'Neon' },
+		{ id: 'gemini-4-hydrogen', name: 'Hydrogen' },
+		{ id: 'gemini-4-hydrogen-medium', name: 'Hydrogen (Medium)' }], run: agy.run });
 }
 
 /** Same unbounded summary in both arms; the honoring adapter plans a complete answer within maxTokens. */
@@ -124,6 +127,119 @@ async function trial({ routing = true, redirect = false, selection: explicit, be
 		}
 		return { reason, summaries, prices, cap: auxiliary[0].maxTokens, calls, sent, outcomes,
 			target: calls.filter(c => c.model === 'B'), committed: agent.session.requestHeader().config.model };
+	} finally {
+		disposeRouting?.();
+		for (const fiber of fibers.reverse()) await fiber.dispose();
+	}
+}
+
+/** Closest offline integration for the NEW recovery chain (test-only helper).
+ * agy hydrogen → Neon switch (both `antigravity` via the real CLI renderer +
+ * NDJSON channel, fake upstream via `offlineCli`) with opt-in
+ * `useAntigravity: true`: primary + fallback (fixture) refuse with RATE_LIMIT,
+ * so the switch compaction falls through to the session's own hydrogen wire,
+ * which produces the checkpoint delivered to Neon. The chat model must land on
+ * the explicit target (Neon, never a summarizer) and the next request must be
+ * admitted.
+ * NOTE: the recovery chain (`runRecoveryChain`: primary → fallback →
+ * antigravity/gemini-4-hydrogen medium → session, fragmented via the sibling
+ * planner) is live in routing.js behind the opt-in branch
+ * (`options.provider === 'antigravity' && useAntigravity === true`), which this
+ * switch takes. The planner only pages text/tool-call transcripts and fails
+ * closed on opaque blocks, so this helper sends no file attachment. */
+/** 4 000 words ≈ 16 KB: fits the CLI one-call reserve (180 000 B minus margin),
+ * so hydrogen wins in a single call. Fragmented hydrogen on the CLI wire is
+ * NOT reachable here by design: any span past the ~176 KB reserve could never
+ * arrive through CLI chats (each capped at 180 000 B by the real renderer
+ * guard), so block paging on this wire is covered at unit level
+ * (compaction-recovery-plan / compaction-chunks) instead. */
+async function trialAgyNeonSession({ words = 4000, failModels = ['summary', 'fb-summary'] } = {}) {
+	const dsh = name => requireDsh(`@deepseek-ai/dsh-${name}`);
+	const { Context } = requireDsh('@deepseek-ai/cordis');
+	const { LlmAdapter, LlmError, createUserMessage } = dsh('llm');
+	const NEON = 'gemini-4-neon';
+	const HYDROGEN = 'gemini-4-hydrogen';
+	const FOLLOWUP = 'Follow-up: repeat the saved fact.';
+	const ctx = new Context();
+	const fibers = [], calls = [], sent = [];
+	const outcomes = [], warns = [];
+	let disposeRouting;
+	try {
+		for (const name of packages) {
+			const plugin = dsh(name);
+			const fiber = ctx.plugin(plugin.default ?? plugin, name === 'compaction-basic'
+				? { headroomTokens: 128, retainTokens: 0, maxTokens: 512 } : undefined);
+			fibers.push(fiber);
+			await fiber;
+		}
+		const selection = { scope: 'all',
+			primary: { provider: 'fixture', model: 'summary' },
+			fallback: { provider: 'fixture', model: 'fb-summary' },
+			useAntigravity: true };
+		disposeRouting = installCompactionRouting(ctx, { store: { get: () => selection },
+			onWarn: (warning) => warns.push(String(warning)),
+			onOutcome: (outcome) => outcomes.push(outcome) });
+		const cli = offlineCli(sent);
+		class Local extends LlmAdapter {
+			async listModels() { return []; }
+			async resolveModel(provider, id) {
+				if (provider === 'antigravity' && (id === NEON || id === HYDROGEN)) {
+					return { provider, id, name: id, inputModalities: ['text'],
+						...(id === HYDROGEN ? { reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'medium', name: 'Medium' }, { id: 'high', name: 'High' }], defaultEffort: 'medium' } } : {}),
+						context: { contextWindow: id === HYDROGEN ? 100_000 : 4096 }, defaultMaxTokens: 512 };
+				}
+				return { provider, id, name: id, inputModalities: ['text'],
+					context: { contextWindow: id === 'A' ? 100_000 : 4096 }, defaultMaxTokens: id === 'summary' || id === 'fb-summary' ? configuredCap : 128 };
+			}
+			async *stream(options) {
+				const { model, purpose, maxTokens, messages } = options;
+				calls.push({ model, purpose, maxTokens, messages });
+				if (options.provider === 'antigravity') {
+					yield* cli.stream(options);
+					return;
+				}
+				let text = 'ok';
+				if (purpose === 'compaction') {
+					assert.ok(messages.some(message => textOf(message)?.includes(FACT)), 'the selected region must contain the fact');
+					if (failModels.includes(model)) throw new LlmError(`fixture ${model} quota exhausted`, 'RATE_LIMIT');
+					text = `${FACT} short`;
+				}
+				yield { type: 'block-start', index: 0, blockType: 'text' };
+				yield { type: 'text-delta', index: 0, text };
+				yield { type: 'block-end', index: 0, block: { type: 'text', text } };
+				yield { type: 'finish', reason: { kind: 'stop' } };
+			}
+		}
+		ctx.llm.registerAdapter(['fixture', 'antigravity'], new Local());
+		const agent = await ctx.agentLoop.create('agy-neon-fixture', { provider: 'antigravity', model: HYDROGEN });
+		async function turn(text) {
+			let stop;
+			const end = new Promise(resolve => { stop = ctx.on('agent/status', ({ agent: owner, status }) => {
+				if (owner === agent && status === 'idle') resolve();
+			}); });
+			const timer = setTimeout(() => agent.cancel({ kind: 'disposed' }), 10_000);
+			try {
+				// No file attachment here: the recovery planner only pages
+				// text/tool-call transcripts and fails closed (unplannable) on
+				// opaque blocks; file projection on the CLI wire is already
+				// covered by the 'projected file' switch test above.
+				const content = [{ type: 'text', text }];
+				agent.followup(createUserMessage({ source: { kind: 'user' }, content }));
+				await end;
+				return agent.session.snapshotEvents(0).findLast(e => e.type === 'turn/end').data.reason;
+			} finally { clearTimeout(timer); stop(); }
+		}
+		const seedReason = await turn(FACT + ' old'.repeat(words));
+		assert.equal(seedReason.kind, 'completed', `seed turn failed: ${seedReason.error?.message ?? JSON.stringify(seedReason).slice(0, 300)}`);
+		agent.model.select({ provider: 'antigravity', model: NEON });
+		const reason = await turn(CURRENT);
+		const reason3 = await turn(FOLLOWUP);
+		const summaries = agent.session.snapshotEvents(0).filter(e => e.type === 'compaction/summary');
+		const auxiliary = calls.filter(c => c.purpose === 'compaction');
+		return { seedReason, reason, reason3, summaries, calls, sent, outcomes, warns, auxiliary,
+			committed: agent.session.requestHeader().config.model,
+			target: calls.filter(c => c.model === NEON),
+			sourceModel: HYDROGEN, sessionModel: NEON, followup: FOLLOWUP };
 	} finally {
 		disposeRouting?.();
 		for (const fiber of fibers.reverse()) await fiber.dispose();
@@ -228,5 +344,38 @@ if (executable) {
 		assert.equal(r.target.length, 1);
 		assert.ok(r.target[0].messages.some(m => m.source?.kind === 'compact-checkpoint' && textOf(m).includes(FACT)), 'fact missing from the session checkpoint delivered to B');
 		assert.ok(r.target[0].messages.some(m => m.role === 'user' && textOf(m) === CURRENT), 'pending request missing from the wire to B');
+	});
+	test('agy hydrogen->Neon switch: primary+fallback fail, hydrogen checkpoints; next request admitted, chat lands on Neon', { skip }, async () => {
+		// Contract sync with the NEW recovery chain (live in routing.js: the
+		// opt-in Antigravity branch replaces the normal loop; the session last
+		// resort is only reached when hydrogen is unsupported or over budget).
+		assert.equal(RECOVERY_AGY_MODEL, 'gemini-4-hydrogen');
+		assert.equal(RECOVERY_AGY_EFFORT, 'medium');
+		const r = await trialAgyNeonSession();
+		assert.equal(r.reason.kind, 'completed', `CURRENT not admitted: ${JSON.stringify(r.reason).slice(0, 400)} warns=${JSON.stringify(r.warns).slice(0, 1500)}`);
+		assert.equal(r.reason3.kind, 'completed', `follow-up not admitted: ${JSON.stringify(r.reason3).slice(0, 400)}`);
+		assert.equal(r.summaries.length, 1, 'one committed checkpoint from the hydrogen recovery wire');
+		// primary + fallback cannot carry the span single-only (skipped with
+		// zero billing); hydrogen fits it in one call (real CLI renderer,
+		// fake upstream) and wins.
+		assert.deepEqual(r.auxiliary.map(c => c.model), [r.sourceModel]);
+		assert.deepEqual(r.outcomes.map(o => [o.outcome, o.reasonCode]), [['fallback', 'ok']]);
+		assert.equal(r.outcomes[0].failedAttempts, 2);
+		assert.deepEqual(r.outcomes[0].model, { provider: 'antigravity', model: r.sourceModel, effort: 'medium' });
+		assert.deepEqual(r.outcomes[0].recovery.routes.map(route => `${route.provider}/${route.model}`),
+			['fixture/summary', 'fixture/fb-summary', `antigravity/${r.sourceModel}`]);
+		assert.deepEqual([r.outcomes[0].recovery.blocks, r.outcomes[0].recovery.calls], [1, 1]);
+		// The checkpoint carries the fact and the pending request rides it to Neon.
+		assert.ok(r.target.length >= 2, `expected CURRENT + follow-up on Neon; got ${r.target.length}`);
+		assert.ok(r.target[0].messages.some(m => m.source?.kind === 'compact-checkpoint' && textOf(m).includes(FACT)), 'fact missing from the hydrogen checkpoint delivered to Neon');
+		assert.ok(r.target[0].messages.some(m => m.role === 'user' && textOf(m) === CURRENT), 'pending request missing from the wire to Neon');
+		assert.ok(r.target.some(c => c.messages.some(m => m.role === 'user' && textOf(m) === r.followup)), 'follow-up missing after the checkpoint');
+		// Chat model lands on the explicit target, never on a summarizer.
+		assert.equal(r.committed, r.sessionModel);
+		for (const c of r.calls.filter(c => c.purpose !== 'compaction')) assert.ok(c.model === r.sourceModel || c.model === r.sessionModel, `chat call on unexpected model ${c.model}`);
+		assert.ok(!r.calls.some(c => c.purpose !== 'compaction' && (c.model === 'summary' || c.model === 'fb-summary')), 'chat flipped to a summarizer');
+		// Real CLI wire exercised (seed + block calls + 2 chats on Neon).
+		assert.ok(r.sent.length >= 3, `expected CLI wire invocations; got ${r.sent.length}`);
+		assert.ok(r.sent.some(text => text.includes(FACT)), 'CLI wire never carried the fact');
 	});
 }

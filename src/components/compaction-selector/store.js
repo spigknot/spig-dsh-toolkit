@@ -91,6 +91,10 @@ function validateRoute(value, what) {
  * When absent (the default), no per-selection override applies and `scope`
  * alone decides which conversations the choice covers; `false` keeps agy
  * sessions on the CLI path, `true` lets them use the selected summarizer.
+ *
+ * `chunking: true` is strictly opt-in: oversized summary spans are split into
+ * consecutive text-sanitized blocks (each block is a billed call, bounded by
+ * MAX_CHUNKS). Absent or false preserves single-attempt behavior bit for bit.
  */
 export function validateSelection(value) {
   if (value === null || value === undefined) return undefined;
@@ -109,6 +113,7 @@ export function validateSelection(value) {
   const out = { primary, scope };
   if (fallback !== undefined) out.fallback = fallback;
   if (typeof value.useAntigravity === "boolean") out.useAntigravity = value.useAntigravity;
+  if (value.chunking === true) out.chunking = true;
   return out;
 }
 

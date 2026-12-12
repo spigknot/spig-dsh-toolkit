@@ -8,6 +8,23 @@ import { AgyCliError, finalPrompt, renderMeasuredPrompt, renderPrompt, splitProm
 const ARCHIVE_FILENAME = /^agy-(?:context|tool-results)-[a-f\d-]{36}\.md$/;
 const archiveQueues = new Map();
 
+const BRIDGE_MARKER = /(<\/?)(dsh_tc_[0-9a-f]{12})>/gu;
+
+/**
+ * Archive call records are history, not instructions. The bridge tag is
+ * stable for the session, so a `<tag>{...}</tag>` block copied verbatim out
+ * of an archive the model reads would parse as a fresh tool call and
+ * re-execute a stale operation (for example a `write` that overwrites a file
+ * the current turn never asked to touch). Square brackets keep the record
+ * readable while no longer matching the bridge parser. The replacement is
+ * byte-for-byte the same length (`<`→`[`, `>`→`]`), so archive byte budgets
+ * and line indexes are unaffected. Live prompt history is untouched: only
+ * archived markdown is defused.
+ */
+export function defuseBridgeBlocks(markdown) {
+	return String(markdown ?? '').replace(BRIDGE_MARKER, (_, open, tag) => (open === '</' ? `[/${tag}]` : `[${tag}]`));
+}
+
 
 // Serialize quota checks per canonical directory in this Host. Prior archives
 // are never evicted: another live session may still hold the absolute path.
@@ -58,7 +75,8 @@ function archiveSection(title, parts) {
 	return [`## ${title}`, '', ...parts.flatMap(({ label, sourceKind, text }) => [
 		`${label}${typeof sourceKind === 'string' ? ` (source: ${JSON.stringify(sourceKind)})` : ''}:`, '',
 		// Code indentation keeps historical Markdown out of the index and headings.
-		...(text.match(/[^\n\r]{1,512}|\r\n|[\n\r]/gu) ?? []).reduce((lines, chunk, index, chunks) => {
+		// Defused first: archived bridge blocks must not stay executable.
+		...(defuseBridgeBlocks(text).match(/[^\n\r]{1,512}|\r\n|[\n\r]/gu) ?? []).reduce((lines, chunk, index, chunks) => {
 			if (chunk[0] !== '\r' && chunk[0] !== '\n') lines.push(`    ${chunk}`);
 			else if (index === 0 || chunks[index - 1][0] === '\r' || chunks[index - 1][0] === '\n') lines.push('    ');
 			return lines;
@@ -189,12 +207,14 @@ function planToolResultsArchive(context, renderContext, archivePath, { archiveLi
 	for (const { idx, inlineBytes, header, body, normalized, normalizedBytes } of candidates) {
 		const heading = `## Tool result ${sections.length + 1}${header ? ` ${header}` : ''}`;
 		const framing = 1 + utf8(`${heading}\n\n`) + 1;
-		let sectionBody = normalized;
+		let sectionBody = defuseBridgeBlocks(normalized);
 		let truncatedBytes = 0;
 		if (total + framing + normalizedBytes > archiveLimitBytes) {
 			const keep = archiveLimitBytes - total - framing - utf8(`\n[truncated ${normalizedBytes} bytes by archive limit]`);
 			if (keep < Math.min(MIN_ARCHIVED_BODY_BYTES, normalizedBytes)) continue;
-			const cut = truncateUtf8(normalized, keep);
+			// Truncate the defused text (same byte length as normalized): cutting
+			// the raw body here would restore executable bridge blocks.
+			const cut = truncateUtf8(sectionBody, keep);
 			truncatedBytes = cut.truncatedBytes;
 			sectionBody = `${cut.text}\n[truncated ${truncatedBytes} bytes by archive limit]`;
 		}

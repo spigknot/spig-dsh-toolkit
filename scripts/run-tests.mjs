@@ -35,7 +35,12 @@ if (!env.DSH_AGY_DEBUG) {
 	env.DSH_AGY_DEBUG = '0';
 }
 
-const res = spawnSync(process.execPath, ['--test', ...(strictIntegration ? [strictReporter] : []), ...testArgs], {
+const concurrency = Number.parseInt(env.SPIG_TEST_CONCURRENCY ?? '', 10);
+const concurrencyArgs = Number.isInteger(concurrency) && concurrency > 0 && !userArgs.some(arg => arg.startsWith('--test-concurrency'))
+	? [`--test-concurrency=${concurrency}`]
+	: [];
+
+const res = spawnSync(process.execPath, ['--test', ...concurrencyArgs, ...(strictIntegration ? [strictReporter] : []), ...testArgs], {
 	cwd: ROOT,
 	env,
 	stdio: strictIntegration ? ['inherit', 'pipe', 'pipe'] : 'inherit',

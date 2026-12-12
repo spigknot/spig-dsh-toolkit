@@ -61,6 +61,7 @@ const CLIENT_COMPONENTS = [
     id: "subagent-selection",
     path: join(root, "src", "client", "subagent-selection-client.js"),
     kind: "inline-factory",
+    parts: ["subagent-model-dialog.js"],
     factoryFn: "createSubagentSelectionClient",
   },
   {

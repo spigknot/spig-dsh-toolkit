@@ -1,0 +1,16 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {planRecoveryBlocks} from '../src/components/compaction-selector/recovery-plan.js';
+const msg=(role,text)=>({role,content:[{type:'text',text}]});
+const tail=msg('user','You are now acting as a compaction engine for this AI coding assistant.');
+const head=msg('system','Summarize faithfully.');
+const size=x=>Buffer.byteLength(JSON.stringify(x));
+const fits=async x=>size(x)<=1500;
+const giant='a🚀í'.repeat(380);
+test('leaves an admissible envelope intact',async()=>{const a=[head,msg('user','ok'),tail]; assert.deepEqual(await planRecoveryBlocks(a,fits),[a]);});
+test('splits a giant single message losslessly with Unicode and bounded wire envelopes',async()=>{const p=await planRecoveryBlocks([head,msg('user',giant),tail],fits); assert.ok(p?.length>1); assert.ok(p.every(x=>x[0]===head&&x.at(-1)===tail&&size(x)<=1500)); const excerpts=p.flatMap(x=>x.slice(1,-1).map(m=>m.content[0].text)); assert.ok(excerpts.every(s=>s.isWellFormed()));assert.equal(excerpts.join(''),giant);});
+test('fails closed before delivery if limits or opaque attachments prevent complete coverage',async()=>{await assert.rejects(planRecoveryBlocks([head,msg('user',giant.repeat(30)),tail],fits),/more than 16 blocks/u);assert.equal(await planRecoveryBlocks([head,{role:'user',content:[{type:'image',data:giant}]},tail],fits),null);assert.equal(await planRecoveryBlocks([head,msg('user',giant),msg('user','arbitrary')],fits),null);});
+test('over-cap reports over-budget without billing instead of unplannable',async()=>{const err=await planRecoveryBlocks([head,msg('user',giant.repeat(30)),tail],fits).then(()=>{throw new Error('deveria ter lançado over-budget');},e=>e);assert.equal(err?.code,'over-budget');assert.match(String(err?.message),/more than 16 blocks/u);assert.ok(!String(err?.message).includes(giant.slice(0,32)));});
+test('incident-scale 427 KB message fits in bounded 180 KB requests without gaps',async()=>{const body='mensagem de revisão 🚀\n'.repeat(17000), a=[head,msg('assistant',body),tail];const p=await planRecoveryBlocks(a,async ms=>size(ms)+4096<=180000); assert.ok(p.length>=3&&p.length<=16); assert.equal(p.flatMap(x=>x.slice(1,-1)).map(m=>m.content[0].text).join(''),body);assert.ok(p.every(x=>size(x)+4096<=180000));});
+test('a private reasoning block is not exported when splitting the public assistant text',async()=>{const p=await planRecoveryBlocks([head,{role:'assistant',content:[{type:'reasoning',text:'PRIVATE-MARKER'},{type:'text',text:giant}]},tail],fits); assert.ok(p?.length>1);assert.equal(p.flatMap(x=>x.slice(1,-1)).map(m=>m.content[0].text).join(''),giant);assert.ok(!JSON.stringify(p).includes('PRIVATE-MARKER'));});
+test('preserves long tool arguments as inert labelled data; no detached tool-call on the wire',async()=>{const call={type:'tool-call',id:'id1',name:'write',arguments:giant};const p=await planRecoveryBlocks([head,{role:'assistant',content:[call]}, {role:'tool',toolCallId:'id1',content:[{type:'text',text:'ok'}]},tail],fits); assert.ok(p?.length>1);const mids=p.flatMap(x=>x.slice(1,-1)); assert.ok(mids.every(m=>m.role!=='tool'&&m.content.every(b=>b.type==='text')));const text=mids.map(m=>m.content[0].text).join('');assert.ok(text.includes(giant)&&text.includes('id1')&&text.includes('ok'));});

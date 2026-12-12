@@ -7,6 +7,7 @@ import { AGY_TEXT_LIMITS, measureAgyText } from './antigravity-budget.js';
 import { beginBudgetOperation, emitAgyBudget, noopBudget } from './antigravity-budget-metrics.js';
 import { agyBridgeFor, agyRouteFix, agyToolBridge, agyTransport, AGY_PROMPT_TOO_LARGE, AgyCliError, buildPrompt, createAgy, finalPrompt, MAX_AGY_PROMPT_BYTES, runAgy, splitPrompt } from './antigravity-cli-local.js';
 import { answerChunks, canonicalAnswer, deniedNativeToolFeedback, invalidCallFeedback, noteInvalidCalls, parseToolBridgeOutput } from './antigravity-tool-bridge.js';
+import { savePublicAnswerIfNeeded } from './antigravity-answer-backup.js';
 import { streamCliResult } from './antigravity-cli-adapter.js';
 
 const STATE_VERSION = 1;
@@ -335,6 +336,7 @@ export function createAcpTransport({
           assertCurrent();
           const text = [];
           let calls = '';
+          const callNames = [];
           let acpTurnsSent = 0;
           let lastRawAnswer = '';
           const promptAcp = (promptText) => {
@@ -366,7 +368,10 @@ export function createAcpTransport({
           };
           for await (const chunk of bridge === undefined ? source : bridged(source, bridge, promptAcp, limitBytes, { onBudget, requestCorrelation, retryAttempt, startedAt, limitBytes, onCorrection })) {
             if (chunk.type === 'text-delta') text.push(chunk.text);
-            if (chunk.type === 'block-end' && chunk.block?.type === 'tool-call') calls += canonicalAnswer([chunk.block]);
+            if (chunk.type === 'block-end' && chunk.block?.type === 'tool-call') {
+              calls += canonicalAnswer([chunk.block]);
+              if (typeof chunk.block.name === 'string') callNames.push(chunk.block.name);
+            }
             if (chunk.type === 'finish' && chunk.reason.kind !== 'error' && chunk.reason.kind !== 'aborted' && text.join('') !== ACP_DENIED_ANSWER) {
               if (generation === epoch && !stopped) {
                 const priorTurns = incremental && Number.isInteger(entry?.committedTurns) ? entry.committedTurns : 0;
@@ -376,6 +381,17 @@ export function createAcpTransport({
                 await save();
                 committed = true;
                 scheduleIdle(key,rec);
+                // Public-answer backup: this turn produced text with zero
+                // tool calls, so the text itself is the deliverable (text
+                // with calls may be result echo, never backed up). Best
+                // effort and silent on success (a notice every call-free
+                // turn would be log spam; the stable path is the record):
+                // only a failure warns, and it must never fail the turn.
+                try {
+                  await savePublicAnswerIfNeeded({ dir: rec.contextDir, turnNo: priorTurns + acpTurnsSent, text: text.join(''), callNames });
+                } catch {
+                  warn('Antigravity public answer could not be saved to the session directory.');
+                }
               }
             }
             emitted = true;

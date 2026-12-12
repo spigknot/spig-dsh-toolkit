@@ -1529,7 +1529,7 @@ function plainFace(instance) {
 	};
 }
 /** Resolve public projection access without reading the directory's private fields. */
-function createModelDirectoryFaceResolver(context, directories) {
+function createModelDirectoryFaceResolver(context, directories, selectAddressed) {
 	const value = context.get("sessions");
 	const sessions = isUnknownRecord(value) && typeof value.binding === "function" && typeof value.scope === "function" ? value : void 0;
 	const cached = /* @__PURE__ */ new WeakMap();
@@ -1554,7 +1554,13 @@ function createModelDirectoryFaceResolver(context, directories) {
 		const projection = projected;
 		const previous = cached.get(binding);
 		if (previous?.instance === instance && previous.projected === projection) return previous.face;
-		const face = createSelectionDirectory(instance, projection);
+		// Keep the shared catalog/projection, not the native Agent-bound commands.
+		const addressed = selectAddressed && sessions.subagentAddress?.(sessionId) !== undefined;
+		const face = createSelectionDirectory(addressed ? {
+			store: instance.store,
+			load: async () => instance.store.getSnapshot(),
+			select: (selection) => selectAddressed(sessionId, selection)
+		} : instance, projection);
 		let disposed = false;
 		let releaseOwner;
 		const dispose = () => {
@@ -11891,7 +11897,7 @@ const SEAT_NAME = "conversation.input.model";
 * controller owns its own `connection` face there.
 * @param context - client root context (slots + locale + optional model service).
 */
-function apply$1(context, switches) {
+function apply$1(context, switches, selectAddressed) {
 	const translate = context.get("locale") ? context.get("locale").bind(LOCALE_NS) : (key) => key;
 	let registered = false;
 	const registerWhenReady = () => {
@@ -11907,7 +11913,7 @@ function apply$1(context, switches) {
 				if (scopedSlots === void 0) return;
 				const directories = asModelDirectories(scope.get("modelDirectories"));
 				if (directories === void 0) return;
-				const resolveFace = createModelDirectoryFaceResolver(scope, directories);
+				const resolveFace = createModelDirectoryFaceResolver(scope, directories, selectAddressed);
 				scopedSlots.inject(SEAT_NAME, () => registerComponentSlot(switches, "composer", () => scopedSlots.register({
 					name: SEAT_NAME,
 					priority: -10,
@@ -11956,7 +11962,7 @@ const inject = [
 	"locale"
 ];
 const SWITCHES_TIMEOUT_MS = 3e3;
-function apply(context, { sharedLocale = false } = {}) {
+function apply(context, { sharedLocale = false, selectAddressed } = {}) {
 	const { store, update } = createComponentSwitchStore();
 	let mounted = false;
 	let timer;
@@ -11965,7 +11971,7 @@ function apply(context, { sharedLocale = false } = {}) {
 		mounted = true;
 		if (timer !== void 0) clearTimeout(timer);
 		apply$2(context, { switches: store, sharedLocale });
-		apply$1(context, store);
+		apply$1(context, store, selectAddressed);
 	};
 	readComponentSwitches(context, (switches) => {
 		update(switches);

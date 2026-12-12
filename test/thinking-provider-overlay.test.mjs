@@ -13,7 +13,7 @@ function loadThinkingClient(reactStub) {
       load(entry) { loaded = entry; },
     },
   };
-  new Function('window', source)(win);
+  new Function('window', source.replace('exports.apply = apply;', 'exports.resolver = createModelDirectoryFaceResolver; exports.apply = apply;'))(win);
   assert.ok(loaded && typeof loaded.factory === 'function', 'client bundle registers factory');
   return loaded.factory((specifier) => {
     if (specifier === 'react') return reactStub;
@@ -21,6 +21,24 @@ function loadThinkingClient(reactStub) {
     throw new Error(`unexpected require: ${specifier}`);
   });
 }
+
+test('composer sends addressed selections to the toolkit, ordinary sessions to the native directory', async () => {
+  const mod = loadThinkingClient({ createElement() {} });
+  const calls = [];
+  const store = { getSnapshot: () => ({ current: null, routable: null }), subscribe: () => () => {} };
+  const sessions = { binding: () => ({ session: { projections: { faceOf: () => store } } }),
+    scope: () => ({ effect() {} }), subagentAddress: id => id === 'child' ? {} : undefined };
+  const ctx = { get: () => sessions, on() {}, effect() {} };
+  const directories = { directoryFor: id => ({ store, async select() {
+    if (id === 'child') throw Error('model selection is unavailable for addressed subagent sessions');
+    calls.push(id);
+  } }) };
+  const resolve = mod.resolver(ctx, directories, async (id, route) => { calls.push([id, route]); });
+  const route = { provider: 'p', model: 'm' };
+  assert.equal(await resolve('child').select(route), true);
+  assert.equal(await resolve('root').select(route), true);
+  assert.deepEqual(calls, [['child', route], 'root']);
+});
 
 test('shell.overlay migration slot renders without ReferenceError and receives the settings bridge', async () => {
   const reactStub = {

@@ -490,6 +490,20 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
     let selectorLocaleFork;
     const loadedModules = new Map();
     let lastThinkingActive;
+    async function selectAddressed(sessionId, selection) {
+      if (!clientForks.has('subagent-selection')) throw new Error('Enable Subagent Selection in Spig Toolkit.');
+      const { provider, model, reasoningEffort } = selection;
+      const payload = { sessionId, scope: 'self', to: { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) } };
+      const call = async (body) => {
+        const result = await connection.rpc.call('/api', 'spig-subagent.switch', body);
+        if (!result?.ok) throw new Error(result?.error?.message ?? 'Model switch failed');
+        return result.value;
+      };
+      const preview = await call(payload);
+      if (!preview.count) return;
+      const result = await call({ ...payload, token: preview.token });
+      if (result.changed !== 1) throw new Error('Model switch failed. Check the session and retry.');
+    }
     const loadComponent = (id) => {
       if (loadedModules.has(id)) return loadedModules.get(id);
       const factory = componentFactories[id];
@@ -552,7 +566,7 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
                 name: `spig-dsh-toolkit:client:${comp.id}`,
                 inject: mod.inject ?? [],
                 apply: (subCtx) => comp.id === "thinking-provider"
-                  ? (mod.mountSelectorLocale(subCtx), mod.apply(subCtx, { sharedLocale: true }))
+                  ? (mod.mountSelectorLocale(subCtx), mod.apply(subCtx, { sharedLocale: true, selectAddressed }))
                   : mod.apply(subCtx, settingsHost),
               });
               clientForks.set(comp.id, fork);

@@ -107,12 +107,22 @@ async function installFixture(t, extra = {}) {
     serviceCtx.provide("llm", llm);
     serviceCtx.provide("connection", connection);
     serviceCtx.provide("agents", { get: (id) => agents.get(id) });
+    serviceCtx.provide('workspaceRegistry', { archivedSessionIds: extra.archived ?? [] });
+    serviceCtx.provide('sessionQuery', {
+      listSessions: async () => [...agents.values()].map(a => ({ header: a.session.header })).concat(extra.cold ?? []),
+      inspectSession: async (id, read) => read(extra.cold.find(row => row.header.id === id)),
+    });
+    serviceCtx.provide('sessionProjections', { snapshot(session) {
+      if (session.broken) throw new Error('unreadable log');
+      return { values: { modelSelection: { pending: session.choice, lastUsed: normal } } };
+    } });
     serviceCtx.provide("agentPresets", { serviceFor: (agent, key) =>
       key === "subagents" && !unsupported.has(agent.id) ? host?.ctx.get("spigSubagentSelection")?.bridge : undefined });
   });
   await services.await();
   t.after(() => services.dispose());
-  host = ctx.plugin((hostCtx) => { installSubagentSelection(hostCtx, { store, admissionTimeoutMs: extra.admissionTimeoutMs }); });
+  const addressedPath = await storePath(t);
+  host = ctx.plugin((hostCtx) => { installSubagentSelection(hostCtx, { store, addressedPath, admissionTimeoutMs: extra.admissionTimeoutMs }); });
   await host.await();
   t.after(() => host.dispose());
   const service = host.ctx.get("spigSubagentSelection");
@@ -269,10 +279,63 @@ async function callSelectionRoute(routes, endpoint, payload, cookie = "browser",
   return wire.result;
 }
 
+test('cold preview isolates unreadable logs and commits only on resume', async t => {
+  const header = { id: 'cold', origin: 'subagent', parentSession: 'root', createdAt: 17 };
+  const { routes, ctx, agents } = await installFixture(t, { cold: [{ header }, { header: { ...header, id: 'bad' }, broken: true }] });
+  agents.delete('child');
+  const input = { sessionId: 'root', scope: 'children', from: normal, to: deep };
+  const preview = await callSelectionRoute(routes, 'switch', input);
+  assert.equal(preview.value?.count, 1);
+  assert.equal(preview.value.skipped, 1);
+  const result = await callSelectionRoute(routes, 'switch', { ...input, token: preview.value.token });
+  assert.equal(result.value.deferred, 1);
+  assert.equal((await callSelectionRoute(routes, 'switch', input)).value.count, 0);
+  const selections = [];
+  const agent = { id: header.id, session: { header }, model: { select: value => selections.push(value) } };
+  await ctx.serial('agent/created', { agent, source: 'resume' });
+  await ctx.serial('agent/created', { agent, source: 'resume' });
+  assert.deepEqual(selections, [deep]);
+});
+
+test('switch previews the exact subtree, checks owner and refuses stale confirmations', async t => {
+  const { agents, routes, root, child, other } = await installFixture(t, { archived: ['other'] });
+  const add = (id, parent) => agents.set(id, { id, session: { header: { id, origin: 'subagent', parentSession: parent } } });
+  add('grand', child.id);
+  add('archived-child', other.id);
+  for (const a of agents.values()) {
+    a.session.header.createdAt = 1;
+    a.route = normal;
+    a.model = { current: () => a.route, select: route => { a.route = route; } };
+  }
+  const call = (args, cookie) => callSelectionRoute(routes, 'switch', { sessionId: root.id, scope: 'children', to: deep, ...args }, cookie);
+  assert.equal((await call({}, 'api')).error.code, 'spig-subagent/forbidden');
+  assert.equal((await call({})).value.count, 1);
+  assert.equal((await call({ scope: 'tree', nested: true })).value.count, 3);
+  assert.equal((await call({ scope: 'allChildren', nested: true })).value.count, 2);
+  const globalPlan = await callSelectionRoute(routes, 'switch', { scope: 'allChildren', nested: true, archived: true, to: deep });
+  assert.equal(globalPlan.value?.count, 3, 'Global needs no open chat and excludes roots');
+  assert.equal((await call({ scope: 'all', archived: true, nested: true })).value.count, 5);
+  const args = { nested: true, from: normal };
+  const { token } = (await call(args)).value;
+  assert.deepEqual(child.route, normal);
+  agents.get('grand').route = deep;
+  assert.equal((await call({ ...args, token })).error.code, 'spig-subagent/stale');
+  const preview = (await call(args)).value;
+  assert.equal(preview.count, 1);
+  assert.equal((await call({ ...args, token: preview.token })).value.changed, 1);
+  assert.deepEqual(child.route, deep);
+  assert.deepEqual(root.route, normal);
+  const copy = { sessionId: child.id, scope: 'self', to: null };
+  const plan = (await call(copy)).value;
+  assert.deepEqual(plan.to, normal);
+  assert.equal((await call({ ...copy, token: plan.token })).value.changed, 1);
+  assert.deepEqual(child.route, normal);
+});
+
 test("only the browser owner can set a root selection and see the affected session", async (t) => {
   const { root, child, other, store, routes, preflights, host, unsupported } = await installFixture(t);
   assert.deepEqual(routes.map((route) => [route.path, route.methods]), [
-    ["/api/spig-subagent.get", ["POST"]], ["/api/spig-subagent.set", ["POST"]],
+    ["/api/spig-subagent.get", ["POST"]], ["/api/spig-subagent.set", ["POST"]], ["/api/spig-subagent.switch", ["POST"]],
   ]);
   const set = (payload, cookie) => callSelectionRoute(routes, "set", payload, cookie);
   const get = (sessionId, cookie) => callSelectionRoute(routes, "get", { sessionId }, cookie);

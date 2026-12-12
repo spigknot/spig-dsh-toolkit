@@ -67,6 +67,12 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
       chatPrimaryNoRoute: "Summarized (primary)",
       chatFallbackNoRoute: "Summarized (fallback — primary failed)",
       chatSession: "Summarized with the session model",
+      chatRecovery: "Recovered via {routes} — {blocks} blocks in {calls} calls",
+      chatRecoveryNoRoute: "Recovered with the session model",
+      chainLabel: "Effective chain",
+      chainSession: "conversation model (current effort)",
+      chainBlocksNote: "Only the last two steps can split into blocks; each block is a billed call.",
+      chainHydrogenConditional: "medium if available",
     },
     "pt-BR": {
       nav: "Compactação",
@@ -102,6 +108,12 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
       chatPrimaryNoRoute: "Resumido (principal)",
       chatFallbackNoRoute: "Resumido (reserva — principal falhou)",
       chatSession: "Compactado com modelo da sessão",
+      chatRecovery: "Recuperação via {routes} — {blocks} blocos em {calls} chamadas",
+      chatRecoveryNoRoute: "Recuperado com o modelo da sessão",
+      chainLabel: "Cadeia efetiva",
+      chainSession: "modelo da conversa (esforço atual)",
+      chainBlocksNote: "Somente as duas últimas etapas podem dividir em blocos; cada bloco é uma chamada faturada.",
+      chainHydrogenConditional: "médio se disponível",
     },
   };
 
@@ -183,10 +195,86 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
     return payload;
   }
 
+  function isSafeCount(value) {
+    return Number.isSafeInteger(value) && value >= 0;
+  }
+
+  function cleanRecoveryRoutes(routes) {
+    if (!Array.isArray(routes)) return [];
+    const out = [];
+    for (const route of routes) {
+      if (route === null || route === undefined || typeof route !== "object" || Array.isArray(route)) continue;
+      if (typeof route.provider !== "string" || route.provider.trim().length === 0) continue;
+      if (typeof route.model !== "string" || route.model.trim().length === 0) continue;
+      const entry = { provider: route.provider.trim(), model: route.model.trim() };
+      if (typeof route.effort === "string" && route.effort.trim().length > 0) entry.effort = route.effort.trim();
+      if (isSafeCount(route.blocks)) entry.blocks = route.blocks;
+      out.push(entry);
+      if (out.length >= 16) break;
+    }
+    return out;
+  }
+
+  function recoveryDetailOf(notice) {
+    const recovery = notice?.recovery;
+    if (recovery === null || recovery === undefined || typeof recovery !== "object" || Array.isArray(recovery)) return undefined;
+    return recovery;
+  }
+
+  function recoveryTotals(recovery, routes) {
+    const list = Array.isArray(routes) ? routes : [];
+    let summed = 0;
+    let hasBlocks = false;
+    for (const route of list) {
+      if (isSafeCount(route.blocks)) {
+        summed += route.blocks;
+        hasBlocks = true;
+      }
+    }
+    const blocks = isSafeCount(recovery?.blocks)
+      ? recovery.blocks
+      : (hasBlocks ? summed : list.length);
+    const calls = isSafeCount(recovery?.calls) ? recovery.calls : blocks;
+    return { blocks, calls };
+  }
+
+  function formatRecoveryRoutes(routes) {
+    return routes.map((route) => {
+      const base = `${route.provider}/${route.model}`;
+      const effort = typeof route.effort === "string" && route.effort.length > 0 ? route.effort : "default";
+      const sized = isSafeCount(route.blocks) && route.blocks !== 1 ? `${base} (${effort}) ×${route.blocks}` : `${base} (${effort})`;
+      return sized;
+    }).join(" → ");
+  }
+
+  function formatRecoveryLine(notice, t) {
+    const recovery = recoveryDetailOf(notice);
+    if (recovery === undefined) return null;
+    const routes = cleanRecoveryRoutes(recovery.routes);
+    if (routes.length === 0) return null;
+    const { blocks, calls } = recoveryTotals(recovery, routes);
+    return t("chatRecovery")
+      .replace("{routes}", formatRecoveryRoutes(routes))
+      .replace("{blocks}", String(blocks))
+      .replace("{calls}", String(calls));
+  }
+
   function formatNotice(notice) {
     if (notice === null || notice === undefined || typeof notice !== "object") return "";
     const outcome = typeof notice.outcome === "string" ? notice.outcome : "unknown";
     const reason = typeof notice.reasonCode === "string" ? notice.reasonCode : "";
+    const recovery = recoveryDetailOf(notice);
+    if (recovery !== undefined) {
+      const routes = cleanRecoveryRoutes(recovery.routes);
+      if (routes.length === 0) {
+        const model = routeNameOf(notice.model);
+        return [outcome, reason, model].filter((part) => part !== null && part !== "").join(" · ");
+      }
+      const { blocks, calls } = recoveryTotals(recovery, routes);
+      return [outcome, reason, formatRecoveryRoutes(routes), `${blocks} blocks`, `${calls} calls`]
+        .filter((part) => part !== null && part !== "")
+        .join(" · ");
+    }
     const model = routeNameOf(notice.model);
     return [outcome, reason, model].filter((part) => part !== null && part !== "").join(" · ");
   }
@@ -268,6 +356,8 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
   function chatLineForSession(notices, t) {
     const notice = latestValidNotice(notices);
     if (notice === undefined) return null;
+    const recovered = formatRecoveryLine(notice, t);
+    if (recovered !== null) return recovered;
     const name = routeNameOf(notice.model);
     if (name === null) {
       if (notice.outcome === "fallback") return t("chatFallbackNoRoute");
@@ -691,6 +781,68 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
     return `${provider?.name ?? route.provider} / ${model?.name ?? route.model}`;
   }
 
+  function cleanChainRoute(route) {
+    if (!isRoute(route)) return undefined;
+    const out = { provider: route.provider.trim(), model: route.model.trim() };
+    if (typeof route.effort === "string" && route.effort.trim().length > 0 && route.effort.trim() !== "default") {
+      out.effort = route.effort.trim();
+    }
+    return out;
+  }
+
+  function antigravityHydrogenRoute(providers) {
+    if (!Array.isArray(providers)) return undefined;
+    for (const provider of providers) {
+      if (provider === null || provider === undefined || typeof provider !== "object" || Array.isArray(provider)) continue;
+      if (provider.id !== "antigravity") continue;
+      const models = Array.isArray(provider.models) ? provider.models : [];
+      for (const model of models) {
+        const id = typeof model === "string" ? model : (model && typeof model.id === "string" ? model.id : undefined);
+        if (typeof id === "string" && id.toLowerCase().includes("hydrogen")) {
+          return { provider: "antigravity", model: "gemini-4-hydrogen", effort: "medium" };
+        }
+      }
+    }
+    return undefined;
+  }
+
+  function effectiveCompactionChain(selection, providers) {
+    if (selection === null || selection === undefined || typeof selection !== "object" || Array.isArray(selection)) return null;
+    if (selection.useAntigravity !== true) return null;
+    const primary = cleanChainRoute(selection.primary);
+    if (primary === undefined) return null;
+    const steps = [{ kind: "primary", route: primary }];
+    const fallback = cleanChainRoute(selection.fallback);
+    if (fallback !== undefined) steps.push({ kind: "fallback", route: fallback });
+    // Catalog is only a display hint: when inconclusive the Hydrogen step is
+    // kept with an availability qualifier instead of being hidden.
+    const hydrogen = antigravityHydrogenRoute(providers);
+    if (hydrogen !== undefined) {
+      steps.push({ kind: "hydrogen", route: hydrogen });
+    } else {
+      steps.push({ kind: "hydrogen", route: { provider: "antigravity", model: "gemini-4-hydrogen", effort: "medium" }, conditional: true });
+    }
+    steps.push({ kind: "session" });
+    return steps;
+  }
+
+  function chainStepLabel(step, providers, t) {
+    if (step.kind === "session") return t("chainSession");
+    if (step.kind === "hydrogen" && step.conditional === true) {
+      return `${routeLabel(step.route, providers)} (${t("chainHydrogenConditional")})`;
+    }
+    const label = routeLabel(step.route, providers);
+    const effort = typeof step.route?.effort === "string" && step.route.effort.length > 0 ? step.route.effort : "default";
+    return effort === "default" ? label : `${label} (${effort})`;
+  }
+
+  function chainLineForSelection(selection, providers, t) {
+    const chain = effectiveCompactionChain(selection, providers);
+    if (chain === null) return null;
+    const labels = chain.map((step) => chainStepLabel(step, providers, t));
+    return `${t("chainLabel")}: ${labels.join(" → ")}. ${t("chainBlocksNote")}`;
+  }
+
   function EditorRow({ t, label, value, onChange, options, disabled, emptyLabel, allowEmpty = true }) {
     const h = require("react").createElement;
     const empty = allowEmpty ? [h("option", { key: "__empty", value: "" }, emptyLabel ?? t("choose"))] : [];
@@ -745,6 +897,7 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
           .replace("{primary}", routeLabel(current.primary, view.providers))
           .replace("{scope}", t(current.scope === "antigravity" ? "scopeAntigravity" : "scopeAll"));
     const outcomeLine = formatOutcomeLine(view.notices);
+    const chainLine = chainLineForSelection(current, view.providers, t);
     const patch = (field) => (value) => setEditor((prev) => editorFieldReducer(prev, field, value));
 
     useEffect(() => {
@@ -834,6 +987,11 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
           h("span", null, t("allowAgyLabel")),
         ),
         h("div", { style: { fontSize: "11px", opacity: 0.7 } }, t("allowAgyHint")),
+        chainLine && h(
+          "div",
+          { role: "note", style: { fontSize: "12px", opacity: 0.75, lineHeight: 1.45 } },
+          chainLine,
+        ),
         h(
           "div",
           { style: { display: "flex", gap: "8px", flexWrap: "wrap" } },
@@ -1034,6 +1192,15 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
     turnNumberOf,
     noticesForTurn,
     routeNameOf,
+    routeEffortOf,
+    recoveryDetailOf,
+    cleanRecoveryRoutes,
+    recoveryTotals,
+    formatRecoveryRoutes,
+    formatRecoveryLine,
+    antigravityHydrogenRoute,
+    effectiveCompactionChain,
+    chainLineForSelection,
     compactionEndSeq,
     shouldCloseAfterSave,
     emptyEditor,

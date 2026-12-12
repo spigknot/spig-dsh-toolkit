@@ -1,6 +1,8 @@
 import { declaresReasoningEffort, linkedController, awaitWithAbort, RESOLVE_TIMEOUT_MS } from '../route-attempt.js';
 import { randomUUID } from "node:crypto";
 import { dshHomePath } from "@deepseek-ai/dsh-home-paths";
+import { AddressedPendingStore, applyPendingOnCreated } from './addressed.js';
+import { createModelSwitch } from './switch.js';
 import { SubagentSelectionStore } from "./store.js";
 import { registerSubagentSelectionRpc } from "./rpc.js";
 
@@ -78,15 +80,17 @@ async function validateRoute(llm, selection, signal, prepare = false) {
 /** Publish the Host-owned dependencies consumed by the isolated preset façade. */
 export function installSubagentSelection(ctx, { store = new SubagentSelectionStore(
   dshHomePath("plugins", "spig-dsh-toolkit", "subagent-model-selection.json"),
-), admissionTimeoutMs = RESOLVE_TIMEOUT_MS } = {}) {
+), addressedPath, admissionTimeoutMs = RESOLVE_TIMEOUT_MS } = {}) {
   // Capture the actual shared receiver in this unisolated Host Context.
   const native = ctx.get("subagents");
   const llm = ctx.get("llm");
   if (!native || !llm) throw new Error("Subagent selection requires the native subagents and LLM services.");
+  const addressed = new AddressedPendingStore(addressedPath ?? dshHomePath('plugins', 'spig-dsh-toolkit', 'subagent-addressed-selection.json'));
   const pending = new Map();
   const lifetime = new AbortController();
 
   ctx.on("agent/created", ({ agent, source, signal }) => {
+    if (source === 'resume') return applyPendingOnCreated({ pending: addressed }, { agent, source, signal }).then(() => undefined);
     const record = pending.get(agent.id);
     if (!record || source !== "startup" || agent.session.header.origin !== "subagent"
       || agent.session.header.parentSession !== record.parentId) return;
@@ -168,8 +172,10 @@ export function installSubagentSelection(ctx, { store = new SubagentSelectionSto
       const rootSessionId = root?.id ?? sessionId;
       return { rootSessionId, selection: store.get(rootSessionId), fallback: store.getFallback(rootSessionId), ...globalView(), supported: supports(root) };
     };
+    const switchModel = createModelSwitch(ctx, addressed, (to, signal) => validateRoute(llm, to, signal));
     registerSubagentSelectionRpc(ctx, connection, {
       view,
+      switchModel: (payload, signal) => switchModel(payload, AbortSignal.any([signal, lifetime.signal])),
       async change(sessionId, selection, requestSignal, role, scope) {
         const signal = AbortSignal.any([requestSignal, lifetime.signal]);
         signal.throwIfAborted();

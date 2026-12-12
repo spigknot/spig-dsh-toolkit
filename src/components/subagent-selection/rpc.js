@@ -14,6 +14,8 @@ function validSessionId(value) {
 
 function validPayload(endpoint, payload) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
+  if (endpoint === 'spig-subagent.switch') return validSessionId(payload.sessionId)
+    || (payload.scope === 'allChildren' && !Object.hasOwn(payload, 'sessionId'));
   const isGlobal = Object.hasOwn(payload, "scope");
   if (isGlobal && payload.scope !== "global") return false;
   const hasSession = Object.hasOwn(payload, "sessionId");
@@ -33,8 +35,8 @@ function reply(rpcId, result) {
 }
 
 /** Register exact routes: the native Gateway owns the sole `/api` RPC interceptor. */
-export function registerSubagentSelectionRpc(ctx, connection, { view, change }) {
-  for (const endpoint of [GET, SET]) {
+export function registerSubagentSelectionRpc(ctx, connection, { view, change, switchModel }) {
+  for (const endpoint of [GET, SET, 'spig-subagent.switch']) {
     ctx.effect(() => connection.fetch.register({
       path: `/api/${endpoint}`,
       methods: ["POST"],
@@ -66,7 +68,8 @@ export function registerSubagentSelectionRpc(ctx, connection, { view, change }) 
         const { signal } = request;
         try {
           signal.throwIfAborted();
-          const value = endpoint === GET ? view(payload.sessionId) : await change(payload.sessionId, selection, signal, payload.role, payload.scope);
+          const value = endpoint === 'spig-subagent.switch' ? await switchModel(payload, signal)
+            : endpoint === GET ? view(payload.sessionId) : await change(payload.sessionId, selection, signal, payload.role, payload.scope);
           return reply(rpcId, { ok: true, value });
         } catch (error) {
           if (signal.aborted) return reply(rpcId, failure("cancelled", "Subagent model selection was cancelled."));
