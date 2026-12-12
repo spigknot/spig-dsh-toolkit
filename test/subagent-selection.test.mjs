@@ -332,6 +332,23 @@ test('switch previews the exact subtree, checks owner and refuses stale confirma
   assert.deepEqual(child.route, normal);
 });
 
+test('root and global RPC changes time out even when a provider ignores cancellation', async t => {
+  const gate = Promise.withResolvers();
+  const {store, root, routes} = await installFixture(t, { admissionTimeoutMs: 20, preflight: () => gate.promise });
+  for (const target of [{sessionId:root.id}, {scope:'global'}]) {
+    const change = callSelectionRoute(routes, 'set', {...target, selection: deep});
+    let timer;
+    try {
+      const result = await Promise.race([change, new Promise(resolve => { timer = setTimeout(() => resolve(null), 600); })]);
+      assert.equal(result?.error?.code, 'spig-subagent/timeout');
+    } finally { clearTimeout(timer); }
+  }
+  gate.resolve(deep);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(store.get(root.id), null);
+  assert.equal(store.getGlobal(), null);
+});
+
 test("only the browser owner can set a root selection and see the affected session", async (t) => {
   const { root, child, other, store, routes, preflights, host, unsupported } = await installFixture(t);
   assert.deepEqual(routes.map((route) => [route.path, route.methods]), [

@@ -50,6 +50,7 @@ export class GeneralConfigsStore {
       raw = readFileSync(this.filePath, "utf8");
     } catch (error) {
       if (error && error.code === "ENOENT") return normalizeSettings(null);
+      this.readOnly = true;
       this.onWarn(`failed to read general configs at ${this.filePath}: ${error instanceof Error ? error.message : String(error)}`);
       return normalizeSettings(null);
     }
@@ -58,14 +59,16 @@ export class GeneralConfigsStore {
       const parsed = JSON.parse(clean);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)
         && typeof parsed.version === "number" && parsed.version > STORE_VERSION) {
+        this.readOnly = true;
         this.onWarn(`ignoring newer general configs (version ${parsed.version}) at ${this.filePath}; keeping defaults without overwriting the file`);
         return normalizeSettings(null);
       }
-      const payload = parsed && typeof parsed === "object" && !Array.isArray(parsed)
-        ? (parsed.settings && typeof parsed.settings === "object" ? parsed.settings : parsed)
-        : {};
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid configs document');
+      const payload = Object.hasOwn(parsed, 'settings') ? parsed.settings : parsed;
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('invalid settings');
       return normalizeSettings(payload);
     } catch (error) {
+      this.readOnly = true;
       this.onWarn(`corrupted general configs at ${this.filePath}; falling back to defaults: ${error instanceof Error ? error.message : String(error)}`);
       return normalizeSettings(null);
     }
@@ -81,6 +84,7 @@ export class GeneralConfigsStore {
     if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
       return Promise.reject(new Error("general configs patch must be an object"));
     }
+    if (this.readOnly) return Promise.reject(new Error('General configs are read-only until a successful reload.'));
     const overlay = patch.sidebarBottom && typeof patch.sidebarBottom === "object" ? patch.sidebarBottom : {};
     // Merge INSIDE the queue, over the last committed state, then persist
     // before publishing: two overlapping updates can no longer compute from

@@ -1,4 +1,5 @@
-import { detectLegacyConflict } from "./conflict-detector.js";
+import { detectLegacyConflict, enabledBundles } from "./conflict-detector.js";
+import { randomUUID } from 'node:crypto';
 import { getDefaultBuildIdentity } from "./build-identity.js";
 
 /**
@@ -25,12 +26,15 @@ export class ToolkitComponentManager {
     this.conflicts = new Map();
     this.changes = Promise.resolve();
     this.closed = false;
+    this.instanceId = randomUUID();
     this.revision = 0;
     this._listeners = new Set();
     this._lastDigest = "";
     this._emitScheduled = false;
     this._eventDisposers = [];
     this._conflictCache = new Map();
+    this._bundles = [];
+    this._lifetime = new AbortController();
     if (typeof this.ctx?.on === "function") {
       for (const eventName of ["internal/service", "internal/status"]) {
         const off = this.ctx.on(eventName, () => this._scheduleEmit());
@@ -57,7 +61,7 @@ export class ToolkitComponentManager {
   _conflictOf(component) {
     const cached = this._conflictCache.get(component.id);
     if (cached !== undefined) return cached;
-    const result = this.conflictDetector(this.ctx, component);
+    const result = this.conflictDetector(this.ctx, component, this._bundles);
     this._conflictCache.set(component.id, result);
     return result;
   }
@@ -82,7 +86,7 @@ export class ToolkitComponentManager {
     if (digest === this._lastDigest) return;
     this._lastDigest = digest;
     this.revision += 1;
-    const snapshot = { revision: this.revision, components };
+    const snapshot = this._snapshot(components);
     for (const listener of [...this._listeners]) {
       try { listener(snapshot); } catch {}
     }
@@ -90,6 +94,19 @@ export class ToolkitComponentManager {
 
   /** Mount all components that are currently enabled and conflict-free. */
   mountEnabled() {
+    if (this.closed) return;
+    const inventory = enabledBundles(this.ctx, this._lifetime.signal);
+    if (!inventory) return this._mountEnabled([]);
+    // Toggles submitted during discovery must run after boot, never race it.
+    const boot = this.changes.then(() => inventory).then(rows => this._mountEnabled(rows));
+    this.changes = boot.catch(error => this.logger.warn?.(`Toolkit startup failed: ${error.message}`));
+    return boot;
+  }
+
+  _mountEnabled(rows) {
+    if (this.closed) return;
+    this._bundles = rows;
+    this._invalidateConflicts();
     for (const component of this.registry.list()) {
       if (this.store.isEnabled(component.id)) {
         this._mountComponent(component);
@@ -153,6 +170,10 @@ export class ToolkitComponentManager {
     if (!component) {
       throw new Error(`unknown toolkit component "${id}"`);
     }
+    if (enabled && component.legacyPluginNames?.length) {
+      this._bundles = await enabledBundles(this.ctx, this._lifetime.signal) ?? [];
+      if (this.closed) throw new Error('toolkit controller disposed');
+    }
     await this.store.setEnabled(id, enabled);
     if (this.closed) throw new Error('toolkit controller disposed');
     this._invalidateConflicts();
@@ -204,16 +225,22 @@ export class ToolkitComponentManager {
     };
   }
 
-  status() {
+  _snapshot(components) {
     return {
+      instanceId: this.instanceId,
       revision: this.revision,
       identity: this.identity ? { version: this.identity.version, buildId: this.identity.buildId } : null,
-      components: this.registry.list().map((component) => this.statusOf(component.id)),
+      components,
     };
+  }
+
+  status() {
+    return this._snapshot(this.registry.list().map(component => this.statusOf(component.id)));
   }
 
   disposeAll() {
     this.closed = true;
+    this._lifetime.abort();
     while (this._eventDisposers.length) {
       try { this._eventDisposers.pop()(); } catch {}
     }

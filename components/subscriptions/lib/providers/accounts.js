@@ -10,7 +10,7 @@
  */
 import { LlmAdapter, LlmError } from '@deepseek-ai/dsh-llm';
 import { TokenManager, withTimeout } from './common.js';
-import { deleteAccountSession, getAccountSession, listAccounts, saveAccountSession, resolveAccountKey, } from '../auth/store.js';
+import { deleteAccountSession, deleteAccountSessionIfCurrent, getAccountSession, listAccounts, replaceAccountSession, saveAccountSession, resolveAccountKey, } from '../auth/store.js';
 export { DISCOVERY_TIMEOUT_MS } from './common.js';
 /** Catalog sort hint when the provider advertised one (Codex `priority`). */
 function catalogPriority(model) {
@@ -65,6 +65,8 @@ export class AccountTokenManager {
             list: () => listAccounts(provider),
             get: account => getAccountSession(provider, account),
             save: (account, session) => saveAccountSession(provider, account, session),
+            replace: (account, expected, session) => replaceAccountSession(provider, account, expected, session),
+            removeIfCurrent: (account, expected) => deleteAccountSessionIfCurrent(provider, account, expected),
             remove: account => deleteAccountSession(provider, account),
             resolve: account => resolveAccountKey(provider, account),
         };
@@ -127,6 +129,26 @@ export class AccountTokenManager {
                         boundAccount = canonical;
                     }
                 },
+                // CAS hooks (when the io provides them): TokenManager lands a
+                // refresh result / permanent-failure removal only while the
+                // stored credential is still the attempted generation. On a
+                // successful swap, rebind aliases exactly like `save` does.
+                replace: typeof io.replace === 'function' ? async (expected, session) => {
+                    const replaced = await io.replace(boundAccount, expected, session);
+                    if (replaced) {
+                        const canonical = await this.resolveAccount(boundAccount);
+                        if (canonical !== boundAccount) {
+                            this.managers.set(canonical, manager);
+                            if (this.managers.get(boundAccount) === manager)
+                                this.managers.delete(boundAccount);
+                            boundAccount = canonical;
+                        }
+                    }
+                    return replaced;
+                } : undefined,
+                removeIfCurrent: typeof io.removeIfCurrent === 'function'
+                    ? (expected) => io.removeIfCurrent(boundAccount, expected)
+                    : undefined,
                 remove: () => io.remove(boundAccount),
                 onRemoved: () => { this.options.onAccountRemoved?.(boundAccount); },
             });

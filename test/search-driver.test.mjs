@@ -72,6 +72,35 @@ test('non-consecutive cursor cycle (A -> B -> A) terminates with an error and no
   assert.deepEqual(published, ['page-0', 'page-1'], 'the cyclic page must not be published');
 });
 
+test('BUG14: eligibility stop mid-scan throws search/partial instead of silently reporting completion', async () => {
+  let rpcCalls = 0; const hits = [];
+  const api = driver(async () => {
+    rpcCalls += 1;
+    return { ok: true, value: rpcCalls === 1
+      ? { items: [{ sessionId: 's0', snippet: 'azul' }], nextCursor: 'next' }
+      : { items: [{ sessionId: 's1', snippet: 'azul' }] } };
+  });
+  let gateCalls = 0;
+  const ids = Array.from({ length: 250 }, (_, i) => `s${i}`);
+  await assert.rejects(
+    api.scanGlobal({ ids, term: 'azul', signal: new AbortController().signal, onHit: (h) => hits.push(h.sessionId),
+      canRequestPage: () => ++gateCalls < 2 }),
+    (error) => error.code === 'search/partial' && error.count >= 50 && error.reason === 'eligibility-changed',
+  );
+  assert.deepEqual(hits, ['s0'], 'healthy hits from completed pages are kept');
+  assert.equal(rpcCalls, 1, 'no further RPC after eligibility is lost');
+});
+
+test('BUG14: eligibility lost before the first page throws search/partial with zero RPCs', async () => {
+  let rpcCalls = 0;
+  const api = driver(async () => { rpcCalls += 1; return { ok: true, value: { items: [] } }; });
+  await assert.rejects(
+    api.scanGlobal({ ids: ['a', 'b'], term: 'azul', signal: new AbortController().signal, onHit: () => {}, canRequestPage: () => false }),
+    (error) => error.code === 'search/partial' && error.count === 2 && error.reason === 'eligibility-changed',
+  );
+  assert.equal(rpcCalls, 0);
+});
+
 test('long valid cursor sequence completes without false cycle detection', async () => {
   const consume = pages();
   const total = 50;

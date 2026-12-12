@@ -40,7 +40,10 @@ export class ArchiveSettingsStore {
     try {
       raw = readFileSync(this.filePath, 'utf8');
     } catch (error) {
-      if (error?.code !== 'ENOENT') this.onWarn(`settings unreadable: ${error?.code ?? 'error'}`);
+      if (error?.code !== 'ENOENT') {
+        this.corrupt = true;
+        this.onWarn(`settings unreadable: ${error?.code ?? 'error'}; refusing to overwrite`);
+      }
       return;
     }
     try {
@@ -49,7 +52,9 @@ export class ArchiveSettingsStore {
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('settings must be an object');
       const version = typeof parsed.version === 'number' ? parsed.version : 0;
       if (version > ARCHIVE_SETTINGS_FORMAT) this.newer = true;
-      this.settings = normalize(parsed.settings ?? parsed);
+      const payload = Object.hasOwn(parsed, 'settings') ? parsed.settings : parsed;
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('invalid archive settings');
+      this.settings = normalize(payload);
     } catch {
       this.corrupt = true;
       this.onWarn('archive-settings.json is corrupt; using defaults and refusing to overwrite');

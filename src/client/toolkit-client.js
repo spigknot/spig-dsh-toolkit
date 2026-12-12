@@ -484,6 +484,9 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
     let requestNumber = 0;
     let acceptedNumber = 0;
     let acceptedRevision = -1;
+    let instanceId = null;
+    const retiredInstances = new Set();
+    let instanceBarrier = 0;
     let disposed = false;
     const listeners = new Set();
     const clientForks = new Map();
@@ -578,32 +581,50 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
       }
     };
 
-    const accept = (rows, number, revision, identity) => {
-      if (disposed) return;
-      if (typeof revision === "number") {
+    const accept = (snapshot, number) => {
+      if (disposed || !Array.isArray(snapshot?.components)) return;
+      const { instanceId: incoming, revision, identity } = snapshot;
+      const changed = incoming && incoming !== instanceId;
+      if (instanceId && !incoming) return;
+      if (changed) {
+        // A late RPC cannot undo a newer handshake, even if the old instance
+        // had never sent us a snapshot before that handshake.
+        if (retiredInstances.has(incoming) || (number !== undefined && number <= instanceBarrier)) return;
+        if (instanceId) retiredInstances.add(instanceId);
+        instanceId = incoming;
+        instanceBarrier = number ?? requestNumber;
+        acceptedRevision = -1;
+        acceptedNumber = 0;
+        hostIdentity = null;
+      }
+      // Within one instance server revisions order both SSE and RPC. A
+      // request issued earlier can actually observe a more recent state.
+      if (Number.isSafeInteger(revision)) {
         if (revision < acceptedRevision) return;
         acceptedRevision = revision;
+      } else if (acceptedRevision >= 0 || number < acceptedNumber) {
+        return;
       }
-      if (typeof number === "number") {
-        if (number < acceptedNumber) return;
-        acceptedNumber = number;
+      if (number !== undefined) {
+        acceptedNumber = Math.max(number, acceptedNumber);
+        instanceBarrier = Math.max(number, instanceBarrier);
       }
       if (identity && typeof identity === "object") hostIdentity = identity;
-      components = rows;
-      syncClientForks(rows);
+      components = snapshot.components;
+      syncClientForks(components);
       notify();
     };
 
     const applyStatus = (snapshot) => {
       if (!snapshot || !Array.isArray(snapshot.components)) return;
-      accept(snapshot.components, undefined, typeof snapshot.revision === "number" ? snapshot.revision : undefined, snapshot.identity);
+      accept(snapshot);
     };
 
     const refresh = async () => {
       const number = ++requestNumber;
       const res = await connection.rpc.call("/api", "spig-toolkit.status", {});
       if (res && res.ok && Array.isArray(res.value?.components)) {
-        accept(res.value.components, number, typeof res.value.revision === "number" ? res.value.revision : undefined, res.value.identity);
+        accept(res.value, number);
       } else if (res && !res.ok) {
         throw new Error(res.error?.message ?? "Failed to load toolkit status");
       }
@@ -617,7 +638,7 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
         throw new Error(res?.error?.message ?? "Failed to update component");
       }
       if (Array.isArray(res.value?.status?.components)) {
-        accept(res.value.status.components, number, typeof res.value.status.revision === "number" ? res.value.status.revision : undefined, res.value.status.identity);
+        accept(res.value.status, number);
       }
       return res.value;
     };

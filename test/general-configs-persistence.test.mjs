@@ -104,6 +104,7 @@ test('newer configs versions fall back without overwriting the file', async () =
     const store = new GeneralConfigsStore({ filePath, onWarn: (msg) => warnings.push(msg) });
     assert.deepEqual(store.snapshot(), { sidebarBottom: { settingsGear: false } });
     assert.equal(warnings.length, 1);
+    await assert.rejects(store.update({ sidebarBottom: { settingsGear: true } }), /read-only/);
     assert.equal(readFileSync(filePath, 'utf8'), original);
   } finally {
     rmSync(dir, { recursive: true, force: true });

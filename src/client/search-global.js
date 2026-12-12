@@ -419,6 +419,24 @@ function createSearchGlobal(ctx, deps) {
   }
 
   function pruneHits(snap, filter) {
+    // BUG14: while archive state is unavailable, eligibility is unknown —
+    // neither proven nor disproven. Pruning here would permanently delete
+    // hits that may be perfectly eligible when the state settles. Exception:
+    // a KNOWN-archived session (archiveKnown, even while busy) is proven
+    // ineligible — invalidate its hit definitively so it cannot resurrect
+    // after a later unarchive.
+    if (!snap.archiveReady) {
+      if (snap.archiveKnown) {
+        state.content = state.content.filter(function (hit) {
+          if (snap.archived[hit.sessionId] === true) {
+            delete state.contentById[hit.sessionId];
+            return false;
+          }
+          return true;
+        });
+      }
+      return;
+    }
     state.content = state.content.filter(function (hit) {
       if (bodyEligible(hit.sessionId, snap, filter)) return true;
       delete state.contentById[hit.sessionId];
@@ -534,8 +552,15 @@ function createSearchGlobal(ctx, deps) {
         }
       } catch (_e) { partialCount = null; }
       if (partialCount !== null) {
-        state.warning = L('Resultados parciais: ', 'Partial results: ') + String(partialCount)
-          + L(' conversa(s) não puderam ser lidas.', ' conversation(s) could not be read.');
+        var partialReason = null;
+        try { partialReason = error.reason || (error.details && error.details.reason); } catch (_e) { partialReason = null; }
+        if (partialReason === 'eligibility-changed') {
+          state.warning = L('Resultados parciais: a busca foi interrompida porque a elegibilidade das conversas mudou; ', 'Partial results: the search stopped because conversation eligibility changed; ')
+            + String(partialCount) + L(' conversa(s) não foram verificadas.', ' conversation(s) were not checked.');
+        } else {
+          state.warning = L('Resultados parciais: ', 'Partial results: ') + String(partialCount)
+            + L(' conversa(s) não puderam ser lidas.', ' conversation(s) could not be read.');
+        }
         setStatus('done', '');
         return snapshot();
       }
@@ -685,7 +710,11 @@ function createSearchGlobal(ctx, deps) {
     var showContent = state.submittedTerm !== null && state.term.trim() === state.submittedTerm;
     var local = term !== '' ? localTitleMatches(snap, state.term) : [];
     var contentOnly = [];
-    if (term !== '' && showContent) {
+    // BUG14-rev: while archiveReady=false no cached body/snippet may be
+    // displayed — not even for a coincident title match or under the 'show'
+    // filter (whose sessionVisible bypasses archiveKnown). Hits stay cached
+    // internally and revalidate via pruneHits when the state settles.
+    if (term !== '' && showContent && snap.archiveReady) {
       // Content rows ONLY while the field still shows the submitted term
       // (typing hides them again: typing shows titles only).
       var localIds = {};
@@ -717,7 +746,7 @@ function createSearchGlobal(ctx, deps) {
       rows.push(row);
     };
     var withSnippet = function (row) {
-      if (showContent && state.contentById[row.id]) {
+      if (showContent && snap.archiveReady && state.contentById[row.id]) {
         row.snippet = state.contentById[row.id].snippet;
       }
       return row;

@@ -27,9 +27,8 @@ function parse(raw) {
     throw new Error('favorites file must be an object');
   }
   const version = typeof parsed.version === 'number' ? parsed.version : 0;
-  const ids = Array.isArray(parsed.favoriteSessionIds)
-    ? [...new Set(parsed.favoriteSessionIds.filter(validId))].slice(0, FAVORITES_MAX_IDS)
-    : [];
+  if (!Array.isArray(parsed.favoriteSessionIds)) throw new Error('invalid favorites list');
+  const ids = [...new Set(parsed.favoriteSessionIds.filter(validId))].slice(0, FAVORITES_MAX_IDS);
   return { version, ids };
 }
 
@@ -49,7 +48,10 @@ export class FavoritesStore {
     try {
       raw = readFileSync(this.filePath, 'utf8');
     } catch (error) {
-      if (error?.code !== 'ENOENT') this.onWarn(`favorites unreadable: ${error?.code ?? 'error'}`);
+      if (error?.code !== 'ENOENT') {
+        this.corrupt = true;
+        this.onWarn(`favorites unreadable: ${error?.code ?? 'error'}; refusing to overwrite`);
+      }
       return;
     }
     try {

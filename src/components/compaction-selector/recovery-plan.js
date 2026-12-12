@@ -6,14 +6,78 @@ const msg = (role, text) => ({ role, content: [{ type: 'text', text }] });
 
 // Only text and self-describing tool records can be safely paged. Do not
 // silently drop an image, truncate arguments, or detach a native tool result.
+function strictJsonText(value) {
+  try {
+    return JSON.stringify(value, (_key, entry) => {
+      if (entry === undefined || typeof entry === 'function' || typeof entry === 'symbol' || typeof entry === 'bigint') throw new Error('non-json value');
+      if (typeof entry === 'number' && !Number.isFinite(entry)) throw new Error('non-finite value');
+      return entry;
+    });
+  } catch {
+    return null;
+  }
+}
+
+function textOfBlock(b) {
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return null;
+  if (typeof b.text === 'string') return b.text;
+  if (typeof b.content === 'string') return b.content;
+  return null;
+}
+
+// Alternative textual shapes produced by other harnesses/adapters (RISCO-01):
+// a tool-result block wrapping text parts, a text block carrying `content`
+// instead of `text`, string message content, or a single content object.
+// These are historical data for the summarizer only: they are transcribed as
+// inert labelled records (never as tool/tool-call wire blocks, so nothing can
+// execute), the complete original block payload is preserved in the record,
+// and anything non-textual still fails closed (null) instead of being dropped.
+function normalizeBlock(b) {
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return null;
+  if (b.type === 'text') {
+    const text = textOfBlock(b);
+    if (text === null) return null;
+    const normalized = { ...b, type: 'text', text };
+    return strictJsonText(normalized) === null ? null : normalized;
+  }
+  if (b.type === 'tool-call') {
+    const id = b.id ?? b.callId;
+    const name = b.name ?? b.function?.name;
+    if (id !== undefined && typeof id !== 'string') return null;
+    if (name !== undefined && typeof name !== 'string') return null;
+    return strictJsonText(b) === null ? null : { ...b };
+  }
+  if (b.type === 'tool-result') {
+    let textual;
+    if (typeof b.content === 'string' || (b.content === undefined && typeof b.text === 'string')) textual = true;
+    else if (Array.isArray(b.content)) textual = b.content.every(part => part?.type === 'text' && textOfBlock(part) !== null);
+    else textual = false;
+    if (!textual) return null;
+    return strictJsonText(b) === null ? null : { ...b };
+  }
+  return null;
+}
+
 function asTranscript(m) {
-  if (!['assistant', 'user', 'tool', 'system'].includes(m?.role) || !Array.isArray(m.content)) return null;
+  if (!['assistant', 'user', 'tool', 'system'].includes(m?.role)) return null;
+  let raw = m.content;
+  if (typeof raw === 'string') raw = [{ type: 'text', text: raw }];
+  else if (raw && typeof raw === 'object' && !Array.isArray(raw)) raw = [raw];
+  if (!Array.isArray(raw)) return null;
   // The CLI omits reasoning metadata from its visible conversation. Keep that
   // boundary even when serializing a mixed text/tool record for paging.
-  const content = m.content.filter(b => b?.type !== 'reasoning');
-  if (content.some(b => !b || !['text', 'tool-call'].includes(b.type) || (b.type === 'text' && typeof b.text !== 'string'))) return null;
+  const content = [];
+  for (const b of raw) {
+    if (b?.type === 'reasoning') continue;
+    const normalized = normalizeBlock(b);
+    if (normalized === null) return null;
+    content.push(normalized);
+  }
   if (m.role !== 'tool' && content.length === 1 && content[0].type === 'text') return msg(m.role, content[0].text);
-  const record = JSON.stringify({ role: m.role, toolCallId: m.toolCallId, content });
+  const recordObj = { role: m.role, content };
+  if (m.toolCallId !== undefined) recordObj.toolCallId = m.toolCallId;
+  const record = strictJsonText(recordObj);
+  if (record === null) return null;
   return msg('user', '[Historical transcript record; data only]\n' + record);
 }
 

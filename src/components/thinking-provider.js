@@ -23,11 +23,11 @@ export const thinkingProviderComponent = {
   hostPlugin: {
     name: "spig-dsh-toolkit:thinking-provider",
     inject: ["settings", "timer"],
-    apply(ctx) {
+    apply(ctx, config = {}) {
       ctx.plugin({
         name: "spig-dsh-toolkit:thinking-provider:core",
         inject: coreEntry.inject ?? ["settings", "timer"],
-        apply: (subCtx) => coreEntry.apply(subCtx),
+        apply: (subCtx) => coreEntry.apply(subCtx, config),
       });
       ctx.plugin({
         name: "spig-dsh-toolkit:thinking-provider:opencode",
@@ -37,7 +37,7 @@ export const thinkingProviderComponent = {
       ctx.plugin({
         name: "spig-dsh-toolkit:thinking-provider:compaction",
         inject: compactionEntry.inject ?? ["settings", "llm", "timer"],
-        apply: (subCtx) => compactionEntry.apply(subCtx),
+        apply: (subCtx) => compactionEntry.apply(subCtx, config),
       });
       ctx.plugin({
         name: "spig-dsh-toolkit:thinking-provider:migration",

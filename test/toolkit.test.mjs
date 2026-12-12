@@ -13,6 +13,38 @@ import { dispatchToolkitRpc } from "../src/core/rpc.js";
 import { GeneralConfigsStore } from "../src/components/general-configs/store.js";
 import { dispatchGeneralRpc } from "../src/components/general-configs/rpc.js";
 import { DEFAULT_COMPONENTS } from "../src/components/index.js";
+import { FavoritesStore } from '../src/components/archive-manager/favorites.js';
+import { ArchiveSettingsStore } from '../src/components/archive-manager/settings.js';
+
+for (const [Store, change, invalid] of [
+  [ComponentStateStore, store => store.setEnabled('demo', true), {components: []}],
+  [GeneralConfigsStore, store => store.update({sidebarBottom: {settingsGear: true}}), {settings: null}],
+  [ArchiveSettingsStore, store => store.update({sidebarEntry: true}), {settings: 5}],
+  [FavoritesStore, store => store.set('s1', true), {favoriteSessionIds: 'not-an-array'}],
+]) {
+  test(`${Store.name}: invalid document envelopes are not empty writable stores`, async t => {
+    const dir = makeTempDir();
+    t.after(() => rmSync(dir, {recursive: true, force: true}));
+    const filePath = join(dir, 'invalid.json');
+    const original = JSON.stringify({version: 1, ...invalid});
+    writeFileSync(filePath, original);
+    const store = new Store({filePath, onWarn() {}});
+    await assert.rejects(change(store), /read.only|corrupt/i);
+    assert.equal(readFileSync(filePath, 'utf8'), original);
+  });
+  test(`${Store.name}: unreadable storage never commits a delta over unknown state`, async t => {
+    const dir = makeTempDir();
+    t.after(() => rmSync(dir, {recursive: true, force: true}));
+    const warnings = [];
+    const store = new Store({filePath: dir, onWarn: msg => warnings.push(msg)});
+    assert.equal(warnings.length, 1);
+    // The read failed, but writes could now succeed (transient sharing violation).
+    let writes = 0;
+    store._persist = store._persistState = async () => { writes++; };
+    await assert.rejects(change(store), /read.only|corrupt/i);
+    assert.equal(writes, 0);
+  });
+}
 
 function makeTempDir() {
   return mkdtempSync(join(tmpdir(), "spig-dsh-toolkit-test-"));
@@ -115,6 +147,10 @@ test("ComponentStateStore persists toggles across restarts and handles corrupt f
     assert.equal(store3.isEnabled("subscriptions"), true);
     assert.equal(store3.isEnabled("thinking-provider"), false);
     assert.equal(warnings.length, 1);
+    await assert.rejects(store3.setEnabled('subscriptions', false), /read-only/);
+    const general = new GeneralConfigsStore({filePath, onWarn() {}});
+    await assert.rejects(general.update({}), /read-only/);
+    assert.equal(readFileSync(filePath, 'utf8'), '{not valid json');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -190,9 +226,9 @@ test("newer state versions are ignored without overwriting the file", async () =
     assert.equal(store.isEnabled("demo"), false);
     assert.equal(warnings.length, 1);
     assert.equal(readFileSync(filePath, "utf8"), original);
-    await store.setEnabled("demo", true);
-    assert.equal(JSON.parse(readFileSync(filePath, "utf8")).version, 1);
-    assert.equal(store.isEnabled("demo"), true);
+    await assert.rejects(store.setEnabled("demo", true), /read-only/);
+    assert.equal(readFileSync(filePath, "utf8"), original);
+    assert.equal(store.isEnabled("demo"), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -291,6 +327,111 @@ test("status refreshes reuse one conflict scan until a component is toggled", as
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('RPC snapshots and pushed revisions share an instance id distinct across remounts of the same build', async t => {
+  const registry = createComponentRegistry(createFakeComponents().components);
+  const store = { isEnabled: () => true };
+  const instances = new Set();
+  for (let i = 0; i < 2; i++) {
+    const { ctx } = createMockCordisContext();
+    const manager = new ToolkitComponentManager(ctx, {}, {registry, store, identity: {version: '1', buildId: 'same'}});
+    t.after(() => manager.disposeAll());
+    const events = [];
+    manager.subscribe(event => events.push(event));
+    await manager.mountEnabled();
+    const {value} = await dispatchToolkitRpc(manager, 'status', {});
+    assert.ok(value.instanceId);
+    assert.equal(events.at(-1).instanceId, value.instanceId);
+    assert.deepEqual(events.at(-1).identity, value.identity);
+    instances.add(value.instanceId);
+  }
+  assert.equal(instances.size, 2);
+});
+
+test('real Cordis can mount children after inventory, but never after the parent has been disposed', async () => {
+  const { Context } = await import('@deepseek-ai/cordis');
+  for (const disposeFirst of [true, false]) {
+    const ctx = new Context();
+    const {components, log} = createFakeComponents();
+    const inventory = Promise.withResolvers();
+    ctx.reflect.provide('pluginManager', { listPlugins: () => inventory.promise });
+    let boot;
+    const parent = ctx.plugin({name:'async-parent', apply(child) {
+      const manager = new ToolkitComponentManager(child, {}, { registry:createComponentRegistry(components), store:{isEnabled:()=>true}, logger:{} });
+      boot = manager.mountEnabled();
+      child.effect(() => () => manager.disposeAll());
+    }});
+    await parent;
+    assert.deepEqual(log, []);
+    if (disposeFirst) await parent.dispose();
+    inventory.resolve([]);
+    await boot;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(log, disposeFirst ? [] : ['mount:subscriptions','mount:thinking-provider']);
+    if (!disposeFirst) await parent.dispose();
+  }
+});
+
+test('DSH inventory uses moduleName and enabled state even when a bundle has multiple entries', async t => {
+  const { ctx } = createMockCordisContext();
+  const { components, log } = createFakeComponents();
+  const registry = createComponentRegistry(components);
+  const store = { isEnabled: () => true };
+  ctx.get = key => key === 'pluginManager' ? {
+    async listPlugins() { return [
+      {entryId:'one', moduleName:'spig-dsh-thinking-provider', enabled:true, fiberPhase:'loading'},
+      {entryId:'two', moduleName:'spig-dsh-subscriptions', enabled:false, fiberPhase:null},
+    ]; },
+    async listBundles() { return [{name:'spig-dsh-subscriptions',enabled:true,rows:[{entryId:'two'}]}]; },
+  } : null;
+  const manager = new ToolkitComponentManager(ctx, {}, { registry, store });
+  t.after(() => manager.disposeAll());
+  await manager.mountEnabled();
+  assert.deepEqual(log, ['mount:subscriptions']);
+  assert.equal(manager.statusOf('thinking-provider').state, 'conflict');
+});
+
+test('asynchronous plugin inventory blocks legacy bundles before activation, not during status reads', async t => {
+  const { ctx } = createMockCordisContext();
+  const { components, log } = createFakeComponents();
+  const registry = createComponentRegistry(components);
+  const store = { isEnabled: () => true, async setEnabled() {} };
+  const inventory = Promise.withResolvers();
+  let calls = 0;
+  ctx.get = key => key === 'pluginManager' ? {listBundles: async () => ++calls === 1 ? inventory.promise : []} : null;
+  const manager = new ToolkitComponentManager(ctx, {}, { registry, store });
+  t.after(() => manager.disposeAll());
+  const boot = manager.mountEnabled();
+  assert.deepEqual(log, []);
+  manager.status();
+  inventory.resolve([{name: 'spig-dsh-thinking-provider', enabled: true}, {name:'spig-dsh-subscriptions',enabled:false}]);
+  await boot;
+  assert.deepEqual(log, ['mount:subscriptions']);
+  assert.equal(manager.statusOf('thinking-provider').state, 'conflict');
+  assert.equal(calls, 1);
+  await manager.setEnabled('thinking-provider', true);
+  assert.equal(manager.statusOf('thinking-provider').state, 'active');
+  assert.equal(calls, 2);
+});
+
+test('real Cordis runtime names prevent duplicate mounting and disposal releases the name', async t => {
+  const { Context } = await import('@deepseek-ai/cordis');
+  const ctx = new Context();
+  const { components, log } = createFakeComponents();
+  const legacy = ctx.plugin({name: 'spig-dsh-thinking-provider', apply() {}});
+  await legacy;
+  t.after(() => legacy.dispose());
+  const registry = createComponentRegistry(components);
+  const store = { isEnabled: () => true, async setEnabled() {} };
+  const manager = new ToolkitComponentManager(ctx, {}, { registry, store, logger: {} });
+  t.after(() => manager.disposeAll());
+  await manager.mountEnabled();
+  assert.equal(manager.statusOf('thinking-provider').state, 'conflict');
+  assert.ok(!log.includes('mount:thinking-provider'));
+  await legacy.dispose();
+  assert.equal(detectLegacyConflict(ctx, components[1]).hasConflict, false);
+  assert.equal((await manager.setEnabled('thinking-provider', true)).state, 'active');
 });
 
 test("ToolkitComponentManager detects legacy plugin conflict and skips duplicate mount", async () => {

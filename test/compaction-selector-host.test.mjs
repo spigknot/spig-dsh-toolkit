@@ -520,6 +520,54 @@ test("lifecycle fingerprint covers the selector without dropping the old fields"
   assert.deepEqual(computeCodeFingerprint(), fp);
 });
 
+test("BUG-16: a slow validation finishing late never resurrects a superseded compaction selection", async (t) => {
+  const dir = await tempDir(t);
+  const store = new CompactionSelectorStore(join(dir, "selector.json"));
+  const gate = Promise.withResolvers();
+  const llm = {
+    listProviders: () => [{ id: "deepseek", name: "DeepSeek" }],
+    listModels: async () => [{ id: "m1", name: "M1" }],
+    resolveModelInfo: () => gate.promise,
+  };
+  const deps = { store, llm: () => llm };
+  const selection = { primary: { provider: "deepseek", model: "m1" }, scope: "all" };
+  const slow = dispatchCompactionRpc(deps, "set", { value: selection, includeCatalog: false });
+  const clear = await dispatchCompactionRpc(deps, "set", { value: null, includeCatalog: false });
+  assert.equal(clear.ok, true);
+  assert.equal(store.get(), undefined);
+  gate.resolve({ provider: "deepseek", id: "m1", name: "M1" });
+  const late = await slow;
+  assert.equal(late.ok, true);
+  assert.equal(late.value.selection, null);
+  assert.equal(store.get(), undefined);
+});
+
+test("BUG-16: an aborted compaction set reports cancelled and never writes late", async (t) => {
+  const dir = await tempDir(t);
+  const store = new CompactionSelectorStore(join(dir, "selector.json"));
+  const gate = Promise.withResolvers();
+  const llm = {
+    listProviders: () => [{ id: "deepseek", name: "DeepSeek" }],
+    listModels: async () => [{ id: "m1", name: "M1" }],
+    resolveModelInfo: () => gate.promise,
+  };
+  const deps = { store, llm: () => llm };
+  const selection = { primary: { provider: "deepseek", model: "m1" }, scope: "all" };
+  const controller = new AbortController();
+  const task = dispatchCompactionRpc(deps, "set", { value: selection, includeCatalog: false }, controller.signal);
+  setTimeout(() => controller.abort(), 20);
+  const settled = await Promise.race([
+    task,
+    new Promise((resolve) => setTimeout(() => resolve("hung"), 1500)),
+  ]);
+  gate.resolve({ provider: "deepseek", id: "m1", name: "M1" });
+  const late = await task;
+  assert.notEqual(settled, "hung");
+  assert.equal(late.ok, false);
+  assert.equal(late.error.code, "compaction/cancelled");
+  assert.equal(store.get(), undefined);
+});
+
 test("default selector path lives next to the other toolkit stores", () => {
   assert.ok(defaultCompactionSelectorPath((...parts) => parts.join("/")).endsWith("plugins/spig-dsh-toolkit/compaction-selector.json"));
 });

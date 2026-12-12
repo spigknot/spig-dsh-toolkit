@@ -31,21 +31,33 @@ export class SubagentSelectionError extends Error {
   }
 }
 
-async function advertisedModels(llm, provider, signal) {
+/**
+ * Race a provider call against cancellation (BUG-09). Some adapters ignore
+ * the AbortSignal they receive and never settle: without this guard the
+ * caller hangs past abort and, in the switch path, poisons its queue behind
+ * the stuck task. The underlying call may still finish read-only in the
+ * background, but its result is discarded here and `signal.throwIfAborted()`
+ * callers make sure a late settlement can never admit a write.
+ */
+async function awaitWithSignal(factory, signal) {
   signal.throwIfAborted();
-  // listModels has no AbortSignal parameter. Stop waiting promptly on cancel;
-  // the read-only discovery may finish, but it must never admit a late child.
   const cancelled = Promise.withResolvers();
   const onAbort = () => cancelled.reject(signal.reason);
   signal.addEventListener("abort", onAbort, { once: true });
   try {
     return await Promise.race([cancelled.promise, Promise.resolve().then(() => {
       signal.throwIfAborted();
-      return llm.listModels(provider);
+      return factory();
     })]);
   } finally {
     signal.removeEventListener("abort", onAbort);
   }
+}
+
+async function advertisedModels(llm, provider, signal) {
+  // listModels has no AbortSignal parameter. Stop waiting promptly on cancel;
+  // the read-only discovery may finish, but it must never admit a late child.
+  return awaitWithSignal(() => llm.listModels(provider), signal);
 }
 
 async function validateRoute(llm, selection, signal, prepare = false) {
@@ -60,13 +72,13 @@ async function validateRoute(llm, selection, signal, prepare = false) {
     // child still owns its own prepared call, frozen header, tools and attribution.
     let effective = selection;
     if (prepare) {
-      await llm.prepareCall(selection, signal, (controls, info) => {
+      await awaitWithSignal(() => llm.prepareCall(selection, signal, (controls, info) => {
         if (controls.reasoningEffort === undefined || declaresReasoningEffort(info, controls.reasoningEffort)) return controls;
         const { reasoningEffort: _obsolete, ...remaining } = controls;
         effective = { provider: selection.provider, model: selection.model };
         return remaining;
-      });
-    } else await llm.resolveCallConfig(selection, signal);
+      }), signal);
+    } else await awaitWithSignal(() => llm.resolveCallConfig(selection, signal), signal);
     signal.throwIfAborted();
     return effective;
   } catch (error) {
@@ -179,15 +191,30 @@ export function installSubagentSelection(ctx, { store = new SubagentSelectionSto
       async change(sessionId, selection, requestSignal, role, scope) {
         const signal = AbortSignal.any([requestSignal, lifetime.signal]);
         signal.throwIfAborted();
+        const validateChange = async () => {
+          if (selection === null) return;
+          const attempt = linkedController(signal, admissionTimeoutMs);
+          try {
+            await validateRoute(llm, selection, attempt.signal);
+          } catch (error) {
+            signal.throwIfAborted();
+            if (attempt.signal.aborted) throw new SubagentSelectionError('timeout', 'Model validation timed out. Try again.');
+            throw error;
+          } finally {
+            attempt.dispose();
+          }
+        };
         if (scope === "global") {
-          if (selection !== null) await validateRoute(llm, selection, signal);
+          await validateChange();
+          signal.throwIfAborted();
           if (role === "fallback") await store.setGlobalFallback(selection, signal);
           else await store.setGlobal(selection, signal);
           return view(sessionId);
         }
         const root = rootFor(sessionId);
         if (!supports(root)) throw new SubagentSelectionError("session-unsupported", "This session is not using the Spig subagent composition. Open a session with a supported preset.");
-        if (selection !== null) await validateRoute(llm, selection, signal);
+        await validateChange();
+        signal.throwIfAborted();
         if (rootFor(sessionId) !== root || !supports(root)) {
           throw new SubagentSelectionError("session-changed", "The active session changed during validation. Reopen its settings and try again.");
         }

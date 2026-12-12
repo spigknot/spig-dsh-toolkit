@@ -79,7 +79,13 @@ test('one corrupt entry does not hide the others', async (t) => {
   const file = tmp(t);
   writeFileSync(file, JSON.stringify({ version: 1, entries: [null, { bad: true }, { entryId: 'e1', sessionId: 's1', state: 'trash', revision: 1, workspaceId: 'w', title: 'x', trashedAt: 1 }] }));
   assert.deepEqual([...readHiddenSessionIds(file)], ['s1']);
-  assert.equal(new TrashStore({ filePath: file, onWarn() {} }).list().length, 1);
+  const store = new TrashStore({ filePath: file, onWarn() {} });
+  assert.equal(store.list().length, 1);
+  const original = readFileSync(file, 'utf8');
+  await assert.rejects(store.trash(row('s2')), e => e.code === 'archive/corrupt');
+  assert.equal(readFileSync(file, 'utf8'), original);
+  const safe = new TrashStore({ filePath: file, kind:'safe', onWarn() {} });
+  assert.equal(safe.corrupt, true, 'partially recovered Safe cannot authorize a deletion');
 });
 
 test('missing file means empty trash', (t) => {

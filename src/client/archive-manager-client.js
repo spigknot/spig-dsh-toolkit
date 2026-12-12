@@ -51,11 +51,15 @@ function createArchiveManagerClient(require) {
       movedAllToTrash: 'Moved {count} conversation(s) to trash.',
       confirmTrashAllTitle: 'Move all archived conversations to trash?',
       confirmTrashAllBody: 'This moves all archived conversations of "{project}" to the trash. You can restore them anytime from the Trash tab.',
+      confirmTrashAllFilteredBody: 'This moves only the archived conversations matching the current filters in "{project}" to the trash. Conversations outside the current filters are not touched. You can restore them anytime from the Trash tab.',
+      trashAllScopeChanged: 'The list or filters changed, so nothing was moved. Review the list and confirm again.',
       confirmTrashAllAction: 'Move all to trash',
       restore: 'Restore to archive',
       restoring: 'Restoring…',
       purge: 'Delete permanently',
       purging: 'Deleting…',
+      purgeInterrupted: 'Permanent deletion was interrupted or is in progress. Restore is unavailable — retry the deletion to finish.',
+      retryPurge: 'Retry deletion',
       loadMore: 'Load more',
       undo: 'Undo',
       movedToTrash: 'Moved to trash.',
@@ -167,11 +171,15 @@ function createArchiveManagerClient(require) {
       movedAllToTrash: '{count} conversa(s) movida(s) para a lixeira.',
       confirmTrashAllTitle: 'Mandar todas as arquivadas para a lixeira?',
       confirmTrashAllBody: 'Isso move todas as conversas arquivadas de "{project}" para a lixeira. Você pode restaurá-las quando quiser na aba Lixeira.',
+      confirmTrashAllFilteredBody: 'Isso move apenas as conversas arquivadas que correspondem aos filtros atuais em "{project}" para a lixeira. Conversas fora dos filtros atuais não são tocadas. Você pode restaurá-las quando quiser na aba Lixeira.',
+      trashAllScopeChanged: 'A lista ou os filtros mudaram, então nada foi movido. Revise a lista e confirme novamente.',
       confirmTrashAllAction: 'Mandar todas para a lixeira',
       restore: 'Restaurar ao arquivo',
       restoring: 'Restaurando…',
       purge: 'Excluir permanentemente',
       purging: 'Excluindo…',
+      purgeInterrupted: 'A exclusão permanente foi interrompida ou está em andamento. A restauração está indisponível — tente a exclusão novamente para concluir.',
+      retryPurge: 'Tentar exclusão novamente',
       loadMore: 'Carregar mais',
       undo: 'Desfazer',
       movedToTrash: 'Movida para a lixeira.',
@@ -429,9 +437,25 @@ function createArchiveManagerClient(require) {
     const [cacheDiag, setCacheDiag] = useState(null);
 
     const reqGen = useRef(0);
+    const trashAllScopeRef = useRef(null);
     const abortRef = useRef(null);
     const navRef = useRef(null);
     if (!navRef.current) navRef.current = injectedNav ?? createArchivedNavigator(ctx);
+
+    // A pagination cursor is bound to the exact ordered/filtered ID set; any
+    // membership change (including local mutations) makes it stale. callRpc
+    // preserves `err.code` from the host reply (verified at callRpc), with a
+    // nested-details fallback for wrapped transports.
+    const isStaleCursorError = (e) => ['archive/stale', 'archive/bad-cursor', 'search/stale-cursor', 'search/bad-cursor'].includes(e?.code ?? e?.details?.code);
+    // Identity of the exact list/scope the Move-all confirmation was opened
+    // against. Any filter, project, cursor, or membership change afterwards
+    // (reload, local mutation, failed reload) must abort the confirm — the
+    // destructive target must never silently widen or drift.
+    const trashAllScopeSignature = () => JSON.stringify([projectId, activeTerm, favoritesOnly, dateFrom, dateTo, sort, nextCursor ?? '', items.map((it) => it.sessionId).join('\u0001')]);
+    function openTrashAllConfirm() {
+      trashAllScopeRef.current = trashAllScopeSignature();
+      setConfirmingTrashAll(true);
+    }
 
     function startRequest() {
       abortRef.current?.abort();
@@ -496,16 +520,27 @@ function createArchiveManagerClient(require) {
         setComplete(res.complete !== false);
       } catch (e) {
         if (reqGen.current !== gen || e.name === 'AbortError' || e.code === 'archive/cancelled') return;
+        // BUG11: a dead cursor must not stay attached to "Load more" (every
+        // retry fails identically). Invalidate it and restart once from
+        // page 1 with a fresh fingerprint; a no-cursor call cannot loop.
+        if (cursor && isStaleCursorError(e)) {
+          setNextCursor(undefined);
+          setComplete(false);
+          void loadSessionList(scope, wsId, query);
+          return;
+        }
         setError(e.message);
       } finally {
         if (reqGen.current === gen) setLoading(false);
       }
     }
 
-    async function loadTrash() {
+    async function loadTrash({ preserveError = false } = {}) {
       const { gen, signal } = startRequest();
       setLoading(true);
-      setError(null);
+      // preserveError: a reload triggered by a failed confirmPurge must show
+      // the fresh (possibly `purging`) list without erasing its error.
+      if (!preserveError) setError(null);
       try {
         const res = await rpc('spig-archive.listTrash', {}, signal);
         if (reqGen.current !== gen) return;
@@ -554,6 +589,11 @@ function createArchiveManagerClient(require) {
     }, []);
 
     useEffect(() => { reloadTab(); }, [tab, projectId, activeTerm, favoritesOnly, dateFrom, dateTo, sort]);
+
+    // A filter/project change invalidates the scope a dangling Move-all
+    // confirmation was opened against: close it so it cannot be confirmed
+    // against the new list under the old scope.
+    useEffect(() => { setConfirmingTrashAll(false); }, [favoritesOnly, dateFrom, dateTo, sort, projectId, activeTerm]);
 
     useEffect(() => {
       if (!confirming && !confirmingTrashAll && !previewData) return;
@@ -791,26 +831,62 @@ function createArchiveManagerClient(require) {
     async function handleTrashAll() {
       setConfirmingTrashAll(false);
       if (!projectId) return;
+      // Defense in depth: abort if the scope drifted since the dialog opened
+      // or the visible list is a previous result sitting in a reload error.
+      if (error || !trashAllScopeRef.current || trashAllScopeRef.current !== trashAllScopeSignature()) {
+        setError(t('trashAllScopeChanged'));
+        return;
+      }
       setError(null);
+      // No cursor: `items` is already the complete result for the current
+      // scope (unfiltered, or the exact filtered set the confirmation named).
       if (!nextCursor) { await trashBatch(items); return; }
       setBatchProgress({ done: 0, total: items.length });
+      const all = [...items];
+      const seenIds = new Set(all.map((it) => it.sessionId));
+      const seenCursors = new Set([nextCursor]);
+      let cursor = nextCursor;
       try {
-        const all = [...items];
-        let cursor = nextCursor;
+        // BUG10: replay the SAME query fingerprint as page 1 (sort/date/
+        // favorites). Omitting `sort` made the server reject the cursor as
+        // stale whenever the UI sort differs from its default.
         while (cursor) {
-          const page = await rpc('spig-archive.listArchived', { workspaceId: projectId, limit: 200, cursor });
-          all.push(...(page.items ?? []));
+          const page = await rpc('spig-archive.listArchived', {
+            workspaceId: projectId, limit: 200, cursor,
+            ...(dateFrom ? { dateFrom } : {}),
+            ...(dateTo ? { dateTo } : {}),
+            ...(favoritesOnly ? { favoritesOnly: true } : {}),
+            ...(sort ? { sort } : {}),
+          });
+          for (const item of page.items ?? []) {
+            if (item?.sessionId && !seenIds.has(item.sessionId)) { seenIds.add(item.sessionId); all.push(item); }
+          }
           cursor = page.nextCursor;
+          if (cursor && seenCursors.has(cursor)) {
+            throw Object.assign(new Error('Invalid or stale pagination cursor.'), { code: 'archive/bad-cursor' });
+          }
+          if (cursor) seenCursors.add(cursor);
         }
-        if (all.length === 0) { setBatchProgress(null); return; }
-        await trashBatch(all);
       } catch (e) {
-        setError(e.message);
+        // Never trash a partially drained list under an "all" confirmation:
+        // abort, invalidate the dead cursor, and restart pagination fresh.
         setBatchProgress(null);
+        if (isStaleCursorError(e)) {
+          setNextCursor(undefined);
+          void loadSessionList('archived', projectId, activeTerm);
+        }
+        setError(e.message);
+        return;
       }
+      setBatchProgress(null);
+      if (all.length === 0) return;
+      await trashBatch(all);
     }
 
     async function handleRestore(entry) {
+      // A `purging` entry is reserved for permanent deletion — restore is
+      // unavailable until the deletion finishes or is retried (host refuses).
+      if (entry?.state === 'purging') return;
       setError(null);
       setBusyRow({ id: entry.entryId, action: 'restore' });
       try {
@@ -854,7 +930,13 @@ function createArchiveManagerClient(require) {
         setTrashItems((prev) => prev.filter((it) => it.entryId !== entryId));
         setNotice({ text: t(res?.physicallyDeleted ? 'purgedPhysicalNote' : 'purgedNote') });
         void loadProjects();
-      } catch (e) { setError(e.message); } finally { setBusyRow(null); }
+      } catch (e) {
+        // The host may have durably reserved the entry (`purging`) before
+        // failing: reload the Trash so the row reflects reality, while the
+        // original error stays on screen.
+        setError(e.message);
+        void loadTrash({ preserveError: true });
+      } finally { setBusyRow(null); }
     }
 
     async function handleScanOrphans() {
@@ -907,6 +989,7 @@ function createArchiveManagerClient(require) {
     const realWorkspaces = projects.filter((p) => !p.unassigned && p.path);
     const selectedProject = projects.find((p) => p.id === projectId);
     const busy = Boolean(busyRow) || Boolean(batchProgress);
+    const trashAllFiltered = Boolean(favoritesOnly || dateFrom || dateTo);
     const currentProjectLabel = projectId === ALL_PROJECTS
       ? t('allProjects')
       : ((selectedProject?.unassigned ? t('unassigned') : selectedProject?.title) || t('unassigned'));
@@ -1037,7 +1120,7 @@ function createArchiveManagerClient(require) {
           }, t('moveSelectedToTrash', { count: selectedIds.size })),
           tab === 'archived' && !activeTerm && h('button', {
             type: 'button', style: btnStyle(true, busy || loading), disabled: busy || loading,
-            onClick: () => setConfirmingTrashAll(true),
+            onClick: () => openTrashAllConfirm(),
           }, t('moveAllToTrash')),
           tab === 'unarchived' && selectedIds.size > 0 && h('button', {
             type: 'button', style: btnStyle(false, busy || loading), disabled: busy || loading,
@@ -1047,7 +1130,7 @@ function createArchiveManagerClient(require) {
       ),
       confirmingTrashAll && h('div', { role: 'dialog', 'aria-modal': 'true', 'aria-label': t('confirmTrashAllTitle'), style: { padding: '12px 14px', borderRadius: '8px', border: '1px solid rgba(239,68,68,0.45)', background: 'rgba(239,68,68,0.08)', display: 'flex', flexDirection: 'column', gap: '10px' } },
         h('strong', { style: { fontSize: '13px' } }, t('confirmTrashAllTitle')),
-        h('p', { style: { margin: 0, fontSize: '12px' } }, t('confirmTrashAllBody', { project: currentProjectLabel })),
+        h('p', { style: { margin: 0, fontSize: '12px' } }, t(trashAllFiltered ? 'confirmTrashAllFilteredBody' : 'confirmTrashAllBody', { project: currentProjectLabel })),
         h('div', { style: { display: 'flex', gap: '8px' } },
           h('button', { type: 'button', style: btnStyle(true), onClick: () => void handleTrashAll() }, t('confirmTrashAllAction')),
           h('button', { type: 'button', style: btnStyle(), onClick: () => setConfirmingTrashAll(false) }, t('cancel')),
@@ -1217,17 +1300,22 @@ function createArchiveManagerClient(require) {
           : h('ul', { style: { listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: '8px' } },
             trashItems.map((entry) => {
               const rowBusy = busyRow?.id === entry.entryId;
+              // `purging`: deletion was reserved durably but interrupted (or
+              // is still running). Warn, block restore, offer retry — the
+              // retry re-confirms via preparePurge with the fresh revision.
+              const purging = entry.state === 'purging';
               return h('li', { key: entry.entryId, style: { padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--dsw-alias-border-l2, rgba(148,163,184,0.22))', display: 'flex', flexDirection: 'column', gap: '6px', opacity: rowBusy ? 0.65 : 1 } },
                 h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
                   h('strong', { style: { fontSize: '13px' } }, entry.title || t('untitled')),
                   h('span', { style: { fontSize: '11px', opacity: 0.65 } }, `${entry.projectTitle || t('unassigned')} · ${fmtDate(entry.trashedAt)}`),
                 ),
+                purging && h('p', { role: 'status', style: { margin: 0, fontSize: '12px', color: 'var(--dsw-alias-state-warning-secondary, #b45309)' } }, t('purgeInterrupted')),
                 h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
-                  h('button', { type: 'button', style: btnStyle(false, busy), disabled: busy, onClick: () => void handleRestore(entry) },
+                  h('button', { type: 'button', style: btnStyle(false, busy || purging), disabled: busy || purging, onClick: () => void handleRestore(entry) },
                     rowBusy && busyRow.action === 'restore' ? t('restoring') : t('restore'),
                   ),
                   h('button', { type: 'button', style: btnStyle(true, busy), disabled: busy, onClick: () => void handlePreparePurge(entry) },
-                    rowBusy && busyRow.action === 'purge' ? t('purging') : t('purge'),
+                    rowBusy && busyRow.action === 'purge' ? t('purging') : purging ? t('retryPurge') : t('purge'),
                   ),
                 ),
               );

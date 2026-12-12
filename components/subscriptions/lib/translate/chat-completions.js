@@ -5,7 +5,7 @@
  * ({@link ChatCompletionsStreamTranslator}) mirroring the Responses
  * translator, so tests need no streams.
  */
-import { EMPTY_RESPONSE_CODE, LlmError } from '@deepseek-ai/dsh-llm';
+import { CONTEXT_WINDOW_EXCEEDED_CODE, EMPTY_RESPONSE_CODE, LlmError, QUOTA_EXCEEDED_CODE, isContextWindowExceededError, isQuotaExceededError } from '@deepseek-ai/dsh-llm';
 import { createHash } from 'node:crypto';
 import { ToolCallId } from '../compat.js';
 import { parseSse } from './sse.js';
@@ -255,6 +255,70 @@ export function mapChatCompletionsUsage(usage) {
         ...reasoning !== undefined ? { reasoningTokens: reasoning } : {},
     };
 }
+/**
+ * Classify a mid-stream Chat Completions error payload into a thrown
+ * {@link LlmError}. Providers deliver failures inside an otherwise-200 SSE
+ * stream as `{ "error": { code, message, type, param } }` (code may be a
+ * string like `rate_limit_exceeded` or an HTTP status number); some gateways
+ * send a bare string. Without this mapping the payload was ignored and the
+ * stream collapsed to a silent `[DONE]` success or a generic STREAM_CLOSED,
+ * losing the quota/auth/server classification the pool failover keys on.
+ * Only the provider's code/message strings and its disclosed backoff reach
+ * the error — the raw payload is never serialized into it.
+ * @param error - the wire `error` member.
+ * @returns the classified error.
+ */
+function chatCompletionsFailure(error) {
+    const record = error !== null && typeof error === 'object' ? error : {};
+    const textOf = (value) => typeof value === 'string' && value.length > 0 ? value : undefined;
+    const codeText = textOf(record.code) ?? textOf(record.type);
+    const message = typeof error === 'string' && error.length > 0
+        ? error
+        : textOf(record.message) ?? textOf(record.code) ?? 'the provider reported a failed response';
+    const detail = [record.code, record.type, record.message].filter(value => typeof value === 'string').join(' ');
+    const statusRaw = typeof record.status === 'number' ? record.status
+        : typeof record.status === 'string' ? Number(record.status)
+            : typeof record.code === 'number' ? record.code : undefined;
+    const status = statusRaw !== undefined && Number.isInteger(statusRaw) && statusRaw >= 100 && statusRaw <= 599 ? statusRaw : undefined;
+    let providerRetryAfterMs;
+    const headers = record.headers !== null && typeof record.headers === 'object' ? record.headers : undefined;
+    if (headers !== undefined) {
+        for (const [name, multiplier] of [['retry-after-ms', 1], ['retry-after', 1000]]) {
+            const raw = headers[name];
+            if (typeof raw !== 'number' && typeof raw !== 'string')
+                continue;
+            const value = Number(raw);
+            if (!Number.isFinite(value) || value <= 0)
+                continue;
+            const delay = Math.max(1, Math.round(value * multiplier));
+            if (Number.isSafeInteger(delay) && delay <= 2147483647) {
+                providerRetryAfterMs = delay;
+                break;
+            }
+        }
+    }
+    if (providerRetryAfterMs === undefined && typeof record.retry_after === 'number' && Number.isFinite(record.retry_after) && record.retry_after > 0) {
+        const delay = Math.max(1, Math.round(record.retry_after * 1000));
+        if (Number.isSafeInteger(delay) && delay <= 2147483647)
+            providerRetryAfterMs = delay;
+    }
+    const extra = providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs };
+    if (codeText === 'context_window_exceeded' || isContextWindowExceededError(detail))
+        return new LlmError(message, CONTEXT_WINDOW_EXCEEDED_CODE, extra);
+    if ((codeText !== undefined && /insufficient|quota/i.test(codeText)) || isQuotaExceededError(detail))
+        return new LlmError(message, QUOTA_EXCEEDED_CODE, extra);
+    if (status === 429 || /rate[_\s-]*limit|too[_\s-]*many[_\s-]*requests/i.test(detail))
+        return new LlmError(message, 'RATE_LIMIT', extra);
+    if (status === 401 || status === 403 || /invalid_api_key|incorrect_api_key|invalid_grant|authentication|unauthorized|access_denied/i.test(detail))
+        return new LlmError(message, 'AUTH', extra);
+    if (status === 408 || status === 504 || /time[_\s-]*out/i.test(detail))
+        return new LlmError(message, 'TIMEOUT', extra);
+    if ((status !== undefined && status >= 500) || /server_error|server_is_overloaded|overloaded|internal_error|service_unavailable/i.test(detail))
+        return new LlmError(message, 'SERVER', extra);
+    if (status !== undefined)
+        return new LlmError(message, `HTTP_${status}`, extra);
+    return new LlmError(message, 'SERVER', extra);
+}
 /** Assemble the final ContentBlock for one open block. */
 function closeBlock(block) {
     switch (block.kind) {
@@ -367,6 +431,14 @@ export class ChatCompletionsStreamTranslator {
     push(event) {
         if (this.terminated)
             return [];
+        // A mid-stream provider failure arrives as a top-level `error`
+        // payload (some gateways nest it on the choice). Throw the classified
+        // error BEFORE touching usage or deltas, so a following `[DONE]` or
+        // EOF can never mask it as a silent success or STREAM_CLOSED, and no
+        // delta riding in the same chunk is ever emitted.
+        const errorPayload = event?.error ?? event?.choices?.[0]?.error;
+        if (errorPayload !== undefined && errorPayload !== null && errorPayload !== '')
+            throw chatCompletionsFailure(errorPayload);
         const chunks = [];
         const usage = event.usage;
         const hasUsage = usage !== undefined && usage !== null;
@@ -389,6 +461,8 @@ export class ChatCompletionsStreamTranslator {
                 chunks.push({ type: 'reasoning-delta', index: block.index, text: reasoning });
             }
             for (const call of delta.tool_calls ?? []) {
+                if (call === null || typeof call !== 'object')
+                    continue;
                 const key = `call:${String(call.index ?? 0)}`;
                 let block = this.blocks.get(key);
                 if (block === undefined) {
@@ -401,6 +475,30 @@ export class ChatCompletionsStreamTranslator {
                         ...block.name === undefined ? {} : { name: block.name },
                         argumentsDelta: '',
                     });
+                }
+                else {
+                    // Some gateways open the block with an empty first delta and
+                    // only send the call id / tool name on a later chunk. Adopt
+                    // whichever is still missing (first non-empty wins: a later
+                    // conflicting id/name never rewrites the opened block) and
+                    // publish the adoption before this chunk's arguments.
+                    const lateId = typeof call.id === 'string' && call.id.length > 0 ? call.id : undefined;
+                    const lateName = typeof call.function?.name === 'string' && call.function.name.length > 0 ? call.function.name : undefined;
+                    const adoptId = lateId !== undefined && block.callId.length === 0;
+                    const adoptName = lateName !== undefined && !block.name;
+                    if (adoptId)
+                        block.callId = lateId;
+                    if (adoptName)
+                        block.name = lateName;
+                    if (adoptId || adoptName) {
+                        chunks.push({
+                            type: 'tool-call-delta',
+                            index: block.index,
+                            id: ToolCallId(block.callId),
+                            ...block.name === undefined ? {} : { name: block.name },
+                            argumentsDelta: '',
+                        });
+                    }
                 }
                 if (call.function?.arguments !== undefined && call.function.arguments.length > 0) {
                     block.text += call.function.arguments;

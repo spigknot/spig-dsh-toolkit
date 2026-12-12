@@ -1551,12 +1551,119 @@ async function saveAccountSession(provider, account, session, path = authFilePat
 	});
 }
 /**
-* Delete one account's session (logout). Deleting the default moves the badge
-* to the next remaining account.
-* @param provider - the provider route.
-* @param account - the account key.
-* @param path - store file path; defaults to {@link authFilePath}.
-*/
+ * Whether two stored sessions are the same account generation, compared
+ * field by field over the whole session (tokens AND metadata): a re-login
+ * that reissues identical tokens but swaps labels must not CAS-match the
+ * generation a stale refresh loaded. Comparison is in place — no derived
+ * string of the secrets is ever materialized. Sessions are JSON-shaped
+ * data, so nested values recurse plainly.
+ * @param a - the stored session.
+ * @param b - the session the caller loaded earlier.
+ * @returns whether every field matches.
+ */
+function sameStoredSession(a, b) {
+	if (a === b) return true;
+	if (a === void 0 || b === void 0) return false;
+	if (Array.isArray(a) !== Array.isArray(b)) return false;
+	if (Array.isArray(a) && a.length !== b.length) return false;
+	const keys = Object.keys(a);
+	if (keys.length !== Object.keys(b).length) return false;
+	return keys.every((key) => Object.hasOwn(b, key)
+		&& (Object.is(a[key], b[key])
+			|| (typeof a[key] === "object" && typeof b[key] === "object" && a[key] !== null && b[key] !== null
+				&& sameStoredSession(a[key], b[key]))));
+}
+/**
+ * The one compare-and-swap core behind the conditional account writes:
+ * inside the store's serialized write chain, load the entry, and land the
+ * operation only while the stored session is still `expected` — the exact
+ * session the caller loaded. A logout (entry gone) or a fresh login
+ * (different generation) fails the compare and nothing is written. The
+ * unconditional {@link saveAccountSession} / {@link deleteAccountSession}
+ * remain the explicit login/logout paths.
+ * @param provider - the provider route.
+ * @param account - the account key (canonicalized under the lock).
+ * @param expected - the session the caller loaded before acting.
+ * @param operation - `{ kind: 'save', session }` or `{ kind: 'delete' }`.
+ * @param path - store file path.
+ * @returns whether the operation landed.
+ */
+async function compareAndSwapAccount(provider, account, expected, operation, path) {
+	return serialize(path, async () => {
+		const store = await loadStore(path);
+		const entry = store[provider];
+		if (entry === void 0) return false;
+		account = resolveAccount(entry, account);
+		const current = entry.accounts[account];
+		if (current === void 0 || !sameStoredSession(current, expected)) return false;
+		if (operation.kind === "save") {
+			const session = operation.session;
+			if (provider === "codex") account = reconcileCodexIdentity(entry, session) ?? accountKeyOf("codex", session);
+			store[provider] = {
+				...entry,
+				default: entry.default ?? account,
+				accounts: {
+					...entry.accounts,
+					[account]: session
+				}
+			};
+		} else {
+			const accounts = { ...entry.accounts };
+			delete accounts[account];
+			if (Object.keys(accounts).length === 0) delete store[provider];
+			else store[provider] = {
+				...entry,
+				...entry.default === account ? { default: Object.keys(accounts)[0] } : { default: entry.default },
+				accounts
+			};
+		}
+		await writeStore(store, path);
+		return true;
+	});
+}
+/**
+ * Compare-and-swap write of one account's session, executed inside the
+ * store's serialized write chain (`serialize`): the replacement lands only
+ * while the stored credential is still `expected` — the exact session a
+ * token refresh was spending. A logout during the refresh (entry gone) or
+ * a fresh login landing first (different session generation) makes the
+ * compare fail and nothing is written, so a stale refresh can neither
+ * resurrect a logged-out account nor overwrite the newer login. The plain
+ * {@link saveAccountSession} stays unconditional for explicit logins.
+ * @param provider - the provider route.
+ * @param account - the account key (see {@link accountKeyOf}).
+ * @param expected - the session the caller loaded before its refresh.
+ * @param session - the refreshed session to persist on a successful swap.
+ * @param path - store file path; defaults to {@link authFilePath}.
+ * @returns whether the replacement landed.
+ */
+async function replaceAccountSession(provider, account, expected, session, path = authFilePath()) {
+	assertSessionShape(provider, account, session);
+	return compareAndSwapAccount(provider, account, expected, { kind: "save", session }, path);
+}
+/**
+ * Conditional delete of one account's session under the same serialized
+ * write chain: the entry is removed only while it is still `expected`.
+ * A re-login that landed after the caller loaded `expected` is a
+ * different session generation and survives; the unconditional
+ * {@link deleteAccountSession} remains the explicit-logout path.
+ * @param provider - the provider route.
+ * @param account - the account key.
+ * @param expected - the session the caller loaded (e.g. the one whose
+ *   refresh token was permanently rejected).
+ * @param path - store file path; defaults to {@link authFilePath}.
+ * @returns whether the session was removed.
+ */
+async function deleteAccountSessionIfCurrent(provider, account, expected, path = authFilePath()) {
+	return compareAndSwapAccount(provider, account, expected, { kind: "delete" }, path);
+}
+/**
+ * Delete one account's session (logout). Deleting the default moves the badge
+ * to the next remaining account.
+ * @param provider - the provider route.
+ * @param account - the account key.
+ * @param path - store file path; defaults to {@link authFilePath}.
+ */
 async function deleteAccountSession(provider, account, path = authFilePath()) {
 	return serialize(path, async () => {
 		const store = await loadStore(path);
@@ -2849,9 +2956,8 @@ async function oauthEndpointError(response, label) {
 * with a re-login hint; transient failures fall back to a still-valid token.
 */
 var TokenManager = class {
+	/** The single in-flight refresh flight, shared by every coalesced waiter. */
 	inflight;
-	/** The session whose refresh token the in-flight refresh is spending. */
-	attempted;
 	constructor(options) {
 		this.options = options;
 		this.options = options;
@@ -2882,30 +2988,96 @@ var TokenManager = class {
 		const session = await this.options.load();
 		if (session === void 0) throw new LlmError(`dsh-plugin-subscriptions: not logged in to ${this.options.displayName}; log in via Settings → Subscriptions in the dsh web app`, "MISSING_CREDENTIAL");
 		if (!forceRefresh && session.expiresAt - Date.now() > this.options.preemptMs) return session;
-		this.inflight ??= this.doRefresh(session).finally(() => {
-			this.inflight = void 0;
-		});
+		// One shared flight object for every coalesced waiter: it carries
+		// the attempted generation beside the promise, so failure handling
+		// never needs the session attached to (or read back from) a thrown
+		// error — errors may be shared, reused or frozen across flights,
+		// and must never become a carrier for credential material.
+		if (this.inflight === void 0) {
+			const flight = { attempted: void 0, promise: void 0, permanent: void 0 };
+			flight.promise = this.doRefresh(session, flight).finally(() => {
+				if (this.inflight === flight) this.inflight = void 0;
+			});
+			this.inflight = flight;
+		}
+		const flight = this.inflight;
 		try {
-			return await this.inflight;
+			return await flight.promise;
 		} catch (error) {
+			const attempted = flight.attempted;
 			if (this.options.isPermanent(error)) {
-				const attempted = this.attempted;
-				const stored = await this.options.load();
-				if (stored !== void 0 && attempted !== void 0 && stored.refreshToken !== attempted.refreshToken) return stored;
-				await this.options.remove();
-				this.options.onRemoved?.();
-				throw new LlmError(`${this.options.displayName} login expired or was revoked; log in again via Settings → Subscriptions`, "INVALID_CREDENTIAL", { cause: error });
+				// Permanent-failure post-processing runs ONCE per flight:
+				// every coalesced waiter shares this memoized outcome.
+				flight.permanent ??= this.resolvePermanentFailure(error, attempted);
+				return await flight.permanent;
 			}
-			if (!forceRefresh && session.expiresAt > Date.now()) return session;
+			if (!forceRefresh && session.expiresAt > Date.now()) {
+				// Transient refresh failure with a still-valid token: serve
+				// the STORED session itself (re-read now), never the object
+				// this caller loaded before the flight. A logout during
+				// the refresh (nothing stored) is reported as such; a
+				// fresh login wins by being what is stored.
+				const stored = await this.options.load();
+				if (stored === void 0) throw new LlmError(`dsh-plugin-subscriptions: not logged in to ${this.options.displayName}; log in via Settings → Subscriptions in the dsh web app`, "MISSING_CREDENTIAL");
+				return stored;
+			}
 			throw error instanceof LlmError ? error : new LlmError(`${this.options.displayName} token refresh failed`, "AUTH", { cause: error });
 		}
 	}
-	async doRefresh(session) {
+	/**
+	* Settle a permanent refresh failure for one flight (memoized on the
+	* flight, so it executes once however many waiters coalesced):
+	* conditional removal under the store's write lock — the dead session
+	* is deleted only while it is still the attempted generation; a
+	* re-login that landed mid-flight survives and is served instead.
+	* Without a CAS hook (custom io), fall back to comparing refresh
+	* tokens, then removing.
+	* @param error - the permanent refresh rejection.
+	* @param attempted - the session this flight spent.
+	* @returns the stored session to serve when a newer login won.
+	* @throws LlmError INVALID_CREDENTIAL once the dead session is removed.
+	*/
+	async resolvePermanentFailure(error, attempted) {
+		if (typeof this.options.removeIfCurrent === "function" && attempted !== void 0) {
+			const removed = await this.options.removeIfCurrent(attempted);
+			if (!removed) {
+				const stored = await this.options.load();
+				if (stored !== void 0) return stored;
+			}
+			this.options.onRemoved?.();
+			throw new LlmError(`${this.options.displayName} login expired or was revoked; log in again via Settings → Subscriptions`, "INVALID_CREDENTIAL", { cause: error });
+		}
+		const stored = await this.options.load();
+		if (stored !== void 0 && attempted !== void 0 && stored.refreshToken !== attempted.refreshToken) return stored;
+		await this.options.remove();
+		this.options.onRemoved?.();
+		throw new LlmError(`${this.options.displayName} login expired or was revoked; log in again via Settings → Subscriptions`, "INVALID_CREDENTIAL", { cause: error });
+	}
+	async doRefresh(session, flight) {
+		// A session removed since `session()` loaded it must never be
+		// spent: the re-read coming back empty means logged out between.
 		const current$2 = await this.options.load();
-		if (current$2 !== void 0 && current$2.accessToken !== session.accessToken && current$2.expiresAt - Date.now() > this.options.preemptMs) return current$2;
-		const attempted = current$2 ?? session;
-		this.attempted = attempted;
+		if (current$2 === void 0) throw new LlmError(`dsh-plugin-subscriptions: not logged in to ${this.options.displayName}; log in via Settings → Subscriptions in the dsh web app`, "MISSING_CREDENTIAL");
+		if (current$2.accessToken !== session.accessToken && current$2.expiresAt - Date.now() > this.options.preemptMs) return current$2;
+		const attempted = current$2;
+		if (flight !== void 0) flight.attempted = attempted;
 		const next = await this.options.refresh(attempted);
+		// CAS save under the store's write lock: the refreshed session lands
+		// only while the stored credential is still `attempted`. A logout
+		// during the refresh (nothing stored) or a fresh login (newer
+		// generation) wins instead of being overwritten/resurrected by
+		// this stale result — serve the stored winner, or report the
+		// account as logged out. Without a CAS hook (custom io), the
+		// unconditional save remains.
+		if (typeof this.options.replace === "function") {
+			const replaced = await this.options.replace(attempted, next);
+			if (!replaced) {
+				const stored = await this.options.load();
+				if (stored === void 0) throw new LlmError(`dsh-plugin-subscriptions: not logged in to ${this.options.displayName}; log in via Settings → Subscriptions in the dsh web app`, "MISSING_CREDENTIAL");
+				return stored;
+			}
+			return next;
+		}
 		await this.options.save(next);
 		return next;
 	}
@@ -3263,6 +3435,8 @@ var AccountTokenManager = class {
 			list: () => listAccounts(provider),
 			get: (account) => getAccountSession(provider, account),
 			save: (account, session) => saveAccountSession(provider, account, session),
+			replace: (account, expected, session) => replaceAccountSession(provider, account, expected, session),
+			removeIfCurrent: (account, expected) => deleteAccountSessionIfCurrent(provider, account, expected),
 			remove: (account) => deleteAccountSession(provider, account),
 			resolve: (account) => resolveAccountKey(provider, account)
 		};
@@ -3320,6 +3494,23 @@ var AccountTokenManager = class {
 						boundAccount = canonical;
 					}
 				},
+				// CAS hooks (when the io provides them): TokenManager lands a
+				// refresh result / permanent-failure removal only while the
+				// stored credential is still the attempted generation. On a
+				// successful swap, rebind aliases exactly like `save` does.
+				replace: typeof io.replace === "function" ? async (expected, session) => {
+					const replaced = await io.replace(boundAccount, expected, session);
+					if (replaced) {
+						const canonical = await this.resolveAccount(boundAccount);
+						if (canonical !== boundAccount) {
+							this.managers.set(canonical, manager);
+							if (this.managers.get(boundAccount) === manager) this.managers.delete(boundAccount);
+							boundAccount = canonical;
+						}
+					}
+					return replaced;
+				} : void 0,
+				removeIfCurrent: typeof io.removeIfCurrent === "function" ? (expected) => io.removeIfCurrent(boundAccount, expected) : void 0,
 				remove: () => io.remove(boundAccount),
 				onRemoved: () => {
 					this.options.onAccountRemoved?.(boundAccount);
@@ -6200,8 +6391,45 @@ var ResponsesStreamTranslator = class {
 				if (item === void 0 || item.id === void 0) return chunks;
 				if (item.type === "function_call") {
 					const key = `${item.id}:call`;
-					const block = this.blocks.get(key);
-					if (block !== void 0 && block.text.length === 0 && item.arguments !== void 0) block.text = item.arguments;
+					let block = this.blocks.get(key);
+					if (block === void 0) {
+						this.sawToolCall = true;
+						const callId = typeof item.call_id === "string" ? item.call_id : "";
+						const name = typeof item.name === "string" && item.name.length > 0 ? item.name : void 0;
+						block = this.open(key, "tool-call", chunks, callId, name, item.id);
+						chunks.push({
+							type: "tool-call-delta",
+							index: block.index,
+							id: ToolCallId(block.callId),
+							...block.name === void 0 ? {} : { name: block.name },
+							argumentsDelta: ""
+						});
+						if (typeof item.arguments === "string" && item.arguments.length > 0) {
+							block.text = item.arguments;
+							chunks.push({
+								type: "tool-call-delta",
+								index: block.index,
+								id: ToolCallId(block.callId),
+								...block.name === void 0 ? {} : { name: block.name },
+								argumentsDelta: item.arguments
+							});
+						}
+					} else {
+						const adoptId = typeof item.call_id === "string" && item.call_id.length > 0 && block.callId.length === 0;
+						const adoptName = typeof item.name === "string" && item.name.length > 0 && !block.name;
+						if (adoptId || adoptName) {
+							if (adoptId) block.callId = item.call_id;
+							if (adoptName) block.name = item.name;
+							chunks.push({
+								type: "tool-call-delta",
+								index: block.index,
+								id: ToolCallId(block.callId),
+								...block.name === void 0 ? {} : { name: block.name },
+								argumentsDelta: ""
+							});
+						}
+						if (block.text.length === 0 && typeof item.arguments === "string") block.text = item.arguments;
+					}
 					this.close(key, chunks);
 				} else if (item.type === "message") {
 					if (![...this.blocks.keys()].some((key) => key.startsWith(`${item.id}:text:`)) && !(this.itemBlockIndexes.get(item.id)?.some((i) => this.order[i]?.kind === "text"))) for (const [partIndex, part] of (item.content ?? []).entries()) {
@@ -9536,6 +9764,43 @@ function closeBlock(block) {
 * follows an armed finish). `flush()` emits whatever remains when the
 * stream's `[DONE]` (or EOF) arrives.
 */
+function chatCompletionsFailure(error) {
+	const record = error !== null && typeof error === "object" ? error : {};
+	const textOf = (value) => typeof value === "string" && value.length > 0 ? value : void 0;
+	const codeText = textOf(record.code) ?? textOf(record.type);
+	const message = typeof error === "string" && error.length > 0 ? error : textOf(record.message) ?? textOf(record.code) ?? "the provider reported a failed response";
+	const detail = [record.code, record.type, record.message].filter((value) => typeof value === "string").join(" ");
+	const statusRaw = typeof record.status === "number" ? record.status : typeof record.status === "string" ? Number(record.status) : typeof record.code === "number" ? record.code : void 0;
+	const status = statusRaw !== void 0 && Number.isInteger(statusRaw) && statusRaw >= 100 && statusRaw <= 599 ? statusRaw : void 0;
+	let providerRetryAfterMs;
+	const headers = record.headers !== null && typeof record.headers === "object" ? record.headers : void 0;
+	if (headers !== void 0) {
+		for (const [name, multiplier] of [["retry-after-ms", 1], ["retry-after", 1000]]) {
+			const raw = headers[name];
+			if (typeof raw !== "number" && typeof raw !== "string") continue;
+			const value = Number(raw);
+			if (!Number.isFinite(value) || value <= 0) continue;
+			const delay = Math.max(1, Math.round(value * multiplier));
+			if (Number.isSafeInteger(delay) && delay <= 2147483647) {
+				providerRetryAfterMs = delay;
+				break;
+			}
+		}
+	}
+	if (providerRetryAfterMs === void 0 && typeof record.retry_after === "number" && Number.isFinite(record.retry_after) && record.retry_after > 0) {
+		const delay = Math.max(1, Math.round(record.retry_after * 1000));
+		if (Number.isSafeInteger(delay) && delay <= 2147483647) providerRetryAfterMs = delay;
+	}
+	const extra = providerRetryAfterMs === void 0 ? {} : { providerRetryAfterMs };
+	if (codeText === "context_window_exceeded" || isContextWindowExceededError(detail)) return new LlmError(message, CONTEXT_WINDOW_EXCEEDED_CODE, extra);
+	if ((codeText !== void 0 && /insufficient|quota/i.test(codeText)) || isQuotaExceededError(detail)) return new LlmError(message, QUOTA_EXCEEDED_CODE, extra);
+	if (status === 429 || /rate[_\s-]*limit|too[_\s-]*many[_\s-]*requests/i.test(detail)) return new LlmError(message, "RATE_LIMIT", extra);
+	if (status === 401 || status === 403 || /invalid_api_key|incorrect_api_key|invalid_grant|authentication|unauthorized|access_denied/i.test(detail)) return new LlmError(message, "AUTH", extra);
+	if (status === 408 || status === 504 || /time[_\s-]*out/i.test(detail)) return new LlmError(message, "TIMEOUT", extra);
+	if ((status !== void 0 && status >= 500) || /server_error|server_is_overloaded|overloaded|internal_error|service_unavailable/i.test(detail)) return new LlmError(message, "SERVER", extra);
+	if (status !== void 0) return new LlmError(message, `HTTP_${status}`, extra);
+	return new LlmError(message, "SERVER", extra);
+}
 var ChatCompletionsStreamTranslator = class {
 	/** Text/reasoning blocks keyed by kind; tool calls keyed by their wire index. */
 	blocks = /* @__PURE__ */ new Map();
@@ -9635,6 +9900,8 @@ var ChatCompletionsStreamTranslator = class {
 	*/
 	push(event) {
 		if (this.terminated) return [];
+		const errorPayload = event?.error ?? event?.choices?.[0]?.error;
+		if (errorPayload !== void 0 && errorPayload !== null && errorPayload !== "") throw chatCompletionsFailure(errorPayload);
 		const chunks = [];
 		const usage = event.usage;
 		const hasUsage = usage !== void 0 && usage !== null;
@@ -9662,12 +9929,27 @@ var ChatCompletionsStreamTranslator = class {
 				});
 			}
 			for (const call of delta.tool_calls ?? []) {
+				if (call === null || typeof call !== "object") continue;
 				const key = `call:${String(call.index ?? 0)}`;
 				let block = this.blocks.get(key);
 				if (block === void 0) {
 					this.sawToolCall = true;
 					block = this.open(key, "tool-call", chunks, call.id ?? "", call.function?.name);
 					chunks.push({
+						type: "tool-call-delta",
+						index: block.index,
+						id: ToolCallId(block.callId),
+						...block.name === void 0 ? {} : { name: block.name },
+						argumentsDelta: ""
+					});
+				} else {
+					const lateId = typeof call.id === "string" && call.id.length > 0 ? call.id : void 0;
+					const lateName = typeof call.function?.name === "string" && call.function.name.length > 0 ? call.function.name : void 0;
+					const adoptId = lateId !== void 0 && block.callId.length === 0;
+					const adoptName = lateName !== void 0 && !block.name;
+					if (adoptId) block.callId = lateId;
+					if (adoptName) block.name = lateName;
+					if (adoptId || adoptName) chunks.push({
 						type: "tool-call-delta",
 						index: block.index,
 						id: ToolCallId(block.callId),

@@ -553,3 +553,126 @@ test('content hit for a session removed from the list after submission is skippe
     dispose();
   }
 });
+
+test('BUG14: transient archive-not-ready does not permanently prune collected hits', async () => {
+  const createSearchGlobal = load();
+  const sessionsSnap = { byId: { s1: { id: 's1', title: 'notes', updatedAt: 1, retainedBy: {} } }, ids: ['s1'] };
+  const wsSnap = { items: [], archivedSessionIds: [], phase: 'ready', state: 'idle' };
+  const ctx = {
+    get: (name) => (name === 'sessions'
+      ? { list: { getSnapshot: () => sessionsSnap } }
+      : name === 'workspaces' ? { list: { getSnapshot: () => wsSnap } } : undefined),
+  };
+  const dispose = createSearchGlobal(ctx, {
+    React, t, openFind: async () => {},
+    scanGlobal: async ({ onHit }) => { onHit({ sessionId: 's1', snippet: 'leak in body' }); },
+  });
+  const c = dispose.controller;
+  await c.submit('leak');
+  assert.deepEqual(c.getState().rows.map(r => r.id), ['s1']);
+  // Archive state flips unavailable transiently: eligibility is unknown, not disproven.
+  wsSnap.state = 'loading';
+  c.getState();
+  wsSnap.state = 'idle';
+  assert.deepEqual(c.getState().rows.map(r => r.id), ['s1'], 'hit survives a transient archive-not-ready flip');
+  dispose();
+});
+
+test('BUG14-rev: no cached snippet is EVER shown while archiveReady=false (show filter + coincident title)', async () => {
+  const createSearchGlobal = load();
+  const realDocument = globalThis.document;
+  globalThis.document = { defaultView: { localStorage: { getItem: () => JSON.stringify({ archivedFilter: 'show' }), setItem: () => {} } } };
+  try {
+    const sessionsSnap = {
+      byId: {
+        s1: { id: 's1', title: 'leak notes', updatedAt: 2, retainedBy: {} },
+        s2: { id: 's2', title: 'other', updatedAt: 1, retainedBy: {} },
+      },
+      ids: ['s1', 's2'],
+    };
+    const wsSnap = { items: [], archivedSessionIds: [], phase: 'ready', state: 'idle' };
+    const ctx = {
+      get: (name) => (name === 'sessions'
+        ? { list: { getSnapshot: () => sessionsSnap } }
+        : name === 'workspaces' ? { list: { getSnapshot: () => wsSnap } } : undefined),
+    };
+    const dispose = createSearchGlobal(ctx, {
+      React, t, openFind: async () => {},
+      scanGlobal: async ({ onHit }) => {
+        onHit({ sessionId: 's1', snippet: 'leak body one' });
+        onHit({ sessionId: 's2', snippet: 'leak body two' });
+      },
+    });
+    const c = dispose.controller;
+    await c.submit('leak');
+    assert.ok(c.getState().rows.every(r => typeof r.snippet === 'string'), 'snippets visible while ready');
+    wsSnap.state = 'loading';
+    const busyRows = c.getState().rows;
+    assert.ok(busyRows.every(r => r.snippet === undefined), `no cached snippet while archiveReady=false, got ${JSON.stringify(busyRows)}`);
+    wsSnap.state = 'idle';
+    const backRows = c.getState().rows;
+    assert.ok(backRows.filter(r => r.snippet).length === 2, 'preserved hits revalidate and show snippets again when ready returns');
+    dispose();
+  } finally {
+    if (realDocument === undefined) delete globalThis.document;
+    else globalThis.document = realDocument;
+  }
+});
+
+test('BUG14-rev: known-archived while busy definitively invalidates the hit (no resurrection after unarchive)', async () => {
+  const createSearchGlobal = load();
+  const sessionsSnap = {
+    byId: {
+      s1: { id: 's1', title: 'zzz', updatedAt: 2, retainedBy: {} },
+      s2: { id: 's2', title: 'yyy', updatedAt: 1, retainedBy: {} },
+    },
+    ids: ['s1', 's2'],
+  };
+  const wsSnap = { items: [], archivedSessionIds: [], phase: 'ready', state: 'idle' };
+  const ctx = {
+    get: (name) => (name === 'sessions'
+      ? { list: { getSnapshot: () => sessionsSnap } }
+      : name === 'workspaces' ? { list: { getSnapshot: () => wsSnap } } : undefined),
+  };
+  const dispose = createSearchGlobal(ctx, {
+    React, t, openFind: async () => {},
+    scanGlobal: async ({ onHit }) => {
+      onHit({ sessionId: 's1', snippet: 'leak body one' });
+      onHit({ sessionId: 's2', snippet: 'leak body two' });
+    },
+  });
+  const c = dispose.controller;
+  await c.submit('leak');
+  assert.deepEqual(c.getState().rows.map(r => r.id).sort(), ['s1', 's2']);
+  // Busy (archiveReady=false) but the archive set is known and contains s1.
+  wsSnap.state = 'loading';
+  wsSnap.archivedSessionIds = ['s1'];
+  c.getState();
+  // Ready again and s1 unarchived: a merely-hidden hit would resurface.
+  wsSnap.state = 'idle';
+  wsSnap.archivedSessionIds = [];
+  const rows = c.getState().rows;
+  assert.deepEqual(rows.map(r => r.id), ['s2'], 'known-archived hit is invalidated definitively, not hidden');
+  dispose();
+});
+
+test('BUG14: driver eligibility partial preserves hits and warns instead of plain done', async () => {
+  const createSearchGlobal = load();
+  const dispose = createSearchGlobal(ctxOf(sessionsOf([
+    { id: 's1', title: 'other', updatedAt: 1, retainedBy: {} },
+    { id: 's2', title: 'other two', updatedAt: 2, retainedBy: {} },
+  ])), {
+    React, t, openFind: async () => {},
+    scanGlobal: async ({ onHit }) => {
+      onHit({ sessionId: 's1', snippet: 'leak body' });
+      throw Object.assign(new Error('Search stopped: eligibility changed.'), { code: 'search/partial', count: 7, reason: 'eligibility-changed' });
+    },
+  });
+  const c = dispose.controller;
+  await c.submit('leak');
+  const state = c.getState();
+  assert.equal(state.status, 'done');
+  assert.deepEqual(state.rows.map(r => r.id), ['s1'], 'healthy hits are preserved');
+  assert.match(state.warning, /elegibilidade|eligibility/i, 'warning discloses the eligibility interruption');
+  dispose();
+});

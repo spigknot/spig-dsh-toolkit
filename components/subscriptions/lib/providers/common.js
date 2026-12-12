@@ -329,9 +329,8 @@ export async function oauthEndpointError(response, label) {
  */
 export class TokenManager {
     options;
+    /** The single in-flight refresh flight, shared by every coalesced waiter. */
     inflight;
-    /** The session whose refresh token the in-flight refresh is spending. */
-    attempted;
     constructor(options) {
         this.options = options;
         this.options = options;
@@ -367,47 +366,118 @@ export class TokenManager {
         if (!forceRefresh && session.expiresAt - Date.now() > this.options.preemptMs) {
             return session;
         }
-        this.inflight ??= this.doRefresh(session).finally(() => {
-            this.inflight = undefined;
-        });
+        // One shared flight object for every coalesced waiter: it carries
+        // the attempted generation beside the promise, so failure handling
+        // never needs the session attached to (or read back from) a thrown
+        // error — errors may be shared, reused or frozen across flights,
+        // and must never become a carrier for credential material.
+        if (this.inflight === undefined) {
+            const flight = { attempted: undefined, promise: undefined, permanent: undefined };
+            flight.promise = this.doRefresh(session, flight).finally(() => {
+                if (this.inflight === flight)
+                    this.inflight = undefined;
+            });
+            this.inflight = flight;
+        }
+        const flight = this.inflight;
         try {
-            return await this.inflight;
+            return await flight.promise;
         }
         catch (error) {
+            const attempted = flight.attempted;
             if (this.options.isPermanent(error)) {
-                // A re-login may have landed while this refresh was failing: its
-                // session carries a different refresh token, and deleting it would
-                // log out an account that just signed in. Serve it instead.
-                const attempted = this.attempted;
-                const stored = await this.options.load();
-                if (stored !== undefined && attempted !== undefined && stored.refreshToken !== attempted.refreshToken) {
-                    return stored;
-                }
-                await this.options.remove();
-                this.options.onRemoved?.();
-                throw new LlmError(`${this.options.displayName} login expired or was revoked; log in again via Settings → Subscriptions`, 'INVALID_CREDENTIAL', { cause: error });
+                // Permanent-failure post-processing runs ONCE per flight:
+                // every coalesced waiter shares this memoized outcome.
+                flight.permanent ??= this.resolvePermanentFailure(error, attempted);
+                return await flight.permanent;
             }
             if (!forceRefresh && session.expiresAt > Date.now()) {
-                // Transient refresh failure with a still-valid token: use it.
-                return session;
+                // Transient refresh failure with a still-valid token: serve
+                // the STORED session itself (re-read now), never the object
+                // this caller loaded before the flight. A logout during
+                // the refresh (nothing stored) is reported as such; a
+                // fresh login wins by being what is stored.
+                const stored = await this.options.load();
+                if (stored === undefined) {
+                    throw new LlmError(`dsh-plugin-subscriptions: not logged in to ${this.options.displayName}; `
+                        + 'log in via Settings → Subscriptions in the dsh web app', 'MISSING_CREDENTIAL');
+                }
+                return stored;
             }
             throw error instanceof LlmError
                 ? error
                 : new LlmError(`${this.options.displayName} token refresh failed`, 'AUTH', { cause: error });
         }
     }
-    async doRefresh(session) {
+    /**
+     * Settle a permanent refresh failure for one flight (memoized on the
+     * flight, so it executes once however many waiters coalesced):
+     * conditional removal under the store's write lock — the dead session
+     * is deleted only while it is still the attempted generation; a
+     * re-login that landed mid-flight survives and is served instead.
+     * Without a CAS hook (custom io), fall back to comparing refresh
+     * tokens, then removing.
+     * @param error - the permanent refresh rejection.
+     * @param attempted - the session this flight spent.
+     * @returns the stored session to serve when a newer login won.
+     * @throws LlmError INVALID_CREDENTIAL once the dead session is removed.
+     */
+    async resolvePermanentFailure(error, attempted) {
+        if (typeof this.options.removeIfCurrent === 'function' && attempted !== undefined) {
+            const removed = await this.options.removeIfCurrent(attempted);
+            if (!removed) {
+                const stored = await this.options.load();
+                if (stored !== undefined)
+                    return stored;
+            }
+            this.options.onRemoved?.();
+            throw new LlmError(`${this.options.displayName} login expired or was revoked; log in again via Settings → Subscriptions`, 'INVALID_CREDENTIAL', { cause: error });
+        }
+        const stored = await this.options.load();
+        if (stored !== undefined && attempted !== undefined && stored.refreshToken !== attempted.refreshToken) {
+            return stored;
+        }
+        await this.options.remove();
+        this.options.onRemoved?.();
+        throw new LlmError(`${this.options.displayName} login expired or was revoked; log in again via Settings → Subscriptions`, 'INVALID_CREDENTIAL', { cause: error });
+    }
+    async doRefresh(session, flight) {
         // A concurrent caller may have refreshed while this one waited: re-read
         // the store and skip the round trip when the stored session is fresh.
+        // A session removed since `session()` loaded it must never be spent:
+        // the re-read coming back empty means logged out in between.
         const current = await this.options.load();
-        if (current !== undefined
-            && current.accessToken !== session.accessToken
+        if (current === undefined) {
+            throw new LlmError(`dsh-plugin-subscriptions: not logged in to ${this.options.displayName}; `
+                + 'log in via Settings → Subscriptions in the dsh web app', 'MISSING_CREDENTIAL');
+        }
+        if (current.accessToken !== session.accessToken
             && current.expiresAt - Date.now() > this.options.preemptMs) {
             return current;
         }
-        const attempted = current ?? session;
-        this.attempted = attempted;
+        const attempted = current;
+        if (flight !== undefined)
+            flight.attempted = attempted;
         const next = await this.options.refresh(attempted);
+        // CAS save under the store's write lock: the refreshed session lands
+        // only while the stored credential is still `attempted`. A logout
+        // during the refresh (nothing stored) or a fresh login (newer
+        // generation) wins instead of being overwritten/resurrected by
+        // this stale result — serve the stored winner, or report the
+        // account as logged out. Without a CAS hook (custom io), the
+        // unconditional save remains.
+        if (typeof this.options.replace === 'function') {
+            const replaced = await this.options.replace(attempted, next);
+            if (!replaced) {
+                const stored = await this.options.load();
+                if (stored === undefined) {
+                    throw new LlmError(`dsh-plugin-subscriptions: not logged in to ${this.options.displayName}; `
+                        + 'log in via Settings → Subscriptions in the dsh web app', 'MISSING_CREDENTIAL');
+                }
+                return stored;
+            }
+            return next;
+        }
         await this.options.save(next);
         return next;
     }

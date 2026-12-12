@@ -101,6 +101,37 @@ test('a late status response cannot reactivate a component after a newer snapsho
   }
 });
 
+test('a remounted host starts a new revision sequence; delayed replies cannot resurrect the previous host', async t => {
+  const old = deferred();
+  const h = harness([], {'spig-toolkit.status': [old.promise]});
+  t.after(h.dispose);
+  const {controller} = h.list.options.inject();
+  const before = {instanceId:'first',revision:8,components:[active('session-search')]};
+  controller.applyStatus(before);
+  assert.deepEqual(h.resources, ['search']);
+  controller.applyStatus({instanceId:'second',revision:1,components:[]});
+  assert.deepEqual(h.resources, []);
+  old.resolve({ok:true,value:{...before,revision:9}});
+  await tick();
+  controller.applyStatus({...before,revision:10});
+  assert.deepEqual(h.resources, []);
+});
+
+test('server revision wins over request order and stale RPCs cannot poison the next push', async t => {
+  const slow = deferred();
+  const h = harness([], {'spig-toolkit.status': [slow.promise, {ok:true,value:{instanceId:'A',revision:2,components:[]}}]});
+  t.after(h.dispose);
+  const {controller} = h.list.options.inject();
+  await controller.refresh();
+  slow.resolve({ok:true,value:{instanceId:'A',revision:3,components:[active('session-search')]}});
+  await tick();
+  assert.deepEqual(h.resources, ['search']);
+  controller.applyStatus({instanceId:'A',revision:2,components:[]});
+  assert.deepEqual(h.resources, ['search']);
+  controller.applyStatus({instanceId:'A',revision:4,components:[]});
+  assert.deepEqual(h.resources, []);
+});
+
 test('the settings gear has no toggle: it follows General Configs and never reads a preference', async () => {
   const h = harness();
   await h.status(active('general-configs'));

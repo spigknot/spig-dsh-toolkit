@@ -32,6 +32,7 @@ export class ComponentStateStore {
       raw = readFileSync(this.filePath, "utf8");
     } catch (error) {
       if (error && error.code === "ENOENT") return merged;
+      this.readOnly = true;
       this.onWarn(`failed to read component state at ${this.filePath}: ${error instanceof Error ? error.message : String(error)}`);
       return merged;
     }
@@ -40,18 +41,20 @@ export class ComponentStateStore {
       const parsed = JSON.parse(clean);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)
         && typeof parsed.version === "number" && parsed.version > STATE_VERSION) {
+        this.readOnly = true;
         this.onWarn(`ignoring newer component state (version ${parsed.version}) at ${this.filePath}; keeping defaults without overwriting the file`);
         return merged;
       }
-      const map = parsed && typeof parsed === "object" && !Array.isArray(parsed)
-        ? (parsed.components && typeof parsed.components === "object" ? parsed.components : parsed)
-        : {};
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid state document');
+      const map = Object.hasOwn(parsed, 'components') ? parsed.components : parsed;
+      if (!map || typeof map !== 'object' || Array.isArray(map)) throw new Error('invalid component map');
       for (const [id, value] of Object.entries(map)) {
         if (typeof value === "boolean") {
           merged[id] = value;
         }
       }
     } catch (error) {
+      this.readOnly = true;
       this.onWarn(`corrupted component state at ${this.filePath}; falling back to defaults: ${error instanceof Error ? error.message : String(error)}`);
     }
     return merged;
@@ -72,6 +75,7 @@ export class ComponentStateStore {
     if (typeof enabled !== "boolean") {
       throw new Error(`component "${id}" enabled flag must be a boolean`);
     }
+    if (this.readOnly) throw new Error('Component state is read-only until a successful reload.');
     // Persist-then-publish: the file must confirm before memory changes, so
     // a refused write leaves the last confirmed value, the disk and the
     // mounted fork in agreement.

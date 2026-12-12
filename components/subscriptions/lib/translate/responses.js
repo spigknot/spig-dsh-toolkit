@@ -659,9 +659,55 @@ export class ResponsesStreamTranslator {
                 if (item.type === 'function_call') {
                     const key = `${item.id}:call`;
                     // The provider may deliver the complete arguments only on done.
-                    const block = this.blocks.get(key);
-                    if (block !== undefined && block.text.length === 0 && item.arguments !== undefined) {
-                        block.text = item.arguments;
+                    let block = this.blocks.get(key);
+                    if (block === undefined) {
+                        // No added/delta ever opened this call: synthesize the
+                        // block from the done payload (mirrors the message
+                        // branch below) instead of discarding a declared call
+                        // and failing the completed response as MALFORMED.
+                        this.sawToolCall = true;
+                        const callId = typeof item.call_id === 'string' ? item.call_id : '';
+                        const name = typeof item.name === 'string' && item.name.length > 0 ? item.name : undefined;
+                        block = this.open(key, 'tool-call', chunks, callId, name, item.id);
+                        chunks.push({
+                            type: 'tool-call-delta',
+                            index: block.index,
+                            id: ToolCallId(block.callId),
+                            ...block.name === undefined ? {} : { name: block.name },
+                            argumentsDelta: '',
+                        });
+                        if (typeof item.arguments === 'string' && item.arguments.length > 0) {
+                            block.text = item.arguments;
+                            chunks.push({
+                                type: 'tool-call-delta',
+                                index: block.index,
+                                id: ToolCallId(block.callId),
+                                ...block.name === undefined ? {} : { name: block.name },
+                                argumentsDelta: item.arguments,
+                            });
+                        }
+                    }
+                    else {
+                        // A block opened by a bare arguments delta carries no
+                        // call_id/name yet; adopt them from done (first wins).
+                        const adoptId = typeof item.call_id === 'string' && item.call_id.length > 0 && block.callId.length === 0;
+                        const adoptName = typeof item.name === 'string' && item.name.length > 0 && !block.name;
+                        if (adoptId || adoptName) {
+                            if (adoptId)
+                                block.callId = item.call_id;
+                            if (adoptName)
+                                block.name = item.name;
+                            chunks.push({
+                                type: 'tool-call-delta',
+                                index: block.index,
+                                id: ToolCallId(block.callId),
+                                ...block.name === undefined ? {} : { name: block.name },
+                                argumentsDelta: '',
+                            });
+                        }
+                        if (block.text.length === 0 && typeof item.arguments === 'string') {
+                            block.text = item.arguments;
+                        }
                     }
                     this.close(key, chunks);
                 }

@@ -10,6 +10,7 @@
  * Envelope: `{ type: 'client-request', rpcId, method, payload }` via POST.
  */
 import { COMPACTION_EFFORTS, validateSelection } from "./store.js";
+import { awaitWithAbort } from "../route-attempt.js";
 
 export const COMPACTION_RPC_PREFIX = "spig-compaction.";
 export const COMPACTION_RPC_ENDPOINTS = ["get", "set", "notices"];
@@ -88,7 +89,8 @@ async function buildView(deps, payload) {
   };
 }
 
-async function verifyRoute(llm, route, what) {
+async function verifyRoute(llm, route, what, signal) {
+  signal?.throwIfAborted();
   if (!llm || typeof llm.listProviders !== "function") {
     if (route.effort !== undefined) throw new Error(`${what} reasoning capability is unavailable`);
     return;
@@ -96,13 +98,38 @@ async function verifyRoute(llm, route, what) {
   if (!llm.listProviders().some((provider) => provider.id === route.provider)) {
     throw new Error(`${what} provider ${String(route.provider)} is not registered`);
   }
-  const info = await withTimeout(() => llm.resolveModelInfo(route.provider, route.model), DISCOVERY_TIMEOUT_MS);
+  const info = await awaitWithAbort(
+    withTimeout(() => llm.resolveModelInfo(route.provider, route.model), DISCOVERY_TIMEOUT_MS),
+    signal,
+    signal,
+  );
+  signal?.throwIfAborted();
   if (route.effort !== undefined && !info?.reasoning?.efforts?.some(entry => entry.id === route.effort)) {
     throw new Error(`${what} model does not declare the requested reasoning effort`);
   }
 }
 
-export async function dispatchCompactionRpc(deps, endpoint, payload) {
+/*
+ * Send-order fence for `set` (BUG-16). Validation is async and can finish
+ * long after a newer `set` already committed; without a fence the stale
+ * validation would write last and resurrect the superseded choice. Each
+ * dispatch takes the next ticket for its store; only the still-latest ticket
+ * may write. A superseded caller gets the current view back (the truth),
+ * never a late write.
+ */
+const setFences = new WeakMap();
+
+function fenceFor(deps) {
+  const key = deps?.store ?? deps;
+  let fence = key && (typeof key === "object" || typeof key === "function") ? setFences.get(key) : undefined;
+  if (!fence) {
+    fence = { seq: 0 };
+    if (key && (typeof key === "object" || typeof key === "function")) setFences.set(key, fence);
+  }
+  return fence;
+}
+
+export async function dispatchCompactionRpc(deps, endpoint, payload, signal) {
   try {
     switch (endpoint) {
       case "get": {
@@ -115,7 +142,10 @@ export async function dispatchCompactionRpc(deps, endpoint, payload) {
           return rpcError("compaction/bad-request", "set requires { value: selection | null }");
         }
         if (payload.value === undefined) return rpcError("compaction/bad-request", "set requires a selection or null");
+        signal?.throwIfAborted();
         const value = validateSelection(payload.value) ?? null;
+        const fence = fenceFor(deps);
+        const ticket = ++fence.seq;
         if (value !== null) {
           const llm = deps.llm?.() ?? deps.ctx?.get?.("llm") ?? deps.ctx?.llm;
           const previous = deps.store.get();
@@ -124,8 +154,14 @@ export async function dispatchCompactionRpc(deps, endpoint, payload) {
             const old = previous?.[slot];
             // A scope/other-slot edit is not a fresh selection of an offline route.
             if (!route || (route.provider === old?.provider && route.model === old.model && route.effort === old.effort)) continue;
-            await verifyRoute(llm, route, slot);
+            await verifyRoute(llm, route, slot, signal);
           }
+        }
+        signal?.throwIfAborted();
+        if (ticket !== fence.seq) {
+          // A newer set already committed while this one validated. Never
+          // write late; report the current (winning) view instead.
+          return { ok: true, value: await buildView(deps, payload) };
         }
         await deps.store.set(value);
         return { ok: true, value: await buildView(deps, payload) };
@@ -141,6 +177,9 @@ export async function dispatchCompactionRpc(deps, endpoint, payload) {
         return rpcError("compaction/not-found", `unknown endpoint "${endpoint}"`);
     }
   } catch (error) {
+    if (signal?.aborted || error?.code === "user-abort") {
+      return rpcError("compaction/cancelled", "The compaction selection change was cancelled.");
+    }
     return rpcError("compaction/error", error instanceof Error ? error.message : String(error));
   }
 }
@@ -193,7 +232,7 @@ function fetchRouteFor(endpoint, deps, connection) {
           });
         }
       }
-      const result = await dispatchCompactionRpc(deps, endpoint, envelope.payload);
+      const result = await dispatchCompactionRpc(deps, endpoint, envelope.payload, request.signal);
       return serverResponse(envelope.rpcId, result);
     },
   };

@@ -277,12 +277,15 @@ function readSection(settings) {
 function ownSectionId(ctx) {
 	return settingsEntryId(ctx, OPENCODE_SESSION_NAMESPACE);
 }
-function autoFillEnabled(settings, ownSection) {
+function autoFillEnabled(settings, ownSection, toolkitConfig) {
+	// Toolkit-level config wins when it states the flag explicitly; the
+	// legacy `thinking-effort` user layer remains the fallback (BUG-05).
+	if (isUnknownRecord(toolkitConfig) && typeof toolkitConfig.autoFillDefaults === "boolean") return toolkitConfig.autoFillDefaults;
 	return record(readSettingsSectionUser(settings, ownSection))?.autoFillDefaults !== false;
 }
-async function fillDefaults(settings, ctx) {
+async function fillDefaults(settings, ctx, toolkitConfig) {
 	if (settings.writable !== true) return { filled: 0 };
-	if (!autoFillEnabled(settings, ownSectionId(ctx))) return {
+	if (!autoFillEnabled(settings, ownSectionId(ctx), toolkitConfig)) return {
 		filled: 0,
 		remaining: 0
 	};
@@ -314,7 +317,7 @@ async function fillDefaults(settings, ctx) {
 		remaining: reachable
 	};
 }
-function installSettingsWatcher(ctx) {
+function installSettingsWatcher(ctx, toolkitConfig) {
 	const settings = ctx.settings;
 	if (hostCapabilities({ settings }).settings === "none" || settings === void 0) {
 		log("settings capability unavailable");
@@ -382,7 +385,7 @@ function installSettingsWatcher(ctx) {
 					let passes = 0;
 					do {
 						queued = false;
-						outcome = await fillDefaults(settings, ctx);
+						outcome = await fillDefaults(settings, ctx, toolkitConfig);
 						passes += 1;
 					} while (alive && queued && passes < MAX_FILL_PASSES);
 					if (alive && queued) {
@@ -465,9 +468,9 @@ function installSettingsWatcher(ctx) {
 */
 const name = "spig-dsh-thinking-provider";
 const inject = ["settings", "timer"];
-function apply(ctx) {
+function apply(ctx, toolkitConfig) {
 	mark("apply");
-	installSettingsWatcher(ctx);
+	installSettingsWatcher(ctx, toolkitConfig);
 }
 //#endregion
 export { Config, apply, inject, name };

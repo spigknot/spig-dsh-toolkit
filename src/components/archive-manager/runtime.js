@@ -91,6 +91,20 @@ export function createArchiveManagerHost({
   const preview = typeof sessionQuery?.observeSession === 'function'
     ? createArchivePreview({ sessionQuery, buildSessionEventRecords, lifetimeSignal })
     : null;
+  // A store is readable only when it loaded cleanly: corrupt (unreadable or
+  // unparseable) and newer-format stores have unknown contents. Every
+  // movement between archived/trash/Safe needs BOTH stores readable to prove
+  // exclusivity, so an illegible opposite store fails closed (ROUND2).
+  const trashReadable = () => Boolean(trashStore) && trashStore.corrupt !== true && trashStore.newer !== true;
+  const safeReadable = () => Boolean(safeStore) && safeStore.corrupt !== true && safeStore.newer !== true;
+  // RISCO-02: the Safe guard consulted by every physical deletion path
+  // (purge cascade and orphan cleanup alike). Fails closed: an illegible or
+  // newer-format Safe store (including the unavailable stub) protects every
+  // session, because its real contents cannot be known.
+  const isSessionProtected = (sessionId) => {
+    if (!safeReadable()) return true;
+    return safeStore.hiddenIds().has(sessionId);
+  };
   const physicalDeleter = createPhysicalDeleter({
     workspaceRegistry,
     sessionPersistence,
@@ -100,11 +114,13 @@ export function createArchiveManagerHost({
     favoritesStore,
     emitRemoved,
     logger,
+    isSessionProtected,
   });
   const orphanManager = createOrphanManager({
     sessionPersistence,
     sessionsService,
     physicalDeleter,
+    isSessionProtected,
   });
   const cacheRebuilder = createCacheRebuilder({
     sessionPersistence,
@@ -118,6 +134,19 @@ export function createArchiveManagerHost({
     return next;
   }
 
+  // Every mutation that moves a session between the archived list, the trash
+  // and the Safe runs through this single queue. The checks ("is it in the
+  // Safe?") and the writes are separated by awaits (title reads), so without
+  // serialization two concurrent moves could both pass their checks and land
+  // the same session in both stores (BUG-07) or race a restore against a
+  // physical purge (BUG-01).
+  let registryQueue = Promise.resolve();
+  function enqueueRegistryOp(fn) {
+    const next = registryQueue.then(fn, fn);
+    registryQueue = next.then(() => undefined, () => undefined);
+    return next;
+  }
+
   function capabilities() {
     return {
       mode: physicalDeleter.supported ? 'physical-delete' : 'simulated-trash',
@@ -127,17 +156,17 @@ export function createArchiveManagerHost({
       canPreview: Boolean(preview),
       canArchive: typeof workspaceRegistry.archiveSession === 'function',
       canUnarchive: typeof workspaceRegistry.unarchiveSession === 'function',
-      canTrash: !trashStore.newer && !trashStore.corrupt,
-      canRestore: !trashStore.newer && !trashStore.corrupt,
-      canPurge: !trashStore.newer && !trashStore.corrupt,
-      canSafe: !safeStore.newer && !safeStore.corrupt,
+      canTrash: trashReadable() && safeReadable(),
+      canRestore: trashReadable() && safeReadable(),
+      canPurge: trashReadable() && safeReadable(),
+      canSafe: safeReadable() && trashReadable(),
       canFavorites: !favoritesStore.newer && !favoritesStore.corrupt,
       canSettings: !settingsStore.newer && !settingsStore.corrupt,
       canOpenExplorer: true,
       physicalDeleteSupported: physicalDeleter.supported,
-      canCleanOrphans: orphanManager.supported,
+      canCleanOrphans: orphanManager.supported && safeReadable(),
       canRebuildCache: cacheRebuilder.supported,
-      canMoveSession: Boolean(sessionPersistence && typeof sessionPersistence.locate === 'function'),
+      canMoveSession: Boolean(sessionPersistence && typeof sessionPersistence.locate === 'function') && trashReadable() && safeReadable(),
     };
   }
 
@@ -244,7 +273,7 @@ export function createArchiveManagerHost({
   function listTrash() {
     const workspaces = projectTitles();
     const items = trashStore.list()
-      .filter((e) => e.state === 'trash')
+      .filter((e) => e.state === 'trash' || e.state === 'purging')
       .sort((a, b) => (b.trashedAt ?? 0) - (a.trashedAt ?? 0))
       .map((e) => ({
         entryId: e.entryId,
@@ -254,38 +283,54 @@ export function createArchiveManagerHost({
         title: e.title,
         trashedAt: e.trashedAt,
         revision: e.revision,
+        state: e.state,
       }));
     return { items };
   }
 
-  async function trash({ sessionId, workspaceId }, signal) {
-    if (safeStore.hiddenIds().has(sessionId)) {
-      throw new TrashError('archive/in-safe', 'Sessions in the Safe cannot be moved to the trash.');
-    }
-    await assertArchivedIn(sessionId, workspaceId, 'trash');
-    const titles = await catalog.readTitles([sessionId], signal);
-    const title = titles.get(sessionId)?.title ?? '';
-    return trashStore.trash({ sessionId, workspaceId, title });
+  function trash({ sessionId, workspaceId }, signal) {
+    return enqueueRegistryOp(async () => {
+      if (!safeReadable()) {
+        throw new TrashError('archive/in-safe', 'The Safe cannot be read, so trashed sessions cannot be proven absent from it.');
+      }
+      if (safeStore.hiddenIds().has(sessionId)) {
+        throw new TrashError('archive/in-safe', 'Sessions in the Safe cannot be moved to the trash.');
+      }
+      await assertArchivedIn(sessionId, workspaceId, 'trash');
+      const titles = await catalog.readTitles([sessionId], signal);
+      const title = titles.get(sessionId)?.title ?? '';
+      return trashStore.trash({ sessionId, workspaceId, title });
+    });
   }
 
-  async function trashAll({ workspaceId }, signal) {
-    const ids = catalog.archivedIdsForProject(workspaceId);
-    if (ids === null) {
-      throw new TrashError('archive/not-found', `Project "${workspaceId}" was not found.`);
-    }
-    if (ids.length === 0) return { count: 0, entries: [] };
-    const titles = await catalog.readTitles(ids, signal);
-    const batch = ids.map((sessionId) => ({
-      sessionId,
-      workspaceId: workspaceId === ALL_PROJECTS_ID ? catalog.workspaceOfSession(sessionId).id : workspaceId,
-      title: titles.get(sessionId)?.title ?? '',
-    }));
-    const entries = await trashStore.trashMany(batch);
-    return { count: entries.length, entries };
+  function trashAll({ workspaceId }, signal) {
+    return enqueueRegistryOp(async () => {
+      if (!safeReadable()) {
+        throw new TrashError('archive/in-safe', 'The Safe cannot be read, so no archived session in this project can be proven absent from it.');
+      }
+      const ids = catalog.archivedIdsForProject(workspaceId);
+      if (ids === null) {
+        throw new TrashError('archive/not-found', `Project "${workspaceId}" was not found.`);
+      }
+      if (ids.length === 0) return { count: 0, entries: [] };
+      const titles = await catalog.readTitles(ids, signal);
+      const batch = ids.map((sessionId) => ({
+        sessionId,
+        workspaceId: workspaceId === ALL_PROJECTS_ID ? catalog.workspaceOfSession(sessionId).id : workspaceId,
+        title: titles.get(sessionId)?.title ?? '',
+      }));
+      const entries = await trashStore.trashMany(batch);
+      return { count: entries.length, entries };
+    });
   }
 
   function restore({ entryId, revision }) {
-    return trashStore.restore({ entryId, revision });
+    return enqueueRegistryOp(async () => {
+      if (!safeReadable()) {
+        throw new TrashError('archive/in-safe', 'The Safe cannot be read, so a trashed session cannot be proven absent from it before restoring.');
+      }
+      return trashStore.restore({ entryId, revision });
+    });
   }
 
   function preparePurge({ entryId, revision }) {
@@ -294,19 +339,41 @@ export function createArchiveManagerHost({
     return { ...prep, projectTitle: ws?.title || ws?.path || '', physicalDeleteSupported: physicalDeleter.supported };
   }
 
-  async function confirmPurge({ token }) {
-    if (!physicalDeleter.supported) {
-      const purged = await trashStore.confirmPurge({ token });
-      return { ...purged, physicallyDeleted: false };
-    }
-    return enqueueDiskOp(async () => {
+  function confirmPurge({ token }) {
+    return enqueueRegistryOp(async () => {
       const { entry } = trashStore.peekPurgeToken(token);
-      if (safeStore.hiddenIds().has(entry.sessionId)) {
+      if (isSessionProtected(entry.sessionId)) {
         throw new TrashError('archive/in-safe', 'Sessions in the Safe cannot be deleted.');
       }
-      await physicalDeleter.deleteSession(entry.sessionId);
-      const purged = await trashStore.confirmPurge({ token });
-      return { ...purged, physicallyDeleted: true };
+      // A reservation left by an EARLIER attempt (`purging` already, before
+      // this call) may have removed bytes before a crash; it must never be
+      // rolled back to `trash`, or restore would resurrect a half-deleted
+      // session. Only a reservation created by THIS attempt may abort.
+      const resumedReservation = entry.state === 'purging';
+      // Durable reservation BEFORE the irreversible delete: the token is spent
+      // here, so expiry mid-delete cannot strand the session, and a crash
+      // leaves a retryable `purging` entry instead of a half-deleted one.
+      const reservation = await trashStore.beginPurge({ token });
+      if (!physicalDeleter.supported) {
+        const purged = await trashStore.completePurge({ entryId: reservation.entryId, revision: reservation.revision });
+        return { ...purged, physicallyDeleted: false };
+      }
+      return enqueueDiskOp(async () => {
+        try {
+          await physicalDeleter.deleteSession(entry.sessionId);
+        } catch (error) {
+          // A Safe refusal happens before anything is removed (preflight):
+          // roll THIS attempt's reservation back so the entry returns to a
+          // plain trash row the user can restore or retry later. A resumed
+          // reservation stays `purging` (see above).
+          if (error?.code === 'archive/in-safe' && !resumedReservation) {
+            await trashStore.abortPurge({ entryId: reservation.entryId, revision: reservation.revision }).catch(() => {});
+          }
+          throw error;
+        }
+        const purged = await trashStore.completePurge({ entryId: reservation.entryId, revision: reservation.revision });
+        return { ...purged, physicallyDeleted: true };
+      });
     });
   }
 
@@ -315,7 +382,7 @@ export function createArchiveManagerHost({
   }
 
   function cleanOrphans(payload) {
-    return enqueueDiskOp(() => orphanManager.cleanOrphans(payload));
+    return enqueueRegistryOp(() => enqueueDiskOp(() => orphanManager.cleanOrphans(payload)));
   }
 
   function diagnoseCaches() {
@@ -327,33 +394,55 @@ export function createArchiveManagerHost({
   }
 
   function moveSession({ sessionId, targetWorkspaceId }) {
-    if (trashStore.hiddenIds().has(sessionId) || safeStore.hiddenIds().has(sessionId)) {
-      return Promise.reject(new TrashError('archive/bad-request', 'Restore the session from Trash or Safe before moving it to another workspace.'));
-    }
-    return enqueueDiskOp(() => moveSessionToWorkspace({
-      workspaceRegistry,
-      sessionPersistence,
-      sessionProjectionCache,
-      sessions: sessionsService,
-      agents: agentsService,
-      sessionController,
-      workingDirectory,
-      logger,
-    }, sessionId, targetWorkspaceId));
+    // Serialized with the other registry movements: the hidden/illegible
+    // re-check runs inside the queue, so a trash/Safe move cannot land
+    // between the check and the workspace move (ROUND2 race).
+    return enqueueRegistryOp(async () => {
+      if (!trashReadable()) {
+        throw new TrashError('archive/in-trash', 'The trash cannot be read, so the session cannot be proven absent from it before moving.');
+      }
+      if (!safeReadable()) {
+        throw new TrashError('archive/in-safe', 'The Safe cannot be read, so the session cannot be proven absent from it before moving.');
+      }
+      if (trashStore.hiddenIds().has(sessionId) || safeStore.hiddenIds().has(sessionId)) {
+        throw new TrashError('archive/bad-request', 'Restore the session from Trash or Safe before moving it to another workspace.');
+      }
+      return enqueueDiskOp(() => moveSessionToWorkspace({
+        workspaceRegistry,
+        sessionPersistence,
+        sessionProjectionCache,
+        sessions: sessionsService,
+        agents: agentsService,
+        sessionController,
+        workingDirectory,
+        logger,
+      }, sessionId, targetWorkspaceId));
+    });
   }
 
-  async function unarchive({ sessionId }) {
-    if (trashStore.hiddenIds().has(sessionId)) {
-      throw new TrashError('archive/in-trash', 'Restore the session from the trash before unarchiving.');
-    }
-    if (safeStore.hiddenIds().has(sessionId)) {
-      throw new TrashError('archive/in-safe', 'Use Unarchive inside the Safe for this session.');
-    }
-    if (typeof workspaceRegistry.unarchiveSession !== 'function') {
-      throw new TrashError('archive/unavailable', 'Unarchiving is not available in this host.');
-    }
-    await workspaceRegistry.unarchiveSession(sessionId);
-    return { sessionId, unarchived: true };
+  function unarchive({ sessionId }) {
+    // Serialized with trash/Safe movements (ROUND2 race): without the queue,
+    // an unarchive could pass its hidden checks, wait on the registry, and
+    // then unarchive a session that a concurrent trash just recorded.
+    return enqueueRegistryOp(async () => {
+      if (!trashReadable()) {
+        throw new TrashError('archive/in-trash', 'The trash cannot be read, so the session cannot be proven absent from it before unarchiving.');
+      }
+      if (trashStore.hiddenIds().has(sessionId)) {
+        throw new TrashError('archive/in-trash', 'Restore the session from the trash before unarchiving.');
+      }
+      if (!safeReadable()) {
+        throw new TrashError('archive/in-safe', 'The Safe cannot be read, so the session cannot be proven absent from it before unarchiving.');
+      }
+      if (safeStore.hiddenIds().has(sessionId)) {
+        throw new TrashError('archive/in-safe', 'Use Unarchive inside the Safe for this session.');
+      }
+      if (typeof workspaceRegistry.unarchiveSession !== 'function') {
+        throw new TrashError('archive/unavailable', 'Unarchiving is not available in this host.');
+      }
+      await workspaceRegistry.unarchiveSession(sessionId);
+      return { sessionId, unarchived: true };
+    });
   }
 
   function listSafe() {
@@ -373,30 +462,45 @@ export function createArchiveManagerHost({
     return { items };
   }
 
-  async function moveToSafe({ sessionId, workspaceId }, signal) {
-    if (trashStore.hiddenIds().has(sessionId)) {
-      throw new TrashError('archive/in-trash', 'Restore the session from the trash before moving it to the Safe.');
-    }
-    await assertArchivedIn(sessionId, workspaceId, 'Safe');
-    const titles = await catalog.readTitles([sessionId], signal);
-    const title = titles.get(sessionId)?.title ?? '';
-    return safeStore.trash({ sessionId, workspaceId, title });
+  function moveToSafe({ sessionId, workspaceId }, signal) {
+    return enqueueRegistryOp(async () => {
+      if (!trashReadable()) {
+        throw new TrashError('archive/in-trash', 'The trash cannot be read, so Safe sessions cannot be proven absent from it.');
+      }
+      if (trashStore.hiddenIds().has(sessionId)) {
+        throw new TrashError('archive/in-trash', 'Restore the session from the trash before moving it to the Safe.');
+      }
+      await assertArchivedIn(sessionId, workspaceId, 'Safe');
+      const titles = await catalog.readTitles([sessionId], signal);
+      const title = titles.get(sessionId)?.title ?? '';
+      return safeStore.trash({ sessionId, workspaceId, title });
+    });
   }
 
   function safeToArchive({ entryId, revision }) {
-    return safeStore.restore({ entryId, revision });
+    return enqueueRegistryOp(async () => {
+      if (!trashReadable()) {
+        throw new TrashError('archive/in-trash', 'The trash cannot be read, so a Safe session cannot be proven absent from it before returning to the archive.');
+      }
+      return safeStore.restore({ entryId, revision });
+    });
   }
 
-  async function safeUnarchive({ entryId, revision }) {
-    const entry = safeStore.list().find((e) => e.entryId === entryId);
-    if (!entry || entry.state !== 'safe') throw new TrashError('archive/not-found', 'This Safe entry no longer exists.');
-    if (entry.revision !== revision) throw new TrashError('archive/stale', 'This entry changed; reload the list.');
-    if (typeof workspaceRegistry.unarchiveSession !== 'function') {
-      throw new TrashError('archive/unavailable', 'Unarchiving is not available in this host.');
-    }
-    await workspaceRegistry.unarchiveSession(entry.sessionId);
-    await safeStore.restore({ entryId, revision });
-    return { sessionId: entry.sessionId, unarchived: true };
+  function safeUnarchive({ entryId, revision }) {
+    return enqueueRegistryOp(async () => {
+      const entry = safeStore.list().find((e) => e.entryId === entryId);
+      if (!entry || entry.state !== 'safe') throw new TrashError('archive/not-found', 'This Safe entry no longer exists.');
+      if (entry.revision !== revision) throw new TrashError('archive/stale', 'This entry changed; reload the list.');
+      if (!trashReadable()) {
+        throw new TrashError('archive/in-trash', 'The trash cannot be read, so the session cannot be proven absent from it before unarchiving from the Safe.');
+      }
+      if (typeof workspaceRegistry.unarchiveSession !== 'function') {
+        throw new TrashError('archive/unavailable', 'Unarchiving is not available in this host.');
+      }
+      await workspaceRegistry.unarchiveSession(entry.sessionId);
+      await safeStore.restore({ entryId, revision });
+      return { sessionId: entry.sessionId, unarchived: true };
+    });
   }
 
   return {

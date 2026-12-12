@@ -73,9 +73,50 @@ function signalOf(value) {
 * threshold, so an unconfigured install compacts first, and a user who wants a
 * later trigger raises the number.
 */
-function policyOf(ctx) {
+function policyOf(ctx, toolkitConfig) {
 	const section = readSettingsSection(ctx.settings, pluginSectionId());
-	return compactionPolicyFrom(isUnknownRecord(section) ? section.compaction : void 0);
+	const legacy = isUnknownRecord(section) ? section.compaction : void 0;
+	return compactionPolicyFrom(mergeCompactionPolicy(legacy, toolkitCompactionOf(toolkitConfig)));
+}
+/**
+ * The `compaction` field of the Toolkit-level `thinkingProvider` config, when
+ * the entry was mounted by the Toolkit descriptor instead of standalone.
+ *
+ * The Toolkit declares `thinkingProvider: z.any()` and resolves it through
+ * `resolveConfig`, but that value never reached this entry: it only read the
+ * legacy `thinking-effort` section, so a policy written under
+ * `spig-dsh-toolkit` config was dead. An explicit Toolkit field wins; every
+ * field the Toolkit does not mention keeps the legacy value (BUG-05).
+ */
+function toolkitCompactionOf(toolkitConfig) {
+	return isUnknownRecord(toolkitConfig) && isUnknownRecord(toolkitConfig.compaction) ? toolkitConfig.compaction : void 0;
+}
+/** Overlay the Toolkit compaction fields on the legacy section, per field. */
+function mergeCompactionPolicy(legacy, overlay) {
+	const base = isUnknownRecord(legacy) ? legacy : {};
+	if (!isUnknownRecord(overlay)) return base;
+	const merged = { ...base };
+	if (typeof overlay.thresholdRatio === "number" && Number.isFinite(overlay.thresholdRatio)) merged.thresholdRatio = overlay.thresholdRatio;
+	if (typeof overlay.retainRatio === "number" && Number.isFinite(overlay.retainRatio)) merged.retainRatio = overlay.retainRatio;
+	const baseModels = isUnknownRecord(base.models) ? base.models : void 0;
+	const overModels = isUnknownRecord(overlay.models) ? overlay.models : void 0;
+	if (baseModels !== void 0 || overModels !== void 0) {
+		const models = {};
+		for (const provider of new Set([...Object.keys(baseModels ?? {}), ...Object.keys(overModels ?? {})])) {
+			const baseByModel = isUnknownRecord(baseModels?.[provider]) ? baseModels[provider] : void 0;
+			const overByModel = isUnknownRecord(overModels?.[provider]) ? overModels[provider] : void 0;
+			const byModel = {};
+			for (const model of new Set([...Object.keys(baseByModel ?? {}), ...Object.keys(overByModel ?? {})])) {
+				const baseEntry = isUnknownRecord(baseByModel?.[model]) ? baseByModel[model] : void 0;
+				const overEntry = isUnknownRecord(overByModel?.[model]) ? overByModel[model] : void 0;
+				if (baseEntry === void 0 && overEntry === void 0) continue;
+				byModel[model] = { ...baseEntry, ...overEntry };
+			}
+			if (Object.keys(byModel).length > 0) models[provider] = byModel;
+		}
+		merged.models = models;
+	}
+	return merged;
 }
 /** The token meter, when this deployment composes one on the host plane. */
 function meterOf(ctx) {
@@ -119,16 +160,16 @@ function requestConfigOf(session) {
 /**
 * The route the policy is priced against.
 *
-* The logged request header wins because it is what the provider actually
-* charges; `agent.options` only supplies the fallback for a session that has not
-* made its first request yet. Empty strings count as absent, matching the
-* official backend's "unrouted" spelling.
+* The pre-step selection describes the upcoming request. A logged header
+* describes a previous one, so it is only a fallback, ahead of agent options.
+* Empty strings count as absent.
 */
-function routeOf(session, options) {
+function routeOf(session, options, modelSelection) {
+	const selection = isUnknownRecord(modelSelection) ? modelSelection : void 0;
 	const config = requestConfigOf(session);
 	const optionRecord = isUnknownRecord(options) ? options : void 0;
-	const provider = nonEmptyString(config?.provider) ?? nonEmptyString(optionRecord?.provider);
-	const model = nonEmptyString(config?.model) ?? nonEmptyString(optionRecord?.model);
+	const provider = nonEmptyString(selection?.provider) ?? nonEmptyString(config?.provider) ?? nonEmptyString(optionRecord?.provider);
+	const model = nonEmptyString(selection?.model) ?? nonEmptyString(config?.model) ?? nonEmptyString(optionRecord?.model);
 	return provider === void 0 || model === void 0 ? void 0 : {
 		provider,
 		model
@@ -163,14 +204,14 @@ function measurementOf(meter, session) {
 * deployment cannot answer every question the pass needs (no backend, no meter,
 * no LLM seam, no declared window, unrouted session).
 */
-async function targetOf(ctx, agent, signal, policy) {
+async function targetOf(ctx, agent, signal, policy, modelSelection) {
 	const session = isUnknownRecord(agent.session) ? agent.session : void 0;
 	if (session === void 0) return void 0;
 	const backend = backendOf(ctx, agent);
 	if (backend === void 0) return void 0;
 	const meter = meterOf(ctx);
 	if (meter === void 0) return void 0;
-	const route = routeOf(session, agent.options);
+	const route = routeOf(session, agent.options, modelSelection);
 	if (route === void 0) return void 0;
 	const llm = llmOf(ctx);
 	if (llm === void 0) return void 0;
@@ -309,11 +350,11 @@ function describeResult(result) {
 * pressure pass immediately after this one with a surface that is either already
 * under its higher threshold or still a valid target for it.
 */
-async function compactOnPressure(ctx, payload) {
-	const policy = policyOf(ctx);
+async function compactOnPressure(ctx, payload, toolkitConfig) {
+	const policy = policyOf(ctx, toolkitConfig);
 	if (!isUnknownRecord(payload) || !isUnknownRecord(payload.agent)) return;
 	const agent = payload.agent;
-	const target = await targetOf(ctx, agent, signalOf(payload), policy);
+	const target = await targetOf(ctx, agent, signalOf(payload), policy, payload.modelSelection);
 	if (target === void 0) return;
 	const measurement = measurementOf(target.meter, target.session);
 	if (measurement === void 0) return;
@@ -334,9 +375,9 @@ async function compactOnPressure(ctx, payload) {
 * The decision is always forwarded to `next()`, whether or not this pass did any
 * work, so a later listener (including the official backend's) still runs.
 */
-async function handlePreStep(ctx, payload, next) {
+async function handlePreStep(ctx, payload, next, toolkitConfig) {
 	try {
-		await compactOnPressure(ctx, payload);
+		await compactOnPressure(ctx, payload, toolkitConfig);
 	} catch (error) {
 		log("compaction policy error:", messageOf(error));
 	}
@@ -351,9 +392,9 @@ async function handlePreStep(ctx, payload, next) {
 * plugin's other host listeners and keeps it independent of the calling fiber's
 * scope.
 */
-function installCompactionPolicy(ctx) {
+function installCompactionPolicy(ctx, toolkitConfig) {
 	ctx.effect(() => {
-		const disposer = ctx.on("agent/pre-step", (...args) => handlePreStep(ctx, args[0], args[1]), { global: true });
+		const disposer = ctx.on("agent/pre-step", (...args) => handlePreStep(ctx, args[0], args[1], toolkitConfig), { global: true });
 		return typeof disposer === "function" ? disposer : void 0;
 	}, `${LOG_PREFIX}: compaction policy`);
 }
@@ -366,8 +407,8 @@ const inject = [
 	"llm",
 	"timer"
 ];
-function apply(ctx) {
-	installCompactionPolicy(ctx);
+function apply(ctx, toolkitConfig) {
+	installCompactionPolicy(ctx, toolkitConfig);
 }
 //#endregion
 export { Config, apply, inject, name };

@@ -21,12 +21,23 @@ export function createOrphanManager({
   sessionPersistence = null,
   sessionsService = null,
   physicalDeleter = null,
+  // Safe guard (RISCO-02): true for sessions the Safe protects. Fails closed:
+  // a throwing guard protects everything.
+  isSessionProtected = () => false,
 } = {}) {
   const supported = Boolean(
     sessionPersistence
     && typeof sessionPersistence.list === 'function'
     && physicalDeleter?.supported,
   );
+
+  function isProtected(sessionId) {
+    try {
+      return Boolean(isSessionProtected(sessionId));
+    } catch {
+      return true;
+    }
+  }
 
   async function diagnoseOrphans() {
     if (!supported) {
@@ -41,6 +52,7 @@ export function createOrphanManager({
     const items = [];
     let totalSizeBytes = 0;
     for (const header of storedHeaders) {
+      if (isProtected(header.id)) continue;
       if (!(await isOrphanSubagent(header, knownIds, { sessionPersistence, sessionsService }))) continue;
       let sizeBytes = 0;
       try {
@@ -87,7 +99,7 @@ export function createOrphanManager({
     for (const sessionId of targets) {
       try {
         const header = headerById.get(sessionId);
-        if (!header || !(await isOrphanSubagent(header, knownIds, { sessionPersistence, sessionsService }))) {
+        if (!header || isProtected(sessionId) || !(await isOrphanSubagent(header, knownIds, { sessionPersistence, sessionsService }))) {
           skippedSessionIds.push(sessionId);
           continue;
         }

@@ -17,8 +17,18 @@ import { homedir } from 'node:os';
  * The same store backs the Safe (`kind: 'safe'`): sessions the user must never
  * lose are hidden from every search like trashed ones, but a Safe store has no
  * delete path at all — preparePurge/confirmPurge always refuse.
+ *
+ * Purge state machine: `trash` --beginPurge--> `purging` --completePurge-->
+ * `purged`. The `purging` reservation is persisted BEFORE the host runs the
+ * irreversible physical delete, so a crash at any point leaves a durable,
+ * retryable state instead of a half-deleted session: begin/complete are
+ * idempotent and restore refuses a `purging` entry.
  */
-export const TRASH_FORMAT = 1;
+// Format 2 adds the `purging` reservation state. Builds that predate it see
+// a newer format, load read-only and refuse writes, so a downgrade can never
+// overwrite (or restore over) a live purge reservation; format-1 files still
+// load and are upgraded on the next write.
+export const TRASH_FORMAT = 2;
 export const PURGE_TOKEN_TTL_MS = 2 * 60_000;
 
 export class TrashError extends Error {
@@ -44,7 +54,7 @@ function validEntry(e) {
   return e && typeof e === 'object'
     && typeof e.entryId === 'string' && e.entryId.length > 0
     && typeof e.sessionId === 'string' && e.sessionId.length > 0
-    && (e.state === 'trash' || e.state === 'purged' || e.state === 'safe')
+    && (e.state === 'trash' || e.state === 'purging' || e.state === 'purged' || e.state === 'safe')
     && Number.isSafeInteger(e.revision);
 }
 
@@ -54,7 +64,9 @@ function parse(raw) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('trash file must be an object');
   const version = typeof parsed.version === 'number' ? parsed.version : 0;
   const entries = Array.isArray(parsed.entries) ? parsed.entries.filter(validEntry) : [];
-  return { version, entries };
+  // Keep valid ids hidden for readers, but never commit a filtered subset.
+  const partial = !Array.isArray(parsed.entries) || entries.length !== parsed.entries.length;
+  return { version, entries, partial };
 }
 
 const hiddenCache = new Map();
@@ -91,16 +103,27 @@ export class TrashStore {
 
   _load() {
     this.newer = false;
+    this.corrupt = false;
     this.entries = [];
     let raw;
     try { raw = readFileSync(this.filePath, 'utf8'); } catch (error) {
-      if (error?.code !== 'ENOENT') this.onWarn(`${this.label} unreadable: ${error?.code ?? 'error'}`);
+      if (error?.code !== 'ENOENT') {
+        // A transient read failure (EISDIR/EACCES/EBUSY/...) is NOT an empty
+        // store: pretending otherwise would let the first later write replace
+        // the real file with in-memory defaults. Fail closed, read-only.
+        this.corrupt = true;
+        this.onWarn(`${this.label} unreadable: ${error?.code ?? 'error'}; refusing to overwrite it`);
+      }
       return;
     }
     try {
-      const { version, entries } = parse(raw);
+      const { version, entries, partial } = parse(raw);
       if (version > TRASH_FORMAT) this.newer = true;
       this.entries = entries;
+      if (partial) {
+        this.corrupt = true;
+        this.onWarn(`${this.label} has invalid entries; preserving the file read-only`);
+      }
     } catch {
       this.corrupt = true;
       this.onWarn(`${this.label} file is corrupt; listing nothing and refusing to overwrite it`);
@@ -191,6 +214,9 @@ export class TrashStore {
   restore({ entryId, revision }) {
     return this._mutate((entries) => {
       const entry = this._find(entries, entryId, revision);
+      if (entry.state === 'purging') {
+        throw new TrashError('archive/purging', 'This entry is being permanently deleted; restore is unavailable until the deletion finishes or is retried.');
+      }
       entries.splice(entries.indexOf(entry), 1);
       return { ...entry, state: 'restored' };
     });
@@ -213,6 +239,80 @@ export class TrashStore {
     }
     const entry = this._find(this.entries, grant.entryId, grant.revision);
     return { entry: { ...entry }, grant };
+  }
+
+  /**
+   * Consume a prepared token and durably reserve the entry for physical
+   * deletion (`trash` -> `purging`, persisted before returning). The token is
+   * spent here, so expiry during the (possibly slow) physical delete can no
+   * longer strand a deleted session behind a `bad-token` error. Calling it
+   * again on an already-reserved entry (fresh token, current revision) is a
+   * no-op, which is what makes crash/restart retries safe.
+   */
+  beginPurge({ token } = {}) {
+    if (this.kind === 'safe') return Promise.reject(new TrashError('archive/safe-no-delete', 'Sessions in the Safe cannot be deleted.'));
+    const grant = typeof token === 'string' ? this.tokens.get(token) : undefined;
+    if (typeof token === 'string') this.tokens.delete(token);
+    if (!grant || grant.expires < this.now()) {
+      return Promise.reject(new TrashError('archive/bad-token', 'The confirmation expired or was already used.'));
+    }
+    return this._mutate((entries) => {
+      const entry = this._find(entries, grant.entryId, grant.revision);
+      if (entry.state === 'purging') return { ...entry };
+      if (entry.state !== 'trash') {
+        throw new TrashError('archive/stale', 'This entry changed; reload the list.');
+      }
+      entry.state = 'purging';
+      entry.purgingAt = this.now();
+      entry.revision += 1;
+      return { ...entry };
+    });
+  }
+
+  /**
+   * Mark a reserved entry `purged` after the physical delete succeeded.
+   * Idempotent: retrying after a crash between delete and confirmation just
+   * returns the already-purged entry.
+   */
+  completePurge({ entryId, revision } = {}) {
+    if (this.kind === 'safe') return Promise.reject(new TrashError('archive/safe-no-delete', 'Sessions in the Safe cannot be deleted.'));
+    return this._mutate((entries) => {
+      const entry = entries.find((e) => e.entryId === entryId);
+      if (!entry) throw new TrashError('archive/not-found', `This ${this.label} entry no longer exists.`);
+      if (entry.state === 'purged') return { ...entry };
+      if (entry.state !== 'purging') {
+        throw new TrashError('archive/stale', 'This entry is not reserved for deletion; reload the list.');
+      }
+      if (entry.revision !== revision) throw new TrashError('archive/stale', 'This entry changed; reload the list.');
+      entry.state = 'purged';
+      entry.purgedAt = this.now();
+      entry.revision += 1;
+      entry.title = '';
+      delete entry.purgingAt;
+      return { ...entry };
+    });
+  }
+
+  /**
+   * Roll a reservation back (`purging` -> `trash`) when the physical delete
+   * was refused before removing anything (e.g. a Safe-protected descendant).
+   * Idempotent on an entry that is already back in the trash.
+   */
+  abortPurge({ entryId, revision } = {}) {
+    if (this.kind === 'safe') return Promise.reject(new TrashError('archive/safe-no-delete', 'Sessions in the Safe cannot be deleted.'));
+    return this._mutate((entries) => {
+      const entry = entries.find((e) => e.entryId === entryId);
+      if (!entry) throw new TrashError('archive/not-found', `This ${this.label} entry no longer exists.`);
+      if (entry.state === 'trash') return { ...entry };
+      if (entry.state !== 'purging') {
+        throw new TrashError('archive/purged', 'This entry was removed permanently.');
+      }
+      if (entry.revision !== revision) throw new TrashError('archive/stale', 'This entry changed; reload the list.');
+      entry.state = 'trash';
+      entry.revision += 1;
+      delete entry.purgingAt;
+      return { ...entry };
+    });
   }
 
   confirmPurge({ token }) {

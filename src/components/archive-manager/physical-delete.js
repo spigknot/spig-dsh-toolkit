@@ -134,8 +134,49 @@ export function createPhysicalDeleter({
   favoritesStore = null,
   emitRemoved = null,
   logger = null,
+  // Safe guard (RISCO-02): answer true for every session the Safe protects.
+  // The guard fails closed — a throwing guard protects everything.
+  isSessionProtected = () => false,
 } = {}) {
   const supported = Boolean(sessionPersistence && typeof sessionPersistence.locate === 'function');
+
+  function checkNotProtected(sessionId) {
+    let protectedSession = true;
+    try {
+      protectedSession = Boolean(isSessionProtected(sessionId));
+    } catch {
+      protectedSession = true;
+    }
+    if (protectedSession) {
+      throw new TrashError('archive/in-safe', `Session "${sessionId}" is protected by the Safe and cannot be deleted.`);
+    }
+  }
+
+  // Root + every subagent descendant reachable from the stored/live headers.
+  // Checked up front so a protected descendant aborts the whole deletion
+  // before anything is removed.
+  function deletionClosure(rootId, headers) {
+    const byParent = new Map();
+    const add = (h) => {
+      if (h?.origin !== 'subagent' || typeof h.id !== 'string' || typeof h.parentSession !== 'string') return;
+      if (!byParent.has(h.parentSession)) byParent.set(h.parentSession, []);
+      byParent.get(h.parentSession).push(h.id);
+    };
+    for (const h of headers ?? []) add(h);
+    for (const s of sessionsService?.list?.() ?? []) add(s?.header);
+    const seen = new Set([rootId]);
+    const stack = [rootId];
+    while (stack.length > 0) {
+      const current = stack.pop();
+      for (const childId of byParent.get(current) ?? []) {
+        if (!seen.has(childId)) {
+          seen.add(childId);
+          stack.push(childId);
+        }
+      }
+    }
+    return seen;
+  }
 
   async function readHeader(sessionId) {
     const cached = workspaceRegistry?.headers?.get?.(sessionId);
@@ -252,6 +293,7 @@ export function createPhysicalDeleter({
   async function deleteCore(sessionId, storedHeadersCache, visited) {
     if (visited.has(sessionId)) return { deleted: true, skipped: true };
     visited.add(sessionId);
+    checkNotProtected(sessionId);
 
     const live = typeof sessionsService?.get === 'function' ? sessionsService.get(sessionId) : undefined;
     const header = live?.header ?? await readHeader(sessionId);
@@ -317,7 +359,9 @@ export function createPhysicalDeleter({
     if (typeof sessionId !== 'string' || sessionId.length === 0) {
       throw new TrashError('archive/bad-request', 'sessionId must be a non-empty string.');
     }
-    return deleteCore(sessionId, storedHeaders, new Set());
+    const headers = storedHeaders ?? await listStoredHeaders(sessionPersistence);
+    for (const id of deletionClosure(sessionId, headers)) checkNotProtected(id);
+    return deleteCore(sessionId, headers, new Set());
   }
 
   return {

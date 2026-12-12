@@ -503,6 +503,126 @@ export async function saveAccountSession(provider, account, session, path = auth
     });
 }
 /**
+ * Whether two stored sessions are the same account generation, compared
+ * field by field over the whole session (tokens AND metadata): a re-login
+ * that reissues identical tokens but swaps labels must not CAS-match the
+ * generation a stale refresh loaded. Comparison is in place — no derived
+ * string of the secrets is ever materialized. Sessions are JSON-shaped
+ * data, so nested values recurse plainly.
+ * @param a - the stored session.
+ * @param b - the session the caller loaded earlier.
+ * @returns whether every field matches.
+ */
+function sameStoredSession(a, b) {
+    if (a === b)
+        return true;
+    if (a === undefined || b === undefined)
+        return false;
+    if (Array.isArray(a) !== Array.isArray(b))
+        return false;
+    if (Array.isArray(a) && a.length !== b.length)
+        return false;
+    const keys = Object.keys(a);
+    if (keys.length !== Object.keys(b).length)
+        return false;
+    return keys.every((key) => Object.hasOwn(b, key)
+        && (Object.is(a[key], b[key])
+            || (typeof a[key] === 'object' && typeof b[key] === 'object' && a[key] !== null && b[key] !== null
+                && sameStoredSession(a[key], b[key]))));
+}
+/**
+ * The one compare-and-swap core behind the conditional account writes:
+ * inside the store's serialized write chain, load the entry, and land the
+ * operation only while the stored session is still `expected` — the exact
+ * session the caller loaded. A logout (entry gone) or a fresh login
+ * (different generation) fails the compare and nothing is written. The
+ * unconditional {@link saveAccountSession} / {@link deleteAccountSession}
+ * remain the explicit login/logout paths.
+ * @param provider - the provider route.
+ * @param account - the account key (canonicalized under the lock).
+ * @param expected - the session the caller loaded before acting.
+ * @param operation - `{ kind: 'save', session }` or `{ kind: 'delete' }`.
+ * @param path - store file path.
+ * @returns whether the operation landed.
+ */
+async function compareAndSwapAccount(provider, account, expected, operation, path) {
+    return serialize(path, async () => {
+        const store = await loadStore(path);
+        const entry = store[provider];
+        if (entry === undefined)
+            return false;
+        account = resolveAccount(entry, account);
+        const current = entry.accounts[account];
+        if (current === undefined || !sameStoredSession(current, expected))
+            return false;
+        if (operation.kind === 'save') {
+            const session = operation.session;
+            if (provider === 'codex') {
+                account = reconcileCodexIdentity(entry, session) ?? accountKeyOf('codex', session);
+            }
+            ;
+            store[provider] = {
+                ...entry,
+                default: entry.default ?? account,
+                accounts: { ...entry.accounts, [account]: session },
+            };
+        }
+        else {
+            const accounts = { ...entry.accounts };
+            delete accounts[account];
+            if (Object.keys(accounts).length === 0) {
+                delete store[provider];
+            }
+            else {
+                ;
+                store[provider] = {
+                    ...entry,
+                    ...entry.default === account ? { default: Object.keys(accounts)[0] } : { default: entry.default },
+                    accounts,
+                };
+            }
+        }
+        await writeStore(store, path);
+        return true;
+    });
+}
+/**
+ * Compare-and-swap write of one account's session, executed inside the
+ * store's serialized write chain (`serialize`): the replacement lands only
+ * while the stored credential is still `expected` — the exact session a
+ * token refresh was spending. A logout during the refresh (entry gone) or
+ * a fresh login landing first (different session generation) makes the
+ * compare fail and nothing is written, so a stale refresh can neither
+ * resurrect a logged-out account nor overwrite the newer login. The plain
+ * {@link saveAccountSession} stays unconditional for explicit logins.
+ * @param provider - the provider route.
+ * @param account - the account key (see {@link accountKeyOf}).
+ * @param expected - the session the caller loaded before its refresh.
+ * @param session - the refreshed session to persist on a successful swap.
+ * @param path - store file path; defaults to {@link authFilePath}.
+ * @returns whether the replacement landed.
+ */
+export async function replaceAccountSession(provider, account, expected, session, path = authFilePath()) {
+    assertSessionShape(provider, account, session);
+    return compareAndSwapAccount(provider, account, expected, { kind: 'save', session }, path);
+}
+/**
+ * Conditional delete of one account's session under the same serialized
+ * write chain: the entry is removed only while it is still `expected`.
+ * A re-login that landed after the caller loaded `expected` is a
+ * different session generation and survives; the unconditional
+ * {@link deleteAccountSession} remains the explicit-logout path.
+ * @param provider - the provider route.
+ * @param account - the account key.
+ * @param expected - the session the caller loaded (e.g. the one whose
+ *   refresh token was permanently rejected).
+ * @param path - store file path; defaults to {@link authFilePath}.
+ * @returns whether the session was removed.
+ */
+export async function deleteAccountSessionIfCurrent(provider, account, expected, path = authFilePath()) {
+    return compareAndSwapAccount(provider, account, expected, { kind: 'delete' }, path);
+}
+/**
  * Delete one account's session (logout). Deleting the default moves the badge
  * to the next remaining account.
  * @param provider - the provider route.

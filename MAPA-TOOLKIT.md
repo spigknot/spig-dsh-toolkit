@@ -48,6 +48,16 @@ Rotas por tarefa: [Rotas por tarefa](MAPA-TOOLKIT.md#rotas-por-tarefa).
 - Rotas RPC críticas: `subscriptions-auth.*` (21) · `spig-subagent.*` (2, owner) · `spig-search.*` (2, owner) · `spig-archive.*` (29, owner) · `spig-general.*` (2) · `spig-compaction.*` (3, só `set` owner) · `spig-toolkit.*` (2 + SSE). Cola rápida em §12.
 - Divergências deliberadas: `general-configs/compaction-model.js` legado sem import produtivo; `COMMANDCODE_DEFAULT_MAX_TOKENS` exportada sem consumidor; `clampPromptCacheKey` exportada com cópias locais em Muse/OpenCode; `client/UsageBadgeDisplaySetting.js` em estilo JSX compilado (`jsx-runtime`), destoando do `h()` manual dos demais clients.
 
+## Integridade e concorrência
+
+[Decisões e critérios](docs/INTEGRIDADE-E-CONCORRENCIA.md). Regressões adicionais por área:
+
+- Credenciais: `test/subscriptions-auth-cas.test.mjs` (verificação sob a fila de escrita). Streams: `test/translate-stream-errors-tools.test.mjs` (módulos e host empacotado).
+- Thinking: `test/thinking-bug04-bug05.test.mjs` e `test/thinking-model-switch-dsh.test.mjs` (seleção de pré-passo antes do cabeçalho anterior; `thinkingProvider` explícito antes da seção legada).
+- Arquivo: `test/archive-manager-delete-safety.test.mjs`, `test/archive-manager-pagination-client.test.mjs` e `test/archive-manager-trash-state-client.test.mjs` (reserva durável, Cofre, retomada e escopo). Busca interrompida: `test/search-driver.test.mjs` e `test/search-global.test.mjs`.
+- Modelos: `test/subagent-addressed.test.mjs` (prazo e invalidação durável), `test/compaction-selector-host.test.mjs` (ordem e cancelamento), `test/compaction-recovery-plan.test.mjs` (histórico textual como dados).
+- Persistência e estados: `test/toolkit.test.mjs`, `test/general-configs-persistence.test.mjs` e `test/toolkit-client-lifecycle.test.mjs`.
+
 ## 0. Delta vs revisão anterior (registro histórico; o estado atual está no inventário)
 
 | Área | Mudança |
@@ -97,7 +107,7 @@ Abas e ordens: `subscriptions` (10) · `compaction` (20) · `subagent` (30) · `
 
 Seleção do renderer: `thinkingActive = enabled && active && !conflict`; `loadComponent` passa `Slider` + `ModelSelect` + `{...nativePicker, ...settingsPicker}` apenas para `subagent-selection`/`compaction-selector`; alternar o Thinking descarta fork e módulo em cache para trocar o picker. Locale único `spig-toolkit.subagent-native-model` vive em fork `selector-locale` enquanto qualquer um dos dois estiver ativo.
 
-Status: `refresh()` inicial + `EventSource('/api/spig-toolkit.events')` (com resync no `open`); `setEnabled` aceita resposta mais nova por `revision`/nº de requisição; `getDiagnostics()` compara identidade host×client (`matched|mismatch|unknown`) e exibe aviso de reload.
+Status: `refresh()` inicial + `EventSource('/api/spig-toolkit.events')` (com resync no `open`); `setEnabled` e `refresh` seguem `instanceId` + `revision` (nº de requisição apenas para snapshots legados sem revisão); `getDiagnostics()` compara identidade host×client (`matched|mismatch|unknown`) e exibe aviso de reload.
 
 ## 3. Subscriptions — `src/components/subscriptions.js` + `components/subscriptions/lib/`
 
@@ -279,7 +289,7 @@ As rotas LLM `spig-commandcode` e `spig-opencode` são distintas das rotas dos p
 |---|---|---|
 | `src/client/subagent-model-dialog.js` | `subagentConfirmation`, `applySubagentModels` | Apply to all: confirma e salva a preferência, aplica o principal aos descendentes da raiz ou, em Global, a todos os subagentes sem exigir chat aberto. Inclui arquivados. |
 | `src/components/subagent-selection/switch.js` | `createModelSwitch` | `spig-subagent.switch` (owner; prévia + token; self/children/tree/allChildren/all, nested, archived, from, to). |
-| `src/components/subagent-selection/addressed.js` | `changeAddressedModel` | `model.select` ou `subagent-addressed-selection.json` v1 `{pending:[[id,createdAt,selection]]}` até resume. |
+| `src/components/subagent-selection/addressed.js` | `changeAddressedModel` | `model.select` ou `subagent-addressed-selection.json` v2 `{pending:[[id,createdAt,{selection,base,baseKnown,superseded}]]}` até resume; leitura v1, invalidação antes de nova escolha live. |
 
 Provas: `test/subagent-addressed.test.mjs`, `test/subagent-addressed-dsh.test.mjs`, `test/subagent-model-dialog.test.mjs`.
 
@@ -329,7 +339,7 @@ Provas: `test/subagent-addressed.test.mjs`, `test/subagent-addressed-dsh.test.mj
 | Arquivo | Exports | Função |
 |---|---|---|
 | `src/components/general-configs.js` | `generalConfigsComponent` (`generalApiVersion: 2`) | Descritor do menu geral; declara a geração 2 (supervisor) e registra o RPC. |
-| `src/components/general-configs/store.js` | `DEFAULT_GENERAL_CONFIGS` (`sidebarBottom.settingsGear:false`), `defaultGeneralConfigsPath`, `GeneralConfigsStore` | JSON `{version,settings}` com allowlist de `sidebarBottom.settingsGear`; merge na fila + persist-then-publish. |
+| `src/components/general-configs/store.js` | `DEFAULT_GENERAL_CONFIGS` (`sidebarBottom.settingsGear:false`), `defaultGeneralConfigsPath`, `GeneralConfigsStore` | JSON `{version,settings}` com allowlist de `sidebarBottom.settingsGear`; merge na fila + persist-then-publish; falha de leitura, envelope inválido ou versão futura bloqueia escrita até nova carga válida. |
 | `src/components/general-configs/rpc.js` | `GENERAL_RPC_PREFIX` (`spig-general.`), `GENERAL_RPC_ENDPOINTS` (`get`,`update`), `dispatchGeneralRpc`, `registerGeneralRpc` | `POST /api/spig-general.get/update` (sem gate owner). |
 | `src/components/general-configs/compaction-model.js` | `COMPACTION_SCOPES`, `COMPACTION_EFFORTS`, `CompactionModelStore`, `installCompactionRouting`, `summaryChunkBudget` | **Legado**: nenhum import produtivo em `src/`; só `test/compaction-model.test.mjs`, `scripts/check.mjs` e docs. |
 | `src/client/general-configs-client.js` | `createGeneralConfigsClient` → `{name,inject,mountInToolkit,apply}` | Só a engrenagem: registro único em `settings.launcher` com `priority:-100` (sombreia o AccountMenu nativo). Sem página e sem toggle; a preferência `settingsGear` segue no store/RPC mas a UI não a consulta. |
@@ -355,11 +365,11 @@ Provas: `test/subagent-addressed.test.mjs`, `test/subagent-addressed-dsh.test.mj
 | Arquivo | Exports | Função |
 |---|---|---|
 | `src/core/registry.js` | `createComponentRegistry(components)` → `{list,get,has,defaults}` | Registro puro; valida id único e deriva defaults de `defaultEnabled !== false`. |
-| `src/core/state-store.js` | `ComponentStateStore`, `defaultStatePath` | `components.json` (`{version,components}`), persist-then-publish com tmp+rename; ignora versão mais nova. |
-| `src/core/lifecycle.js` | `ToolkitComponentManager` (`mountEnabled`, `setEnabled`, `status`, `statusOf`, `subscribe`, `disposeAll`) | Monta cada componente em fork Cordis isolado, cacheia conflito, serializa mudanças, emite snapshot (revision) e classifica estado `disabled/conflict/failed/active/waiting`. |
-| `src/core/conflict-detector.js` | `detectLegacyConflict(ctx, component)` | Bloqueia mount duplicado se um plugin legado de `legacyPluginNames` estiver ativo. |
+| `src/core/state-store.js` | `ComponentStateStore`, `defaultStatePath` | `components.json` (`{version,components}`), persist-then-publish com tmp+rename; bloqueia gravação após falha de leitura, corrupção ou versão futura. |
+| `src/core/lifecycle.js` | `ToolkitComponentManager` (`mountEnabled`, `setEnabled`, `status`, `statusOf`, `subscribe`, `disposeAll`) | Monta cada componente em fork Cordis isolado, cacheia conflito, serializa mudanças, emite snapshot (`instanceId`, `revision`, `identity`, `components`) e classifica estado `disabled/conflict/failed/active/waiting`. |
+| `src/core/conflict-detector.js` | `enabledBundles(ctx, signal)`, `detectLegacyConflict(ctx, component, bundles)` | Detecta o runtime Cordis pelo nome e lê os módulos ativos via `listPlugins()` (fallback `listBundles()`) antes da montagem, nunca em `status()`. |
 | `src/core/rpc.js` | `TOOLKIT_RPC_PREFIX`, `TOOLKIT_RPC_ENDPOINTS` (`status`,`setComponent`), `dispatchToolkitRpc`, `registerToolkitRpc` | `POST /api/spig-toolkit.status|setComponent` + `GET /api/spig-toolkit.events` (SSE), no envelope `client-request/rpcId`. |
-| `src/core/trash-registry.js` | `TRASH_FORMAT`, `PURGE_TOKEN_TTL_MS` (2 min), `TrashError`, `defaultTrashPath`, `defaultSafePath`, `readHiddenSessionIds`, `TrashStore`, `peekPurgeToken` | Backing store de **Trash e Safe**: `archive-trash.json`/`archive-safe.json`, append-only, sem apagar bytes; cache por mtime; Safe recusa `preparePurge`/`confirmPurge`; `peekPurgeToken` valida o token sem consumir (fluxo purge-físico). |
+| `src/core/trash-registry.js` | `TRASH_FORMAT`, `PURGE_TOKEN_TTL_MS` (2 min), `TrashError`, `defaultTrashPath`, `defaultSafePath`, `readHiddenSessionIds`, `TrashStore`, `peekPurgeToken` | Lixeira e Cofre: `archive-trash.json`/`archive-safe.json` v2 (lê v1); cache por mtime; Cofre sem purge. `beginPurge` consome o token e persiste `purging` antes da exclusão. `completePurge` finaliza; `abortPurge` só após recusa sem remoções. Uma reserva interrompida exige nova confirmação. |
 | `src/core/build-identity.js` | `computeBuildIdentity`, `compareBuildIdentity`, `getDefaultBuildIdentity` | SHA-256 (16 hex) de `package.json` + `lib/index.js` + patches + `src/**` + `components/**`, excluindo `lib/client.js` (evita hash circular). |
 
 ## 11. Scripts, locale, docs, testes, CI
@@ -373,6 +383,7 @@ Provas: `test/subagent-addressed.test.mjs`, `test/subagent-addressed-dsh.test.mj
 | `test/check-map.test.mjs` | Fixtures do gate de inventário: colisão de basename na mesma área, arquivo removido ainda citado, duplicata de linha e escopo declarado. |
 | `test/code-map.test.mjs` | Fixtures do gate de rotas/espelho: id duplicado, destino morto, âncora no destino e bloco divergente do `AGENTS.md`. |
 | `scripts/safe-worktree-remove.mjs` (`findLinks`, `findEscapingLinks`, `removeTreeSafely`, `isRegisteredWorktree`) | Removedor guardado de worktrees: recusa caminho fora de `git worktree list` ou checkout principal (exit 2); sem `--force` bloqueia listando `path -> alvo`; com `--force` desfaz só o link (`unlink`/`rmdirSync` no reparse point, nunca o conteúdo) e então remove + `prune`. Exit 0 removido, 1 uso/IO, 2 recusa. |
+| `docs/INTEGRIDADE-E-CONCORRENCIA.md` | Decisões de persistência, concorrência, recuperação e compatibilidade após a auditoria. |
 | `scripts/run-tests.mjs` | Wrapper `node --test`: todos os `test/*.test.mjs`, arquivos focados, ou gate `DSH_STRICT_INTEGRATION=1` (rejeita skip/TODO). |
 | `scripts/strict-integration.mjs` + `scripts/strict-integration-reporter.mjs` | Roda testes dentro do DSH instalado (Electron via ASAR) e reporta TAP por arquivo. |
 | `scripts/diagnose-antigravity.mjs` + `scripts/antigravity-live-parity.mjs` | Resumo read-only do journal + fingerprints; `--check-live` → `0` paridade, `1` drift, `2` unknown/inativo. |

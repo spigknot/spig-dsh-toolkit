@@ -41,6 +41,32 @@ function headerKey(sessionId, createdAt) {
   return `${sessionId}\0${createdAt}`;
 }
 
+/** Race a promise against an AbortSignal: a callee that ignores the signal can neither hang the caller nor write late. */
+async function awaitWithSignal(promise, signal) {
+  if (!signal) return promise;
+  signal.throwIfAborted();
+  let onAbort;
+  const guard = new Promise((_, reject) => {
+    onAbort = () => reject(signal.reason ?? new Error("Aborted."));
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  const tracked = Promise.resolve(promise).then(
+    (value) => ({ settled: "value", value }),
+    (error) => ({ settled: "error", error }),
+  );
+  try {
+    const raced = await Promise.race([tracked, guard.then(() => ({ settled: "aborted" }))]);
+    if (raced.settled === "aborted") {
+      signal.throwIfAborted();
+      throw signal.reason ?? new Error("Aborted.");
+    }
+    if (raced.settled === "error") throw raced.error;
+    return raced.value;
+  } finally {
+    signal.removeEventListener?.("abort", onAbort);
+  }
+}
+
 function normalizeTarget(target) {
   if (!target || typeof target !== "object" || !nonBlank(target.sessionId) || !validCreatedAt(target.createdAt)) {
     throw new AddressedModelError("bad-request", "Expected a session id and its header createdAt.");
@@ -63,6 +89,141 @@ function normalizeExplicitSelection(value) {
   return selection;
 }
 
+function sameNullableSelection(a, b) {
+  if (a === null || a === undefined) return b === null || b === undefined;
+  return sameSelection(a, b);
+}
+
+/** Parse one stored row: a v1 plain selection or a v2 envelope. */
+function parsePendingRow(raw) {
+  const isEnvelope = raw !== null && typeof raw === "object" && !Array.isArray(raw)
+    && Object.hasOwn(raw, "selection");
+  if (!isEnvelope) {
+    return { selection: normalizeExplicitSelection(raw), base: null, baseKnown: false, superseded: false };
+  }
+  const allowed = new Set(["selection", "base", "baseKnown", "superseded"]);
+  if (Object.keys(raw).some((field) => !allowed.has(field))) {
+    throw new Error("Invalid addressed pending record.");
+  }
+  const baseKnown = raw.baseKnown === true;
+  const base = baseKnown && raw.base !== null && raw.base !== undefined
+    ? normalizeExplicitSelection(raw.base)
+    : null;
+  return {
+    selection: normalizeExplicitSelection(raw.selection),
+    base,
+    baseKnown,
+    superseded: raw.superseded === true,
+  };
+}
+
+/**
+ * Read the full pending row through the narrowest store surface available.
+ * Real stores expose `getPendingEntry`; plain fakes only get `getPending`,
+ * which maps to a baseline-less live row. Throws when the store is
+ * unreadable so callers can refuse rather than guess.
+ */
+function readPendingEntry(pending, target) {
+  if (typeof pending?.getPendingEntry === "function") {
+    const entry = pending.getPendingEntry(target.sessionId, target.createdAt);
+    if (entry) return entry;
+  }
+  const selection = typeof pending?.getPending === "function"
+    ? pending.getPending(target.sessionId, target.createdAt)
+    : null;
+  return selection
+    ? { selection: { ...selection }, base: null, baseKnown: false, superseded: false }
+    : null;
+}
+
+/** Remove the row; true only when no row remains afterwards (a tombstone still counts as a remaining row). */
+async function clearPendingRow(pending, target, signal) {
+  let removed = false;
+  try {
+    removed = await pending.clearPending(target, signal) === true;
+  } catch {
+    removed = false;
+  }
+  if (removed) return true;
+  try {
+    return readPendingEntry(pending, target) === null;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Durably neutralize any live pending row for this target: delete it, or —
+ * when deletion keeps failing — write the superseded tombstone. Returns true
+ * only when no live (applicable) row remains. This is the write the live
+ * apply path requires before selecting (BUG-15): without it across process
+ * restarts, a leftover parked choice could be re-applied over newer picks.
+ */
+async function neutralizePending(pending, target, signal) {
+  const entry = readPendingEntry(pending, target);
+  if (!entry || entry.superseded) return true;
+  if (await clearPendingRow(pending, target, signal)) return true;
+  let current = null;
+  try {
+    current = readPendingEntry(pending, target);
+  } catch {
+    return false;
+  }
+  if (!current || current.superseded) return true;
+  if (typeof pending.supersedePending === "function") {
+    let done = false;
+    try {
+      done = await pending.supersedePending(target, current.selection, signal) === true;
+    } catch {
+      done = false;
+    }
+    if (done) {
+      try {
+        const final = readPendingEntry(pending, target);
+        if (!final || final.superseded) return true;
+      } catch {
+        return false;
+      }
+    }
+  }
+  return false;
+}
+
+/** Best-effort durable retirement of a stale row on resume; returns true only when no row remains. */
+async function retireStalePending(pending, target, signal) {
+  if (await clearPendingRow(pending, target, signal)) return true;
+  let entry = null;
+  try {
+    entry = readPendingEntry(pending, target);
+  } catch {
+    return false;
+  }
+  if (!entry) return true;
+  if (!entry.superseded && typeof pending.supersedePending === "function") {
+    try {
+      await pending.supersedePending(target, entry.selection, signal);
+    } catch {
+      // Baseline/tombstone checks on the next resume still protect the model.
+    }
+  }
+  return false;
+}
+
+/*
+ * Durable sidecar of model choices parked for cold Sessions, keyed by
+ * id+createdAt. Only committed values are observable.
+ *
+ * On-disk format: document version 2; each row is
+ * `[sessionId, createdAt, { selection, base, baseKnown, superseded }]`.
+ * `base` is the durable recorded selection observed when the choice was
+ * parked (the baseline): on resume the parked choice may only land while the
+ * recorded selection still equals that baseline (or already equals the parked
+ * selection). `superseded` is a durable tombstone: the row is a leftover of a
+ * choice that already landed (or was replaced) and must never be applied.
+ * Version 1 rows (`[sessionId, createdAt, selection]`) still load, with
+ * `baseKnown: false` and `superseded: false`.
+ */
+
 /** Durable sidecar of model choices parked for cold Sessions, keyed by id+createdAt. Only committed values are observable. */
 export class AddressedPendingStore {
   #rows;
@@ -82,7 +243,7 @@ export class AddressedPendingStore {
       throw error;
     }
     const document = JSON.parse(text.replace(/^\uFEFF/, ""));
-    if (document?.version !== 1 || !Array.isArray(document.pending)) {
+    if ((document?.version !== 1 && document?.version !== 2) || !Array.isArray(document.pending)) {
       throw new Error("Unsupported addressed subagent selection document.");
     }
     const rows = new Map();
@@ -92,30 +253,82 @@ export class AddressedPendingStore {
       if (!nonBlank(sessionId) || !validCreatedAt(createdAt)) throw new Error("Invalid addressed pending record.");
       const key = headerKey(sessionId, createdAt);
       if (rows.has(key)) throw new Error("Duplicate addressed pending record.");
-      rows.set(key, normalizeExplicitSelection(raw));
+      rows.set(key, parsePendingRow(raw));
     }
     return rows;
   }
 
   getPending(sessionId, createdAt) {
     if (!nonBlank(sessionId) || !validCreatedAt(createdAt)) return null;
-    const recorded = this.#rows.get(headerKey(sessionId, createdAt));
-    return recorded === undefined ? null : { ...recorded };
+    const row = this.#rows.get(headerKey(sessionId, createdAt));
+    return row === undefined || row.superseded ? null : { ...row.selection };
   }
 
-  async setPending(target, value, signal) {
+  /** Detached full row (including tombstone/baseline metadata), or null when absent. */
+  getPendingEntry(sessionId, createdAt) {
+    if (!nonBlank(sessionId) || !validCreatedAt(createdAt)) return null;
+    const row = this.#rows.get(headerKey(sessionId, createdAt));
+    if (row === undefined) return null;
+    return {
+      selection: { ...row.selection },
+      base: row.base === null ? null : { ...row.base },
+      baseKnown: row.baseKnown,
+      superseded: row.superseded,
+    };
+  }
+
+  /**
+   * Park a choice. `baseSelection` (4th argument) records the durable
+   * recorded selection observed at park time: pass a selection, explicit
+   * `null` for "known to have none", or omit it (`undefined`) for "unknown"
+   * (legacy rows). A re-park overwrites any previous row, including a
+   * superseded tombstone: it is a fresh explicit intent.
+   */
+  async setPending(target, value, signal, baseSelection) {
     const { sessionId, createdAt } = normalizeTarget(target);
     const selection = normalizeExplicitSelection(value);
+    const baseKnown = baseSelection !== undefined;
+    const base = baseKnown && baseSelection !== null ? normalizeExplicitSelection(baseSelection) : null;
+    const key = headerKey(sessionId, createdAt);
+    return this.#enqueue(async () => {
+      signal?.throwIfAborted();
+      const row = { selection, base, baseKnown, superseded: false };
+      const previous = this.#rows.get(key);
+      if (previous && !previous.superseded && sameSelection(previous.selection, selection)
+        && previous.baseKnown === baseKnown && sameNullableSelection(previous.base, base)) {
+        return { ...previous.selection };
+      }
+      const rows = new Map(this.#rows);
+      rows.set(key, row);
+      await this.#persist(rows, signal);
+      this.#rows = rows;
+      return { ...selection };
+    });
+  }
+
+  /**
+   * Durably tombstone the parked row for this target (optionally only when it
+   * still holds `expectedSelection`). A superseded row is never applied
+   * again, including after a process restart or a later external model
+   * change. Returns true when the row is superseded afterwards.
+   */
+  async supersedePending(target, expectedSelection, signal) {
+    const { sessionId, createdAt } = normalizeTarget(target);
+    const expected = expectedSelection === undefined || expectedSelection === null
+      ? null
+      : normalizeExplicitSelection(expectedSelection);
     const key = headerKey(sessionId, createdAt);
     return this.#enqueue(async () => {
       signal?.throwIfAborted();
       const previous = this.#rows.get(key);
-      if (previous && sameSelection(previous, selection)) return { ...previous };
+      if (previous === undefined) return false;
+      if (expected !== null && !sameSelection(previous.selection, expected)) return false;
+      if (previous.superseded) return true;
       const rows = new Map(this.#rows);
-      rows.set(key, selection);
+      rows.set(key, { ...previous, superseded: true });
       await this.#persist(rows, signal);
       this.#rows = rows;
-      return { ...selection };
+      return true;
     });
   }
 
@@ -143,11 +356,16 @@ export class AddressedPendingStore {
     await mkdir(dirname(this.filePath), { recursive: true });
     const temp = `${this.filePath}.${randomUUID()}.tmp`;
     try {
-      const pending = [...rows.entries()].map(([key, selection]) => {
+      const pending = [...rows.entries()].map(([key, row]) => {
         const sep = key.indexOf("\0");
-        return [key.slice(0, sep), Number(key.slice(sep + 1)), selection];
+        return [key.slice(0, sep), Number(key.slice(sep + 1)), {
+          selection: row.selection,
+          base: row.base,
+          baseKnown: row.baseKnown,
+          superseded: row.superseded,
+        }];
       });
-      await writeFile(temp, JSON.stringify({ version: 1, pending }) + "\n", { mode: 0o600, flag: "wx" });
+      await writeFile(temp, JSON.stringify({ version: 2, pending }) + "\n", { mode: 0o600, flag: "wx" });
       signal?.throwIfAborted();
       await rename(temp, this.filePath);
     } catch (error) {
@@ -161,7 +379,7 @@ async function validateRoute(llm, selection, signal) {
   signal?.throwIfAborted();
   try {
     if (typeof llm?.listModels === "function") {
-      const models = await llm.listModels(selection.provider);
+      const models = await awaitWithSignal(Promise.resolve().then(() => llm.listModels(selection.provider)), signal);
       signal?.throwIfAborted();
       if (!Array.isArray(models) || !models.some((model) => model?.id === selection.model)) {
         throw new AddressedModelError("model-unavailable", "The selected model is not advertised by its provider. Choose another model.");
@@ -170,7 +388,7 @@ async function validateRoute(llm, selection, signal) {
     if (typeof llm?.resolveCallConfig !== "function") {
       throw new AddressedModelError("route-invalid", "Model validation is unavailable. Retry or choose another model.");
     }
-    await llm.resolveCallConfig({ ...selection }, signal);
+    await awaitWithSignal(Promise.resolve().then(() => llm.resolveCallConfig({ ...selection }, signal)), signal);
     signal?.throwIfAborted();
   } catch (error) {
     signal?.throwIfAborted();
@@ -192,7 +410,7 @@ export async function changeAddressedModel(deps, sessionId, selectionInput, sign
     throw new AddressedModelError("bad-request", "Expected a session id.");
   }
   const selection = normalizeExplicitSelection(selectionInput);
-  const { llm, agents, pending, readHeader } = deps ?? {};
+  const { llm, agents, pending, readHeader, readSelection } = deps ?? {};
   if (!deps.validated) await validateRoute(llm, selection, signal);
   signal?.throwIfAborted();
 
@@ -224,7 +442,31 @@ export async function changeAddressedModel(deps, sessionId, selectionInput, sign
     throw new AddressedModelError("session-invalid", "The session header has no valid createdAt.");
   }
   const createdAt = header.createdAt;
-  await pending.setPending({ sessionId, createdAt }, selection, signal);
+  // Capture the durable baseline as late as possible: the selection the
+  // session log currently records, excluding any parked sidecar choice. On
+  // resume the parked intent may only land while the recorded selection
+  // still equals this baseline (BUG-15). Without a reader the parked row is
+  // baseline-less (legacy semantics).
+  let baseSelection;
+  if (typeof readSelection === "function") {
+    try {
+      const observed = await readSelection(sessionId, signal);
+      if (observed === null) {
+        baseSelection = null;
+      } else if (observed !== undefined) {
+        try {
+          baseSelection = normalizeSelection(observed);
+        } catch {
+          baseSelection = undefined;
+        }
+      }
+    } catch (error) {
+      signal?.throwIfAborted();
+      baseSelection = undefined;
+    }
+  }
+  signal?.throwIfAborted();
+  await pending.setPending({ sessionId, createdAt }, selection, signal, baseSelection);
   // A resume can also run after the header check but before rename publishes the row.
   const resumed = agents?.get?.(sessionId);
   if (resumed?.session.header.createdAt === createdAt && pending.getPending(sessionId, createdAt)) {
@@ -252,40 +494,52 @@ export async function applyPendingOnCreated(deps, event) {
   if (typeof agent.model?.select !== "function") return { applied: false, reason: "no-model" };
   const pending = deps?.pending;
   if (!pending || typeof pending.getPending !== "function") return { applied: false, reason: "no-pending-store" };
-  let selection;
+  const target = { sessionId, createdAt };
+  let entry;
   try {
-    selection = pending.getPending(sessionId, createdAt);
+    entry = readPendingEntry(pending, target);
   } catch {
     return { applied: false, reason: "pending-unreadable" };
   }
-  if (!selection) return { applied: false, reason: "none" };
+  if (!entry) return { applied: false, reason: "none" };
+  if (entry.superseded) {
+    // Durable tombstone: a leftover whose intent already landed or was
+    // replaced. Never apply it; retire the row and leave the model alone.
+    const pendingCleared = await retireStalePending(pending, target, signal);
+    return { applied: false, reason: "superseded", pendingCleared };
+  }
+  const selection = entry.selection;
   let previous = null;
-  try {
-    previous = detach(typeof agent.model.current === "function" ? agent.model.current() : null);
-  } catch {
-    previous = null;
+  // The baseline check is only meaningful when the recorded selection can
+  // actually be read; without a readable current() there is no proof of
+  // staleness and the parked intent applies (legacy fallback).
+  let currentKnown = typeof agent.model.current === "function";
+  if (currentKnown) {
+    try {
+      previous = detach(agent.model.current() ?? null);
+    } catch {
+      currentKnown = false;
+      previous = null;
+    }
+  }
+  if (entry.baseKnown && currentKnown
+    && !sameNullableSelection(previous, entry.base)
+    && !sameNullableSelection(previous, selection)) {
+    // The recorded selection moved after this choice was parked (an external
+    // pick or a live apply landed since): the parked intent is stale. This
+    // baseline check is itself restart-safe — the baseline lives in the
+    // sidecar and the current selection in the durable session log — even
+    // if retiring the row below cannot write right now.
+    const pendingCleared = await retireStalePending(pending, target, signal);
+    return { applied: false, reason: "superseded", pendingCleared };
   }
   try {
     agent.model.select({ ...selection });
   } catch {
     return { applied: false, reason: "select-failed" };
   }
-  const pendingCleared = await clearPendingBestEffort(pending, { sessionId, createdAt }, signal);
+  const pendingCleared = await clearPendingRow(pending, target, signal);
   return { applied: true, sessionId, createdAt, selection: { ...selection }, previous, pendingCleared };
-}
-
-async function clearPendingBestEffort(pending, target, signal) {
-  try {
-    if (await pending.clearPending(target, signal) === true) return true;
-  } catch {
-    // Fall through: the durable model.selection already landed, so a stuck
-    // sidecar entry is harmless (reapplying it later is a select() no-op).
-  }
-  try {
-    return pending.getPending(target.sessionId, target.createdAt) === null;
-  } catch {
-    return false;
-  }
 }
 
 async function applyLive(deps, live, selection, signal) {
@@ -297,15 +551,40 @@ async function applyLive(deps, live, selection, signal) {
   if (typeof live.model?.select !== "function") {
     throw new AddressedModelError("session-unsupported", "This session has no live model selection.");
   }
-  // No await between resolving the live Agent and this synchronous select:
-  // the Agent appends the durable event and folds it before returning.
+  deps.checkLive?.(live);
+  // BUG-15: a real parked intent for this session must be durably retired
+  // (deleted or tombstoned) BEFORE the live selection lands. If that write
+  // cannot be made durable, refuse the operation instead of selecting: a
+  // leftover row would otherwise survive a restart and be re-applied over
+  // this newer choice on a later resume. The baseline stored in the row is
+  // the second line of defense if a newer park races in afterwards.
+  if (pending && createdAt !== null) {
+    let neutralized;
+    try {
+      neutralized = await neutralizePending(pending, { sessionId, createdAt }, signal);
+    } catch (error) {
+      signal?.throwIfAborted();
+      throw new AddressedModelError(
+        "pending-invalidation-failed",
+        "A previous parked model choice could not be retired durably; the live selection was not changed. Retry the change.",
+      );
+    }
+    if (!neutralized) {
+      throw new AddressedModelError(
+        "pending-invalidation-failed",
+        "A previous parked model choice could not be retired durably; the live selection was not changed. Retry the change.",
+      );
+    }
+  }
+  // Re-check synchronously right before selecting: the durable retire above
+  // awaited, and the Agent appends the durable event and folds it before
+  // returning, so no await may separate this check from the select.
   deps.checkLive?.(live);
   live.model.select({ ...selection });
   // No throwIfAborted after this point: the durable event already landed, so an
-  // abort that arrives during the synchronous select cannot undo it. A stuck
-  // sidecar entry is reported through pendingCleared instead.
+  // abort that arrives during the synchronous select cannot undo it.
   const pendingCleared = pending && createdAt !== null
-    ? await clearPendingBestEffort(pending, { sessionId, createdAt }, signal)
+    ? await clearPendingRow(pending, { sessionId, createdAt }, signal)
     : true;
   return { sessionId, createdAt, selection: { ...selection }, previous, applied: "live", pendingCleared };
 }

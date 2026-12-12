@@ -1,6 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { normalizeSelection } from './store.js';
 import { AddressedModelError, changeAddressedModel } from './addressed.js';
+import { linkedController, awaitWithAbort, RESOLVE_TIMEOUT_MS } from '../route-attempt.js';
 
 const scopes = ['self', 'children', 'tree', 'allChildren', 'all'];
 const fields = ['sessionId', 'scope', 'nested', 'archived', 'from', 'to', 'token'];
@@ -67,12 +68,42 @@ export function createModelSwitch(ctx, pending, validate) {
         return state?.pending ?? state?.lastUsed ?? null;
       }, signal);
     }
+    // Durable recorded selection excluding the parked sidecar choice: the
+    // baseline a cold park is validated against on resume (BUG-15).
+    async function durableCurrent(header) {
+      const agent = agents.get(header.id);
+      if (agent) return agent.model.current() ?? null;
+      return query.inspectSession(header.id, session => {
+        const state = ctx.get('sessionProjections').snapshot(session, ['modelSelection']).values.modelSelection;
+        return state?.pending ?? state?.lastUsed ?? null;
+      }, signal);
+    }
     let to = opts.to;
     if (!to) {
       const parent = anchor.origin === 'subagent' && headers.get(anchor.parentSession);
       if (!parent || !(to = await current(parent))) throw new AddressedModelError('parent-unavailable', 'No parent model to copy.');
     }
-    if (input.token !== undefined) await validate(to, signal);
+    if (input.token !== undefined) {
+      // BUG-09: bound the apply-time validation by both the caller's abort and
+      // the shared resolve deadline. An adapter that ignores its signal must
+      // not hang this task forever: the queue chains on this task, so a stuck
+      // validation would block every later switch. The raced call may finish
+      // read-only in the background, but the throw below (and the aborted
+      // check before any apply) guarantees it can never write late.
+      const attempt = linkedController(signal, RESOLVE_TIMEOUT_MS);
+      try {
+        await awaitWithAbort(Promise.resolve().then(() => validate(to, attempt.signal)), attempt.signal, signal);
+      } catch (error) {
+        if (error?.code === 'user-abort') signal.throwIfAborted();
+        if (error?.code === 'timeout') {
+          throw new AddressedModelError('timeout', 'Model validation timed out. Preview again before applying.');
+        }
+        throw error;
+      } finally {
+        attempt.dispose();
+      }
+      signal.throwIfAborted();
+    }
     let matched = 0, skipped = 0;
     const targets = [];
     for (const header of headers.values()) {
@@ -101,6 +132,15 @@ export function createModelSwitch(ctx, pending, validate) {
       try {
         const result = await changeAddressedModel({ agents, pending, validated: true,
           readHeader: id => headers.get(id),
+          readSelection: async (id) => {
+            const header = headers.get(id);
+            if (!header) return undefined;
+            try {
+              return await durableCurrent(header);
+            } catch {
+              return undefined;
+            }
+          },
           checkLive(agent) {
             if (agent.session.header.createdAt !== target.createdAt || !same(agent.model.current(), target.before)) stale();
           },
