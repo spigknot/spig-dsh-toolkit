@@ -25,6 +25,8 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
       sessionSearchDescription: "Search message content across sessions and find text in the current conversation.",
       archiveManagerTitle: "Archive Manager",
       archiveManagerDescription: "Search archived conversations by project, unarchive, or hide them in a simulated trash.",
+      mobileTitle: "Mobile",
+      mobileDescription: "Mobile-friendly web UI, response compression, session deletion, and native file transfer.",
       active: "Active",
       disabled: "Disabled",
       conflict: "Conflict",
@@ -52,6 +54,8 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
       sessionSearchDescription: "Busca no conteúdo das sessões e adiciona uma lupa na conversa atual.",
       archiveManagerTitle: "Gerenciador de Arquivadas",
       archiveManagerDescription: "Busque conversas arquivadas por projeto, desarquive ou oculte na lixeira simulada.",
+      mobileTitle: "Mobile",
+      mobileDescription: "Mobile-friendly web UI, response compression, session deletion, and native file transfer.",
       active: "Ativo",
       disabled: "Desativado",
       conflict: "Conflito",
@@ -201,7 +205,7 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
     }, [controller]);
 
     const textFor = (component, field) => {
-      const prefix = { "session-search": "sessionSearch", "subagent-selection": "subagentSelection", "general-configs": "generalConfigs", "archive-manager": "archiveManager", "compaction-selector": "compactionSelector" }[component.id];
+      const prefix = { "session-search": "sessionSearch", "subagent-selection": "subagentSelection", "general-configs": "generalConfigs", "archive-manager": "archiveManager", "compaction-selector": "compactionSelector", "mobile": "mobile" }[component.id];
       return prefix ? t(prefix + (field === "title" ? "Title" : "Description")) : component[field];
     };
     const allDisabled = components.length > 0 && components.every((c) => !c.enabled);

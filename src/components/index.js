@@ -6,6 +6,7 @@ import { thinkingProviderComponent } from "./thinking-provider.js";
 import { generalConfigsComponent } from './general-configs.js';
 import { subagentSelectionComponent } from './subagent-selection.js';
 import { archiveManagerComponent } from './archive-manager.js';
+import { mobileComponent } from './mobile.js';
 
 /** Every feature is owned by a separately disposable component. */
 export const DEFAULT_COMPONENTS = [
@@ -16,4 +17,5 @@ export const DEFAULT_COMPONENTS = [
   subagentSelectionComponent,
   archiveManagerComponent,
   compactionSelectorComponent,
+  mobileComponent,
 ];

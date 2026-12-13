@@ -28,6 +28,8 @@ spig-dsh-toolkit/
 │   │   ├── general-configs/        # Preferências da barra lateral e RPC /api/spig-general.* (get/update)
 │   │   ├── compaction-selector.js  # Definição do componente Compaction Selector
 │   │   ├── compaction-selector/    # Preferência do resumidor, fallback, roteamento, RPC e dimensionamento do recovery
+│   │   ├── mobile.js               # Definição do componente Mobile (8º componente)
+│   │   ├── mobile/                 # Runtime host: compressão de resposta, deleção de sessão, transferência de arquivos
 │   │   └── subagent-selection/     # Seleção de modelo/esforço por sessão raiz (runtime.js, store.js, rpc.js, bridge.js)
 │   └── client/
 │       ├── toolkit-client.js       # UI de Settings + Plugins detail (plugins.bundle.config) + orquestrador
@@ -35,7 +37,9 @@ spig-dsh-toolkit/
 │       ├── subagent-selection-client.js # Preferência da sessão raiz; mutações nunca vão ao composer
 │       ├── session-search-client.js # Ciclo de vida independente; search-global, search-driver, search-find
 │       ├── general-configs-client.js # Engrenagem e Sidebar Bottom (sem compactação, sem busca)
-│       └── compaction-selector-client.js # Seletor de resumidor com fallback e aviso por sessão
+│       ├── compaction-selector-client.js # Seletor de resumidor com fallback e aviso por sessão
+│       ├── mobile-client.js        # UI mobile autocontida (scoped-factory de scripts/build.mjs)
+│       └── mobile/                 # locales, styles-{base,layout,compat,misc}, platform, core, components, effects-{shell,gestures,composer,compat}
 ├── components/                     # Runtime encapsulado dos componentes integrados
 │   ├── subscriptions/
 │   └── thinking-provider/
@@ -90,7 +94,7 @@ spig-dsh-toolkit/
 
 ### Lista única em Plugins → Installed
 
-O registro contém cinco IDs: `subscriptions`, `thinking-provider`, `session-search`, `general-configs` e `subagent-selection`. O host principal conserva apenas persistência, estado e RPC de controle. Com todos desligados, a ponte de presets só encaminha ao DSH; nenhum seletor, índice de busca, engrenagem ou adaptador do Toolkit precisa ficar ativo.
+O registro contém oito IDs: `subscriptions`, `thinking-provider`, `session-search`, `general-configs`, `subagent-selection`, `archive-manager`, `compaction-selector` e `mobile`. O host principal conserva apenas persistência, estado e RPC de controle. Com todos desligados, a ponte de presets só encaminha ao DSH; nenhum seletor, índice de busca, engrenagem ou adaptador do Toolkit precisa ficar ativo.
 
 O DSH também desenha as entradas do Loader na página Installed. Há apenas uma entrada do Toolkit, a do orquestrador; o provedor de busca não é mais uma entrada do pacote. Na página saudável, com a lista de controles disponível, uma regra local oculta apenas a linha redundante. Mudanças no formato do DSH, estados de falha ou diagnósticos deixam a seção nativa visível para recuperação. Nenhuma regra é aplicada a outro pacote.
 
@@ -130,6 +134,17 @@ Detalhes de design em [docs/SUBAGENT-MODEL-DESIGN.md](SUBAGENT-MODEL-DESIGN.md).
 - **RPC restrita ao owner (`rpc.js`)**: registra as rotas Fetch exatas `POST /api/spig-subagent.get` e `POST /api/spig-subagent.set`, re-admitindo a requisição para exigir `peer === connection.browserPeer` e `principal.kind === "owner"` (sem ferramenta model-facing e sem interceptar `/api`).
 - **Overlay de presets (`subagent-presets.patch.yml` + `scripts/subagent-presets.mjs`)**: como o DSH aplica overrides apenas em declarações completas de preset, `scripts/subagent-presets.mjs` gera o patch dos presets `standard`, `ptc` e `cordis` a partir do `@deepseek-ai/dsh-web-app` instalado (nunca editar manualmente), isolando `subagents` apenas no subgrupo `spig-subagent-routing` com `spig-dsh-toolkit/subagent-routing` (`bridge.js`), `tool-subagent`, `tool-subagent-fork` e `workflow-ptc`. A ponte delega ao serviço nativo quando o seletor não está montado.
 - **Client (`src/client/toolkit-client.js` + `src/client/subagent-selection-client.js`)**: o orquestrador instancia a factory do `thinking-provider` uma única vez, compartilha o componente `Slider` (`placement: "in-flow"`) e `mountSelectorLocale(ctx)` na aba **Settings → Seleção de subagentes**, evita registro duplicado de locale com `sharedLocale` quando o componente opcional `thinking-provider` monta o slider no composer, e lê o catálogo vivo do chat em modo somente-leitura (`directoryFor(sessionId)` / fallback `remote.session.modelCatalog()`).
+
+## Mobile — UI mobile, compressão, deleção e transferência (8º componente)
+
+O componente `mobile` (`src/components/mobile.js`, `defaultEnabled:true`, `settingsSectionId:null`, legado `dsh-web-mobile`) é o oitavo componente do `spig-dsh-toolkit`: não tem aba em Settings — só o toggle em Plugins → Installed — e desligá-lo desmonta, no mesmo fork Cordis, a compressão, a rota de deleção, a transferência de arquivos e a UI mobile.
+
+- **Host (`src/components/mobile/runtime.js`)**: `installMobileHost` compõe três frentes isoladas:
+  - **Compressão** (`compress.js`): gzip/brotli assíncrono apenas para JSON completo (4 KiB–1 MiB) entregue num único `end(data)`; SSE, HEAD, respostas já codificadas e oversized ficam nativas, sem acumular corpo e sem filtro de porta.
+  - **Deleção de sessão** (`delete-session.js` + `POST /api/mobile-nav.session.delete`): deleção segura somente pelo `AgentHandle` público exato capturado em `agents.create/resume` (nunca um mapa privado); endpoint same-origin, sem gate de auth do host, com logs movidos para `.sessions-trash` (`*.trash`) para o scanner não ressuscitar a sessão.
+  - **Transferência nativa** (`file-transfer.js`, endpoints `/api/dsha/files/{prepare,resolve,content,release}`): fontes de download duráveis lidas sempre pelo `ctx.fs` composto, com manifestos privados sob a raiz do `sessionPersistence`; `prepare`/`resolve`/`release` são POST e `content` é GET/HEAD com Range/ETag.
+- **Client (`src/client/mobile-client.js` + `src/client/mobile/`)**: UI mobile autocontida (zero referência aos demais componentes, locales 100% em inglês), inlineada por `scripts/build.mjs` como `scoped-factory` na ordem `locales` → `styles-{base,layout,compat,misc}` → `platform` → `core` → `components` → `effects-{shell,gestures,composer,compat}`. Cobre drawer/gestos, composer adaptado a teclado touch e controles de share/download nativo.
+- **Prova**: `test/mobile-host.test.mjs` (rotas HTTP do host) + `test/mobile-client-core.test.mjs`, `test/mobile-client-lifecycle.test.mjs` e `test/mobile-isolation.test.mjs` (client e isolamento).
 
 ## Fonte primária do componente Subscriptions + patches
 

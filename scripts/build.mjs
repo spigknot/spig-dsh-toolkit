@@ -89,6 +89,26 @@ const CLIENT_COMPONENTS = [
     kind: "inline-factory",
     factoryFn: "createArchiveManagerClient",
   },
+  {
+    id: "mobile",
+    path: join(root, "src", "client", "mobile-client.js"),
+    parts: [
+      "mobile/locales.js",
+      "mobile/styles-base.js",
+      "mobile/styles-layout.js",
+      "mobile/styles-compat.js",
+      "mobile/styles-misc.js",
+      "mobile/platform.js",
+      "mobile/core.js",
+      "mobile/components.js",
+      "mobile/effects-shell.js",
+      "mobile/effects-gestures.js",
+      "mobile/effects-composer.js",
+      "mobile/effects-compat.js",
+    ],
+    kind: "scoped-factory",
+    factoryFn: "createMobileClient",
+  },
 ];
 
 export function buildClientBundle() {
@@ -106,6 +126,11 @@ export function buildClientBundle() {
       for (const part of entry.parts ?? []) inlineSources.push(normalize(readFileSync(join(dirname(entry.path), part), "utf8")));
       inlineSources.push(raw);
       return `  ${JSON.stringify(entry.id)}: ${entry.factoryFn}`;
+    }
+    if (entry.kind === "scoped-factory") {
+      const scopedParts = (entry.parts ?? []).map((part) => normalize(readFileSync(join(dirname(entry.path), part), "utf8")));
+      scopedParts.push(raw);
+      return `  ${JSON.stringify(entry.id)}: (() => {\n${scopedParts.join("\n\n")}\nreturn ${entry.factoryFn};\n})()`;
     }
     const factory = extractClientFactory(raw, entry.id);
     return `  ${JSON.stringify(entry.id)}: ${factory}`;
