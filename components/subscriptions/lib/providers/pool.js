@@ -47,6 +47,18 @@ export class PoolAdapter extends LlmAdapter {
         this.poolsCache = undefined;
         this.poolsInflight = undefined;
     }
+    /** Drop sticky session affinity for one provider (or all) after default/auth changes. */
+    clearSticky(provider) {
+        if (provider === undefined) {
+            this.sticky.clear();
+            return;
+        }
+        const prefix = `${provider}/`;
+        for (const [key, value] of this.sticky) {
+            if (value.startsWith(prefix))
+                this.sticky.delete(key);
+        }
+    }
     /** Warn once per distinct message (pools() runs on every request). */
     warnOnce(message) {
         if (this.warned.has(message))

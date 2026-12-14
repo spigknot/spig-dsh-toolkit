@@ -51,19 +51,33 @@ export class AccountPreferencesAdapter extends LlmAdapter {
         // "no models", which would fail the turn with "No eligible account".
         return await withAbortSignal(async () => this.options.adapter.lastKnownOwnModels?.(this.options.provider, account), signal) ?? [];
     }
-    async requireAccount(account, model, independent, signal) {
+    async requireAccount(account, model, mode, signal) {
+        const policyMode = mode === true ? 'independent' : mode === false ? 'pool' : mode;
+        const allowed = policyMode === 'independent'
+            ? this.preference(account)?.independentEntry === true
+            : policyMode === 'direct'
+                ? true
+                : accountAllowsPool(this.preference(account), model);
         if (!(await withAbortSignal(this.options.accounts, signal)).some(entry => entry.key === account)
-            || (independent ? this.preference(account)?.independentEntry !== true : !accountAllowsPool(this.preference(account), model))
+            || !allowed
             || !(await this.models(account, signal)).some(entry => entry.id === model)) {
             throw new LlmError(`Account route unavailable: ${this.options.provider}/${account}/${model}`, 'NO_ADAPTER');
         }
+    }
+    async directAccount(model, signal) {
+        const defaultKey = (await withAbortSignal(this.options.accounts, signal))[0]?.key;
+        if (defaultKey === undefined) {
+            throw new LlmError(`No eligible account for ${this.options.provider}/${model}`, 'NO_ADAPTER');
+        }
+        await this.requireAccount(defaultKey, model, 'direct', signal);
+        return defaultKey;
     }
     async fallback(model, signal) {
         for (const { key } of await withAbortSignal(this.options.accounts, signal)) {
             if (!accountAllowsPool(this.preference(key), model))
                 continue;
             try {
-                await this.requireAccount(key, model, false, signal);
+                await this.requireAccount(key, model, 'pool', signal);
                 return key;
             }
             catch {
@@ -107,13 +121,19 @@ export class AccountPreferencesAdapter extends LlmAdapter {
     }
     async listModels(provider) {
         const result = new Map();
-        const catalogs = await Promise.all((await this.options.accounts()).map(async (account) => ({ ...account, models: await this.models(account.key).catch(() => []) })));
+        const pool = this.options.pool();
+        const accounts = await this.options.accounts();
+        const defaultKey = accounts[0]?.key;
+        const catalogs = await Promise.all(accounts.map(async (account) => ({ ...account, models: await this.models(account.key).catch(() => []) })));
         for (const { key, label, models } of catalogs) {
             const preferences = this.preference(key);
             for (const model of models) {
                 if (model.id.startsWith(ACCOUNT_MODEL_PREFIX))
                     continue;
-                if (accountAllowsPool(preferences, model.id) && this.options.settings.visible(this.options.provider, model.id) && !result.has(model.id))
+                const sharedAllowed = pool === undefined
+                    ? key === defaultKey
+                    : accountAllowsPool(preferences, model.id);
+                if (sharedAllowed && this.options.settings.visible(this.options.provider, model.id) && !result.has(model.id))
                     result.set(model.id, model);
                 if (preferences?.independentEntry === true && this.options.settings.visible(this.options.provider, model.id)) {
                     const id = accountModelId(key, model.id);
@@ -152,10 +172,11 @@ export class AccountPreferencesAdapter extends LlmAdapter {
             const prepared = await pool.prepareCall(this.options.provider, id, signal);
             return { ...prepared, model: { ...this.present(id, prepared.model), provider } };
         }
-        const account = independent?.account ?? await this.fallback(id, signal);
+        const mode = independent ? 'independent' : pool ? 'pool' : 'direct';
+        const account = independent?.account ?? (pool ? await this.fallback(id, signal) : await this.directAccount(id, signal));
         const model = independent?.model ?? id;
         if (independent)
-            await this.requireAccount(account, model, true, signal);
+            await this.requireAccount(account, model, 'independent', signal);
         const info = await withAbortSignal(() => this.options.adapter.resolveOwnModel(provider, model, account), signal);
         const label = independent ? (await withAbortSignal(this.options.accounts, signal)).find(entry => entry.key === account)?.label ?? account : undefined;
         const owner = this;
@@ -164,7 +185,7 @@ export class AccountPreferencesAdapter extends LlmAdapter {
             model: independent ? { ...named, id, name: `${this.preference(account)?.alias || label} · ${named.name}` } : named,
             async *stream(options) {
                 // Keep the capability-bearing account; revoked permission must fail instead of rerouting.
-                await owner.requireAccount(account, model, independent !== undefined, options.signal);
+                await owner.requireAccount(account, model, mode, options.signal);
                 options.signal?.throwIfAborted();
                 yield* streamAccountWithReplay(owner.options.adapter, options, account, model);
             },
@@ -177,7 +198,7 @@ export class AccountPreferencesAdapter extends LlmAdapter {
     async *stream(options) {
         const independent = parseAccountModelId(options.model);
         if (independent) {
-            await this.requireAccount(independent.account, independent.model, true, options.signal);
+            await this.requireAccount(independent.account, independent.model, 'independent', options.signal);
             options.signal?.throwIfAborted();
             yield* streamAccountWithReplay(this.options.adapter, options, independent.account, independent.model);
             return;
@@ -187,7 +208,9 @@ export class AccountPreferencesAdapter extends LlmAdapter {
             yield* pool.stream({ ...options, provider: this.options.provider });
             return;
         }
-        const account = await this.fallback(options.model, options.signal);
+        const account = pool
+            ? await this.fallback(options.model, options.signal)
+            : await this.directAccount(options.model, options.signal);
         options.signal?.throwIfAborted();
         yield* streamAccountWithReplay(this.options.adapter, options, account);
     }

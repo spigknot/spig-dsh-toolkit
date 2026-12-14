@@ -22,6 +22,7 @@ const STUB_LLM_URL = 'data:text/javascript,' + encodeURIComponent([
 	'export const isContextWindowExceededError = () => false;',
 	'export const isQuotaExceededError = () => false;',
 	'export const resolveRetryPolicy = (policy) => ({ ...policy });',
+	'export class LlmAdapter {}',
 	'export class LlmError extends Error { constructor(msg, code) { super(msg); this.code = code; } }',
 ].join('\n'));
 
@@ -48,6 +49,8 @@ const standaloneAnthropic = await import('../components/subscriptions/lib/transl
 const standaloneResponses = await import('../components/subscriptions/lib/translate/responses.js');
 const standaloneChat = await import('../components/subscriptions/lib/translate/chat-completions.js');
 const standaloneRateLimit = await import('../components/subscriptions/lib/providers/rate-limit.js');
+const standaloneAccountPrefs = await import('../components/subscriptions/lib/providers/account-preferences.js');
+const standalonePool = await import('../components/subscriptions/lib/providers/pool.js');
 
 test('bundled src/translate/anthropic.ts matches standalone sanitizeAnthropicToolId and assembleAnthropicMessages', () => {
 	const region = extractRegion('src/translate/anthropic.ts');
@@ -239,4 +242,117 @@ test('index.js imports external Antigravity and lifecycle modules directly', () 
 		assert.ok(head.includes(spec), `index.js must import ${spec} from its external single-source module`);
 	}
 	assert.match(bundle, /createAcpTransport\(\{[^\n]+onBudget: agyBudgetLog/u, 'the mounted route must use the structured journal sink');
+});
+
+test('bundled src/providers/account-preferences.ts matches standalone direct default routing when rotation is off', async () => {
+	const region = extractRegion('src/providers/account-preferences.ts');
+	const LlmAdapter = class {};
+	const LlmError = class extends Error { constructor(msg, code) { super(msg); this.code = code; } };
+	const withAbortSignal = (fn) => fn();
+	const withTimeout = (fn) => fn(undefined);
+	const streamAccountWithReplay = async function* (adapter, options, account, model = options.model) {
+		yield* adapter.streamAccount({ ...options, model }, account);
+	};
+	const bundled = new Function(
+		'LlmAdapter', 'LlmError', 'DISCOVERY_TIMEOUT_MS', 'withAbortSignal', 'withTimeout', 'streamAccountWithReplay',
+		`${region}
+return { AccountPreferencesAdapter, accountAllowsPool };`,
+	)(LlmAdapter, LlmError, 5000, withAbortSignal, withTimeout, streamAccountWithReplay);
+
+	for (const [label, AdapterClass] of [
+		['standalone', standaloneAccountPrefs.AccountPreferencesAdapter],
+		['bundled', bundled.AccountPreferencesAdapter],
+	]) {
+		const used = [];
+		let poolEnabledMode = false;
+		const catalogs = {
+			'team-default': [{ provider: 'codex', id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra' }],
+			'plus-secondary': [
+				{ provider: 'codex', id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra' },
+				{ provider: 'codex', id: 'secondary-only', name: 'Secondary Only' },
+			],
+		};
+		const rawAdapter = {
+			providerInfo: (p) => ({ id: p, name: 'Codex' }),
+			providerRetryPolicy: () => ({}),
+			listOwnModels: async (_p, account) => catalogs[account] ?? [],
+			resolveOwnModel: async (p, model, account) => ({ provider: p, id: model, name: `${account}:${model}` }),
+			streamAccount: async function* (options, account) {
+				used.push({ account, model: options.model });
+				yield { type: 'text-delta', text: account };
+			},
+		};
+		const settings = {
+			get: () => ({
+				accounts: {
+					// Simulates stale poolModels allowlist and poolEnabled: false on the selected default account.
+					'team-default': { poolEnabled: false, poolModels: ['gpt-6.2-astra'] },
+					'plus-secondary': { independentEntry: true },
+				},
+			}),
+			visible: () => true,
+			modelName: (_p, _id, name) => name,
+		};
+		const fakePool = { owns: async () => false, modelsForProvider: async () => [] };
+		const route = new AdapterClass({
+			provider: 'codex',
+			adapter: rawAdapter,
+			settings,
+			pool: () => (poolEnabledMode ? fakePool : undefined),
+			accounts: async () => [
+				{ key: 'team-default', label: 'team' },
+				{ key: 'plus-secondary', label: 'plus' },
+			],
+		});
+
+		// 1. Rotation OFF: default account MUST be used directly even when poolModels/poolEnabled exclude it.
+		const prepared = await route.prepareCall('codex', 'gpt-6.3-astra');
+		assert.equal(prepared.model.name, 'team-default:gpt-6.3-astra', `${label}: prepareCall must resolve default account`);
+		const chunks = await Array.fromAsync(prepared.stream({ provider: 'codex', model: 'gpt-6.3-astra', messages: [] }));
+		assert.deepEqual(chunks, [{ type: 'text-delta', text: 'team-default' }], `${label}: prepared.stream must use default account`);
+		const directChunks = await Array.fromAsync(route.stream({ provider: 'codex', model: 'gpt-6.3-astra', messages: [] }));
+		assert.deepEqual(directChunks, [{ type: 'text-delta', text: 'team-default' }], `${label}: stream must use default account`);
+		assert.deepEqual(used, [
+			{ account: 'team-default', model: 'gpt-6.3-astra' },
+			{ account: 'team-default', model: 'gpt-6.3-astra' },
+		], `${label}: must never fall back to secondary account when rotation is off`);
+
+		// 2. Rotation OFF: model missing on default account must fail NO_ADAPTER instead of silently using secondary.
+		await assert.rejects(() => route.prepareCall('codex', 'secondary-only'), /Account route unavailable/u, `${label}: prepareCall must not fall back`);
+		await assert.rejects(() => Array.fromAsync(route.stream({ provider: 'codex', model: 'secondary-only', messages: [] })), /Account route unavailable/u, `${label}: stream must not fall back`);
+
+		// 3. Rotation OFF: listModels exposes default account models (ignoring poolModels) + independent entries only.
+		const listedOff = (await route.listModels('codex')).map((m) => m.id);
+		assert.ok(listedOff.includes('gpt-6.3-astra'), `${label}: default model must stay listed with rotation off`);
+		assert.ok(!listedOff.includes('secondary-only'), `${label}: secondary-only model must not appear in shared list with rotation off`);
+		assert.ok(listedOff.includes('~account:plus-secondary:secondary-only'), `${label}: independent entry must remain listed`);
+
+		// 4. Rotation ON: pool policy still governs pooled fallback.
+		poolEnabledMode = true;
+		used.length = 0;
+		const pooledChunks = await Array.fromAsync(route.stream({ provider: 'codex', model: 'gpt-6.3-astra', messages: [] }));
+		assert.deepEqual(pooledChunks, [{ type: 'text-delta', text: 'plus-secondary' }], `${label}: pooled fallback still respects poolEnabled/poolModels`);
+	}
+});
+
+test('PoolAdapter.clearSticky clears only the target provider in standalone and bundled index.js', () => {
+	const region = extractRegion('src/providers/pool.ts');
+	const LlmAdapter = class {};
+	const bundled = new Function(
+		'LlmAdapter', 'LlmError', 'EMPTY_RESPONSE_CODE', 'QUOTA_EXCEEDED_CODE', 'poolKey', 'accountKey', 'classifyPoolFailure', 'memberKey', 'llmErrorFromFailure', 'withAbortSignal', 'streamAccountWithReplay',
+		`${region}
+return { PoolAdapter };`,
+	)(LlmAdapter, Error, 'EMPTY_RESPONSE', 'QUOTA_EXCEEDED', (p, m) => `${p}/${m}`, (p, a) => `${p}/${a}`, () => ({ action: 'throw' }), (p, a, m) => `${p}/${a}/${m}`, (f) => new Error(f.message), (fn) => fn(), async function* () {});
+
+	for (const [label, PoolClass] of [
+		['standalone', standalonePool.PoolAdapter],
+		['bundled', bundled.PoolAdapter],
+	]) {
+		const pool = new PoolClass({ adapters: {}, tiers: {}, families: async () => new Map(), onWarn: () => {} });
+		pool.sticky.set('s1|gpt-6.3-astra', 'codex/acc-plus/gpt-6.3-astra');
+		pool.sticky.set('s1|claude-opus', 'claude/acc-claude/claude-opus');
+		pool.clearSticky('codex');
+		assert.equal(pool.sticky.has('s1|gpt-6.3-astra'), false, `${label}: codex sticky must be cleared`);
+		assert.equal(pool.sticky.has('s1|claude-opus'), true, `${label}: other provider sticky must stay`);
+	}
 });
