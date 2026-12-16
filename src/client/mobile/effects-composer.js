@@ -1238,6 +1238,10 @@ const FILE_PICKER_IMAGE_ICON =
   '<path d="M4.2 14.6l3.6-3.4 2.6 2.4 2.3-2.3 3.1 3.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>' +
   '</svg>'
 
+const FILE_PICKER_HOST_ICON =
+  '<svg viewBox="0 0 20 20" fill="none" aria-hidden="true" width="20" height="20" stroke="currentColor" stroke-width="1.5">' +
+  '<rect x="2" y="3" width="16" height="11" rx="2"/><path d="M10 14v3M6 17h8" stroke-linecap="round"/></svg>'
+
 const FILE_PICKER_FILE_ICON =
   '<svg viewBox="0 0 20 20" fill="none" aria-hidden="true" width="20" height="20">' +
   '<path d="M12.6 3.2H6.4A1.9 1.9 0 0 0 4.5 5.1v9.8a1.9 1.9 0 0 0 1.9 1.9h7.2a1.9 1.9 0 0 0 1.9-1.9V6.6l-2.9-3.4z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>' +
@@ -1358,7 +1362,7 @@ function filePickerVisibleBand(){
 }
 
 /**
- * 弹出两选小浮层；已打开时先关掉旧的（幂等）。
+ * 弹出文件选项浮层；已打开时先关掉旧的（幂等）。
  *
  * 形态（2026-10-06 店主反馈：「这个 UI 太丑了，缩小点，不要从底部弹出」）：不是整宽底部弹层，
  * 而是贴着回形针的小浮层 —— 宽度贴内容（`max-content`，上限 min(78vw,240px)），行高 34px、
@@ -1384,11 +1388,12 @@ function filePickerOpenSheet(
   sheet.dataset.mobileNav = 'file-picker'
   sheet.setAttribute('role', 'dialog')
   sheet.setAttribute('aria-modal', 'true')
-  sheet.setAttribute('aria-label', t('fileUploadAttachment'))
+  sheet.setAttribute('aria-label', t('fileUpload'))
 
   const rows= [
     { kind: 'image', icon: FILE_PICKER_IMAGE_ICON, label: t('fileUploadImage') },
     { kind: 'file', icon: FILE_PICKER_FILE_ICON, label: t('fileUploadAttachment') },
+    { kind: 'host', icon: FILE_PICKER_HOST_ICON, label: t('fileHost') },
   ]
   /** 打开期间挂上的监听/rAF，关闭时逐个摘掉。 */
   const teardown= []
@@ -1415,7 +1420,9 @@ function filePickerOpenSheet(
     button.addEventListener('click', () => {
       close()
       // 附件优先走桥（App 侧有的话），图片仍走宿主的 accept="image/*"。
-      if (row.kind === 'file') void openAttachmentPicker(t, readSessionId)
+      if (row.kind === 'host') {
+        if (trigger.isConnected && !trigger.disabled) hostPickerByTrigger.get(trigger)?.(true)
+      } else if (row.kind === 'file') void openAttachmentPicker(t, readSessionId)
       else filePickerOpenHostPicker(row.kind)
     })
     sheet.append(button)
@@ -1534,15 +1541,6 @@ function installComposerFilePicker(ctx){
       if (!(target instanceof Element)) return
       const trigger = target.closest(FILE_PICKER_TRIGGER_SELECTOR)
       if (trigger === null || trigger.hasAttribute('disabled')) return
-      // Long-press on the paperclip opens the host file picker modal; swallow
-      // the trailing click so the mobile upload sheet does not also open.
-      const consumedAt = Number(trigger.dataset?.mobileHostPickerConsumed || '0')
-      if (consumedAt > 0 && Date.now() - consumedAt < 1000) {
-        delete trigger.dataset.mobileHostPickerConsumed
-        event.preventDefault()
-        event.stopPropagation()
-        return
-      }
       // 入口自己不再直点宿主 input（ComposerFileButton 2026-10-06 起只渲染按钮），
       // 这里吞掉这一击，唯一的后续是弹层。
       event.preventDefault()

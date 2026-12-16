@@ -92,7 +92,7 @@ describe('Mobile host file picker — host route & directory listing', () => {
   });
 });
 
-describe('Mobile host file picker — client path helpers & paperclip long-press', () => {
+describe('Mobile host file picker — client path helpers & paperclip actions', () => {
   function loadComponents({ touch = true, fetchImpl } = {}) {
     const timers = [];
     const stateValues = [];
@@ -184,29 +184,50 @@ describe('Mobile host file picker — client path helpers & paperclip long-press
     assert.deepEqual(sorted.map((r) => r.name), ['adir', 'zdir', 'new.txt', 'old.txt']);
   });
 
-  it('opens HostFilePickerModal on long-press of ComposerFileButton and cancels on drag > 10px', () => {
+  it('offers Host file after both uploads and opens the modal without holding', () => {
     const env = loadComponents();
+    const { ctx } = env;
+    class Node extends EventTarget {
+      dataset = {}; style = {}; children = []; isConnected = true;
+      append(...items) { this.children.push(...items); }
+      setAttribute() {}
+      remove() { this.isConnected = false; }
+      getBoundingClientRect() { return { top: 300, left: 10, bottom: 320, width: 100, height: 120 }; }
+    }
+    ctx.document = Object.assign(new EventTarget(), { createElement: () => new Node(), body: new Node() });
+    Object.assign(ctx.window, { innerHeight: 640, innerWidth: 360, setTimeout: ctx.setTimeout,
+      clearTimeout: ctx.clearTimeout, addEventListener() {}, removeEventListener() {} });
+    ctx.requestAnimationFrame = () => 1;
+    ctx.cancelAnimationFrame = () => {};
+    vm.runInContext(readFileSync(join(ROOT, 'src/client/mobile/effects-composer.js'), 'utf8'), ctx);
+    const button = ctx.ComposerFileButton({ sessionId: 's1' });
+    const trigger = new Node();
+    button.props.ref?.(trigger);
+    button.props.onPointerDown?.({ button: 0, currentTarget: trigger });
+    assert.equal(env.timers.length, 0);
+    vm.runInContext('filePickerOpenSheet', ctx)(vm.runInContext('key => MOBILE_EN_LOCALE[key]', ctx), trigger, () => 's1');
+    const [backdrop] = ctx.document.body.children;
+    const rows = backdrop.children[0].children;
+    assert.deepEqual(rows.map(row => row.children[1].textContent), ['Upload image', 'Upload attachment', 'Host file']);
+    rows[2].dispatchEvent(new Event('click'));
+    assert.equal(backdrop.isConnected, false);
     env.resetRender();
-    const el1 = env.ctx.ComposerFileButton({ sessionId: 's1' });
-    assert.equal(el1.type, 'button');
-    assert.equal(el1.props['data-mobile-nav'], 'file-upload');
+    const modal = ctx.ComposerFileButton({ sessionId: 's1' }).children[1];
+    assert.equal(modal.type, ctx.HostFilePickerModal);
+    assert.equal(modal.props.open, true);
+  });
 
-    const btnEl = { dataset: {} };
-    el1.props.onPointerDown({ button: 0, clientX: 10, clientY: 10, pointerId: 1, currentTarget: btnEl });
-    assert.equal(env.timers.length, 1);
-    el1.props.onPointerMove({ clientX: 30, clientY: 10, pointerId: 1 });
-    assert.equal(env.timers[0].cleared, true);
-
-    el1.props.onPointerDown({ button: 0, clientX: 10, clientY: 10, pointerId: 2, currentTarget: btnEl });
-    assert.equal(env.timers.length, 2);
-    assert.equal(env.timers[1].cleared, false);
-    env.timers[1].fn();
-    assert.ok(Number(btnEl.dataset.mobileHostPickerConsumed) > 0);
-
+  it('still opens the host picker directly on desktop click but ignores a hold', () => {
+    const env = loadComponents({ touch: false });
+    const { props } = env.ctx.ComposerFileButton({});
+    props.onPointerDown({ button: 0 });
+    env.timers[0].fn();
+    props.onPointerUp();
+    props.onClick({});
     env.resetRender();
-    const el2 = env.ctx.ComposerFileButton({ sessionId: 's1' });
-    assert.equal(el2.type, env.ctx.React.Fragment);
-    assert.equal(el2.children[1].type, env.ctx.HostFilePickerModal);
-    assert.equal(el2.children[1].props.open, true);
+    assert.equal(env.ctx.ComposerFileButton({}).type, 'button');
+    props.onClick({});
+    env.resetRender();
+    assert.equal(env.ctx.ComposerFileButton({}).children[1].type, env.ctx.HostFilePickerModal);
   });
 });

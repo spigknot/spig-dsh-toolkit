@@ -22,6 +22,7 @@ const MOBILE_EN_LOCALE = {
   fileUpload: 'Add files',
   fileUploadImage: 'Upload image',
   fileUploadAttachment: 'Upload attachment',
+  fileHost: 'Host file',
   previewFullscreen: 'Fullscreen preview',
   previewExitFullscreen: 'Exit fullscreen',
   questionExpand: 'Expand answer',
@@ -103,7 +104,6 @@ const HOST_FILE_PICKER_COPY = Object.freeze({
   workspaceUnavailable: 'workspaceFiles service is unavailable on this host.',
   queryFailed: 'Failed to query the host.',
   datesPrefix: 'dates ',
-  buttonHint: 'Add files (hold for host files)',
   desktopButtonHint: 'Browse host files',
 });
 

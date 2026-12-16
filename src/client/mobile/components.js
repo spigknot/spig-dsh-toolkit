@@ -304,6 +304,8 @@ function createMobileNavToggle(ctx) {
  * @returns {object|null} React element or null without React
  */
 const HOST_PICKER_ROUTES = ['api/mobile-nav.host-files.list', 'api/host-file-picker/list'];
+// The upload sheet is outside React. Resolve the modal for its own paperclip only.
+const hostPickerByTrigger = new WeakMap();
 const HOST_PICKER_LONG_PRESS_MS = 200;
 const HOST_PICKER_MOVE_SLOP_PX = 10;
 
@@ -328,7 +330,6 @@ function hostPickerCopyOf() {
     workspaceUnavailable: 'workspaceFiles service is unavailable on this host.',
     queryFailed: 'Failed to query the host.',
     datesPrefix: 'dates ',
-    buttonHint: 'Add files (hold for host files)',
   };
 }
 
@@ -886,42 +887,28 @@ function ComposerFileButton(props) {
     type: 'button',
     'data-mobile-nav': 'file-upload',
     'aria-label': t('fileUpload'),
-    title: isTouch ? copy.buttonHint : (copy.desktopButtonHint || copy.title),
+    ref: function (node) {
+      if (node) hostPickerByTrigger.set(node, setHostPickerOpen);
+    },
+    title: isTouch ? t('fileUpload') : (copy.desktopButtonHint || copy.title),
     disabled: disabled,
     onPointerDown: function (event) {
       cancelLongPress();
       desktopSuppressedRef.current = 0;
       if (disabled) return;
       if (typeof event.button === 'number' && event.button > 0) return;
-      const target = event.currentTarget;
+      if (hostPickerIsTouchMode()) return;
       const startX = typeof event.clientX === 'number' ? event.clientX : 0;
       const startY = typeof event.clientY === 'number' ? event.clientY : 0;
       const pointerId = event.pointerId;
-      const touchNow = hostPickerIsTouchMode();
-      if (touchNow) {
-        const timer = setTimeout(function () {
-          holdRef.current = null;
-          if (target && target.dataset) target.dataset.mobileHostPickerConsumed = String(Date.now());
-          if (typeof filePickerActiveClose === 'function') {
-            try { filePickerActiveClose(); } catch (e) {}
-          }
-          try {
-            if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') navigator.vibrate(15);
-          } catch (e) {}
-          setHostPickerOpen(true);
-        }, HOST_PICKER_LONG_PRESS_MS);
-        holdRef.current = { timer: timer, x: startX, y: startY, pointerId: pointerId, touch: true, suppressed: false };
-      } else {
-        // On desktop, long-press must do nothing (suppress the trailing click
-        // emitted when the mouse button is released after holding).
-        const timer = setTimeout(function () {
-          if (holdRef.current) {
-            holdRef.current.timer = null;
-            holdRef.current.suppressed = true;
-          }
-        }, HOST_PICKER_LONG_PRESS_MS);
-        holdRef.current = { timer: timer, x: startX, y: startY, pointerId: pointerId, touch: false, suppressed: false };
-      }
+      // Desktop ignores the click emitted after holding the mouse button.
+      const timer = setTimeout(function () {
+        if (holdRef.current) {
+          holdRef.current.timer = null;
+          holdRef.current.suppressed = true;
+        }
+      }, HOST_PICKER_LONG_PRESS_MS);
+      holdRef.current = { timer, x: startX, y: startY, pointerId, suppressed: false };
     },
     onPointerMove: function (event) {
       const active = holdRef.current;
@@ -933,7 +920,7 @@ function ComposerFileButton(props) {
     },
     onPointerUp: function () {
       const active = holdRef.current;
-      if (active && !active.touch && active.suppressed) {
+      if (active && active.suppressed) {
         desktopSuppressedRef.current = Date.now();
       }
       cancelLongPress();
