@@ -51,6 +51,8 @@ export function createCliAdapter({
   list,
   run,
   stream,
+  displayName = () => undefined,
+  modelName = (_id, fallback) => fallback,
   defaultEffortOf = () => undefined,
   error = (message) => new Error(message),
   ttlMs = 300_000,
@@ -92,10 +94,14 @@ export function createCliAdapter({
   });
   return {
     clearAccountCatalog() { expires = 0; },
-    providerInfo: provider => ({id:provider, name:'Google Antigravity (agy CLI)'}),
+    providerInfo: provider => ({ id: provider, name: displayName() ?? 'Google Antigravity (agy CLI)' }),
     providerRetryPolicy: () => ({mode:'normal', maxRetries:0, retryableCodes:[], initialDelayMs:1000, maxDelayMs:1000, jitterRatio:0}),
-    async listModels(provider) {
+    // Manage models needs the original names even while an alias is active.
+    async listCatalog(provider) {
       return (await models()).map(entry => info(provider, entry.id, entry.name));
+    },
+    async listModels(provider) {
+      return (await models()).map(entry => info(provider, entry.id, modelName(entry.id, entry.name)));
     },
     async resolveModel(provider, model, signal) {
       signal?.throwIfAborted();
@@ -111,7 +117,7 @@ export function createCliAdapter({
         const configured = defaultEffortOf(model);
         if (reasoning.efforts.some(effort => effort.id === configured)) reasoning = {...reasoning,defaultEffort:configured};
       }
-      return {...info(provider,model,entry.name), ...(reasoning ? {reasoning} : {})};
+      return { ...info(provider, model, modelName(entry.id, entry.name)), ...(reasoning ? { reasoning } : {}) };
     },
     async prepareCall(provider, model, signal) {
       return {model: await this.resolveModel(provider, model, signal),stream: options => this.stream(options)};

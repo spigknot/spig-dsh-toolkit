@@ -14507,6 +14507,8 @@ function apply(ctx, config) {
 						throw new LlmError(cause.message, cause.code ?? "ANTIGRAVITY_CLI", cause.code === "RATE_LIMIT" ? { status: 429 } : {});
 					}
 				},
+				displayName: () => preferences.get("antigravity").displayName,
+				modelName: (id, fallback) => preferences.modelName("antigravity", id, fallback),
 				defaultEffortOf: model => defaultEffortOf("antigravity", model),
 				error: (message, code) => new LlmError(message, code)
 			}));
@@ -14738,7 +14740,7 @@ function apply(ctx, config) {
 	const fullCatalogs = /* @__PURE__ */ new Map();
 	for (const [provider, adapter] of adapters) {
 		const list = adapter.listModels.bind(adapter);
-		fullCatalogs.set(provider, list);
+		fullCatalogs.set(provider, adapter.listCatalog?.bind(adapter) ?? list);
 		adapter.listModels = async (route) => (await list(route)).filter((model) => preferences.visible(provider, model.id));
 	}
 	const speed = {
@@ -14829,16 +14831,17 @@ function apply(ctx, config) {
 			return catalog$1;
 		},
 		async set(provider, model, effort) {
+			const route = llmRouteFor(provider);
 			if (effort !== void 0) {
 				let info;
 				try {
-					info = await ctx.llm.resolveModelInfo(provider, model);
+					info = await ctx.llm.resolveModelInfo(route, model);
 				} catch {}
 				const offered = info?.reasoning?.efforts ?? [];
 				if (offered.length > 0 && !offered.some((entry) => entry.id === effort)) throw new BadRequest(`model ${model} does not advertise a "${effort}" reasoning effort`);
 			}
 			await setDefaultEffort(provider, model, effort);
-			handles.get(provider)?.replace([provider]);
+			handles.get(route)?.replace([route]);
 		}
 	};
 	const resetRedemption = new ResetRedemption(async (account, signal) => {
@@ -14914,7 +14917,10 @@ function apply(ctx, config) {
 					} : {}
 				};
 			}));
-			if (force) handles.get(provider)?.replace([provider]);
+			if (force) {
+				const route = llmRouteFor(provider);
+				handles.get(route)?.replace([route]);
+			}
 			return {
 				provider,
 				settings: preferences.get(provider),
