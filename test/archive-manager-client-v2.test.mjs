@@ -5,7 +5,7 @@ import test from 'node:test';
 const source = readFileSync(new URL('../src/client/archive-manager-client.js', import.meta.url), 'utf8');
 const createArchiveManagerClient = new Function(`${source}\nreturn createArchiveManagerClient;`)();
 
-function mountPanel(rpc, ctx) {
+function mountPanel(rpc, ctx, factory = createArchiveManagerClient) {
   const state = [];
   let cursor = 0;
   let effects = [];
@@ -24,7 +24,8 @@ function mountPanel(rpc, ctx) {
     },
     useSyncExternalStore: (_s, get) => get(),
   };
-  const mod = createArchiveManagerClient(() => react);
+  react.useMemo = fn => fn();
+  const mod = factory(() => react);
   const render = () => {
     cursor = 0;
     const tree = mod.ArchiveManagerPanel({ ctx, rpc });
@@ -80,6 +81,75 @@ test('ArchiveManagerPanel supports sidebarEntry toggle, unarchived tab, and main
   scanBtn.props.onClick();
   await flush();
   assert.ok(calls.some((c) => c.method === 'spig-archive.diagnoseOrphans'));
+});
+
+test('native All conversations and Archived only exclude Trash even with the Archive shortcut off', async (t) => {
+  const ids = ['active', 'trash', 'archived', 'purging'];
+  const list = { ids, byId: Object.fromEntries(ids.map(id => [id, { id }])) };
+  const archived = new Set(ids.slice(1));
+  const native = ({ useSessions }) => useSessions(state => state);
+  const entry = { component: native, locale: 'workspace', children: { 'sidebar.workspaces.session.row.action': {} } };
+  const disposers = [];
+  const ctx = {
+    locale: { register() {}, bind: () => key => key },
+    effect(fn) { const dispose = fn(); if (dispose) disposers.push(dispose); return dispose; },
+    slots: {
+      inject: (_, fn) => ctx.effect(fn), register: () => () => {},
+      entriesOfSlot: name => name === 'sidebar.workspaces' ? [entry] : [],
+      provideRoot: () => () => {},
+    },
+  };
+  let snapshot = { sessionIds: ['trash', 'purging'] };
+  const fetch = async url => Response.json({ result: { ok: true, value: url.endsWith('listTrash')
+    ? await snapshot : { settings: { sidebarEntry: false } } } });
+  const window = new EventTarget();
+  const factory = new Function('fetch', 'window', 'globalThis', `${source}\nreturn createArchiveManagerClient;`)(fetch, window, window);
+  const rpc = async (method, payload) => {
+    if (method === 'spig-archive.listArchived') return { items: [{ sessionId: 'archived', workspaceId: 'ws' }] };
+    if (method === 'spig-archive.trash') return { ...payload, entryId: 'e1', revision: 1 };
+    if (method === 'spig-archive.restore') return { sessionId: 'archived', state: 'restored' };
+    return {};
+  };
+  const { mod, render } = mountPanel(rpc, ctx, factory);
+  mod.apply(ctx);
+  t.after(() => disposers.reverse().forEach(fn => fn()));
+  const sidebar = () => {
+    const result = entry.component({ useSessions: select => select(list), useWorkspaces: select => select({ archivedSessionIds: [...archived] }) });
+    return result.type === native ? native(result.props) : result;
+  };
+  assert.deepEqual(sidebar().ids, ['active'], 'do not flash trashed archives during startup');
+  render(); await flush();
+  const visible = sidebar();
+  // Flat rows use ids; grouped rows and remote search hits look up byId directly.
+  assert.deepEqual({ show: visible.ids, only: ids.filter(id => archived.has(id) && visible.byId[id]) },
+    { show: ['active', 'archived'], only: ['archived'] });
+  assert.equal(list.ids.length, 4);
+  assert.equal(list.byId.trash.id, 'trash');
+  assert.equal(visible.byId.archived, list.byId.archived);
+  const click = async label => {
+    const button = find(render(), n => n.type === 'button' && n.children.includes(label)).at(-1);
+    assert.ok(button, label);
+    button.props.onClick(); await flush();
+  };
+  const stale = Promise.withResolvers();
+  snapshot = stale.promise;
+  window.dispatchEvent(new Event('focus'));
+  await click('Move to trash');
+  assert.deepEqual(sidebar().ids, ['active'], 'move updates the open sidebar');
+  stale.resolve({ sessionIds: ['trash', 'purging'] }); await flush();
+  assert.deepEqual(sidebar().ids, ['active'], 'a stale focus response cannot bring a row back');
+  await click('Undo');
+  assert.deepEqual(sidebar().ids, ['active', 'archived'], 'undo restores the archived row');
+  await click('Move all to trash');
+  await click('Move all to trash');
+  assert.deepEqual(sidebar().ids, ['active'], 'bulk move updates the open sidebar');
+  snapshot = { sessionIds: ['trash', 'purging'] };
+  window.dispatchEvent(new Event('focus')); await flush();
+  assert.deepEqual(sidebar().ids, ['active', 'archived'], 'restore in another tab is picked up on focus');
+  list.ids = ['active', 'archived'];
+  assert.equal(sidebar().byId.trash, undefined, 'retained rows outside ids cannot leak into grouped views');
+  disposers.splice(0).reverse().forEach(fn => fn());
+  assert.equal(entry.component, native);
 });
 
 test('createArchivedNavigator keeps archived session open and restores clearArchivedCurrent on dispose', () => {

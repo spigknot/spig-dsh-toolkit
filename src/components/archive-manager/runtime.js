@@ -270,7 +270,9 @@ export function createArchiveManagerHost({
     });
   }
 
-  function listTrash() {
+  function listTrash({ idsOnly = false } = {}) {
+    // The native sidebar needs membership only, including simulated purges.
+    if (idsOnly === true) return { sessionIds: [...trashStore.hiddenIds()] };
     const workspaces = projectTitles();
     const items = trashStore.list()
       .filter((e) => e.state === 'trash' || e.state === 'purging')
