@@ -374,6 +374,20 @@ describe('Mobile collateral fixes — CSS isolation contracts', () => {
   const compatCss = readMobileFile('src/client/mobile/styles-compat.js');
   const miscCss = readMobileFile('src/client/mobile/styles-misc.js');
 
+  it('keeps the host file picker opaque only inside the dialog in both themes', () => {
+    const overlays = [...baseCss.matchAll(/\[data-mobile-nav="host-file-picker-overlay"\]\s*\{([^}]*)\}/g)];
+    assert.ok(overlays.length);
+    for (const [, rule] of overlays) {
+      assert.match(rule, /background:\s*transparent\s*!important;/);
+      assert.match(rule, /backdrop-filter:\s*none\s*!important;/);
+    }
+    const cards = [...baseCss.matchAll(/\[data-mobile-nav="host-file-picker-card"\]\s*\{([^}]*)\}/g)];
+    assert.equal(cards.length, 2);
+    for (const [, rule] of cards) {
+      assert.match(rule, /background:\s*var\(--dsw-static-neutral-bluish-\d+,\s*#[\da-f]{6}\)\s*!important;/i);
+    }
+  });
+
   it('never hides entire public slots conversation.header.leading or settings.action, or shortcuts searchRow, or viewsMore', () => {
     assert.doesNotMatch(layoutCss, /\[data-slot="conversation\.header\.leading"\]\s*\{\s*display:\s*none/);
     assert.doesNotMatch(layoutCss, /\[data-slot="settings\.action"\]\s*\{\s*display:\s*none/);
