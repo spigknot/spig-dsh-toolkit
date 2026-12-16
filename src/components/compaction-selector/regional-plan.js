@@ -1,4 +1,4 @@
-import { safeToolCuts } from '../../../components/subscriptions/lib/antigravity-cli-local.js';
+import { safeToolCuts } from '../../core/compaction-prompt.js';
 
 /** Minimum number of contiguous groups at a given capacity. Since weights
  * are nonnegative, taking the longest prefix cannot hurt a later group. */

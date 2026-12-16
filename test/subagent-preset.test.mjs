@@ -42,6 +42,29 @@ const load = () => import('../scripts/subagent-presets.mjs').catch(error => {
   return {};
 });
 
+test('offline check rejects drift in the pinned delegation overlay before checking the client', async () => {
+  const check = readFileSync(new URL('../scripts/check.mjs', import.meta.url), 'utf8');
+  const gate = check.indexOf('checkPresetSnapshot(');
+  assert.ok(gate >= 0 && gate < check.indexOf('const expectedClient'), 'missing offline preset gate');
+  const { checkPresetSnapshot } = await load();
+  const overlay = readFileSync(new URL('../subagent-presets.patch.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const pin = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).engines.dsh;
+  checkPresetSnapshot(overlay.replaceAll('\n', '\r\n'), pin);
+  assert.throws(() => checkPresetSnapshot(overlay.replace('order: 1', 'order: 99'), pin), /preset snapshot/i);
+  assert.throws(() => checkPresetSnapshot(overlay, 'unreviewed'), /preset snapshot/i);
+});
+
+test('preset verification rejects a changed or removed config.order', async () => {
+  const { adaptPreset, verifyAdaptedPreset } = await load();
+  const adapted = adaptPreset(native, 'cordis');
+  assert.equal(verifyAdaptedPreset(native, adapted, 'cordis'), true);
+  for (const replacement of ['order: 5', '', 'order: "4"']) {
+    const changed = adapted.replace('order: 4', replacement);
+    assert.notEqual(changed, adapted);
+    assert.throws(() => verifyAdaptedPreset(native, changed, 'cordis'), /config\.order/);
+  }
+});
+
 test('remaps native delegation consumers without copying or replacing their implementations', async () => {
   const { adaptPreset } = await load();
   assert.equal(typeof adaptPreset, 'function', 'Toolkit must compile a scoped native preset overlay');

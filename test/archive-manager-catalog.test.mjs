@@ -2,6 +2,28 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ALL_PROJECTS_ID, UNASSIGNED_PROJECT_ID, createArchiveCatalog } from '../src/components/archive-manager/catalog.js';
 
+import { createArchiveManagerHost } from '../src/components/archive-manager/runtime.js';
+
+test('Archive host reports current agent activity without opening archived bodies', async () => {
+  const mocks = makeMocks();
+  const agent = { status: 'running', inbox: { hasPending: false } };
+  const host = createArchiveManagerHost({
+    ...mocks, trashStore: { hiddenIds: () => [] }, buildSessionEventRecords: () => [],
+    sessionsService: { get: id => ({ header: { id } }) },
+    agentsService: { get: id => id === 's1' ? agent : undefined },
+  });
+  const flags = async () => (await host.listArchived({ workspaceId: 'ws-a', limit: 10 })).items.map(item => item.running);
+  assert.deepEqual(await flags(), [false, true]);
+  agent.status = 'idle';
+  assert.deepEqual(await flags(), [false, false]);
+  agent.phase = { kind: 'maintenance' };
+  assert.deepEqual(await flags(), [false, true]);
+  agent.phase = undefined;
+  agent.inbox.hasPending = true;
+  assert.deepEqual(await flags(), [false, true]);
+  assert.deepEqual(mocks.openedBodies, []);
+});
+
 function makeMocks() {
   const workspaces = [
     { id: 'ws-a', title: 'Alpha', path: 'C:\\Proj\\Alpha', sessionIds: ['s1', 's2', 's3'] },

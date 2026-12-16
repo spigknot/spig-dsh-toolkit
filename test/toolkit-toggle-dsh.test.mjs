@@ -8,7 +8,7 @@ import { dshIntegrationRuntime, runDshIntegrationFile } from '../scripts/strict-
 
 const sqlite = '@deepseek-ai/dsh-session-query-sqlite';
 const queryPkg = '@deepseek-ai/dsh-session-query';
-const { executable, requireDsh, skip } = dshIntegrationRuntime(['@deepseek-ai/cordis', '@deepseek-ai/dsh-session', sqlite, queryPkg]);
+const { executable, requireDsh, skip } = dshIntegrationRuntime(['@deepseek-ai/cordis', '@deepseek-ai/dsh-session', '@deepseek-ai/dsh-llm', sqlite, queryPkg, '@deepseek-ai/dsh-client-connection']);
 if (executable) {
   test('toolkit host toggles offline under the installed DSH runtime', () => runDshIntegrationFile(executable, import.meta.url, 30_000));
 } else {
@@ -45,7 +45,8 @@ if (executable) {
     }
     const routes = new Map();
     const duplicates = [];
-    ctx.reflect.provide('connection', { fetch: { register(route) {
+    const browserPeer = { principal: { kind: 'owner' } };
+    ctx.reflect.provide('connection', { browserPeer, admit: () => ({ peer: browserPeer }), fetch: { register(route) {
       if (routes.has(route.path)) duplicates.push(route.path);
       routes.set(route.path, route);
       return () => routes.delete(route.path);
@@ -60,7 +61,7 @@ if (executable) {
     ctx.reflect.provide('sessionQuery', native);
     // Doubles for business data; actual Cordis tracks provision/removal.
     const archivedSessionIds = Object.freeze([]);
-    const workspaceRegistry = Object.freeze({ get archivedSessionIds() { return archivedSessionIds; } });
+    const workspaceRegistry = Object.freeze({ list: () => [], get archivedSessionIds() { return archivedSessionIds; } });
     ctx.reflect.provide('workspaceRegistry', workspaceRegistry);
     let starts = 0, stops = 0, consume;
     await mount({ name: 'existing-session-query-consumer', inject: ['sessionQuery'], apply(child) {
@@ -74,7 +75,7 @@ if (executable) {
       assert.deepEqual([starts, stops], [1, 0], 'dependent service must never restart');
     }
     async function rpc(endpoint, payload = {}) {
-      const method = `spig-toolkit.${endpoint}`;
+      const method = endpoint.includes('.') ? endpoint : `spig-toolkit.${endpoint}`;
       const route = routes.get(`/api/${method}`);
       assert.ok(route, method);
       const response = await route.fetch(new Request(`http://offline.invalid${route.path}`, {
@@ -136,6 +137,104 @@ if (executable) {
       assert.deepEqual(duplicates, []);
       assertConsumer();
     }
+
+    // Exercise all real host wrappers with offline business services and no legacy Mobile.
+    const allIds = ['subscriptions', 'thinking-provider', 'session-search', 'general-configs',
+      'subagent-selection', 'archive-manager', 'compaction-selector', 'mobile'];
+    assert.deepEqual([...ids].sort(), [...allIds].sort());
+    await mount(requireDsh('@deepseek-ai/dsh-llm').default);
+    const adapters = ctx.get('llm').adapters;
+    assert.equal(adapters.size, 0);
+    const services = {
+      pluginManager: { listPlugins: async () => [] },
+      settings: { writable: false, get: () => undefined, describe: () => [], update: () => assert.fail('read-only') },
+      timer: { setTimeout: () => () => {}, setInterval: () => () => {} },
+      subagents: { spawn: async () => { throw new Error('offline'); } },
+      agents: { get: () => undefined }, agentPresets: { serviceFor: () => undefined },
+      sessionProjections: { snapshot: () => ({ values: {} }) },
+    };
+    for (const [key, service] of Object.entries(services)) {
+      if (!ctx.get(key)) ctx.reflect.provide(key, service);
+    }
+    const allConfig = { statePath, generalConfigs: { statePath: join(home, 'general-test.json') } };
+    const allHost = await mount(toolkit, allConfig);
+    for (const id of allIds) {
+      const row = await toggle(id, true);
+      assert.equal(row.state, 'active', JSON.stringify(row));
+    }
+    const assertTogether = async () => {
+      const rows = (await rpc('status')).components;
+      assert.deepEqual(rows.filter(c => c.active && c.state === 'active').map(c => c.id).sort(), [...allIds].sort());
+      assert.deepEqual(duplicates, []);
+      assert.ok(adapters.size > 0, 'Subscriptions registered adapters with DSH');
+      assert.ok(routes.has('/api/mobile-nav.session.delete'));
+      assertConsumer();
+    };
+    await assertTogether();
+    // Exercise the pinned Host dispatcher without opening a listener. A direct
+    // call to route.fetch would bypass the Host's principal check entirely.
+    const { HostConnectionService } = requireDsh('@deepseek-ai/dsh-client-connection');
+    let calls = 0;
+    const fetchRoutes = new Map([...routes].map(([path, route]) => [path, {
+      methods: new Set(route.methods), requestBody: route.requestBody,
+      fetch: request => { calls++; return route.fetch(request); },
+    }]));
+    const transport = HostConnectionService.prototype.createSharedFetchHandler.call({ fetchRoutes }, '/api');
+    const agent = { principal: { kind: 'agent' } };
+    for (const [path, route] of fetchRoutes) {
+      for (const method of route.methods) {
+        const request = new Request(`http://offline.invalid${path}`, { method });
+        assert.equal((await transport.fetch(request, agent)).status, 403, path);
+      }
+    }
+    assert.equal(calls, 0);
+    const ownerProbe = await transport.fetch(new Request('http://offline.invalid/api/mobile-nav.session.delete', {
+      method: 'POST', body: '{}',
+    }), browserPeer);
+    assert.equal(ownerProbe.status, 400);
+    assert.equal((await ownerProbe.json()).error.code, 'invalid-session-id');
+    assert.equal(calls, 1);
+    const expectedSettings = { sidebarBottom: { settingsGear: true } };
+    assert.equal((await rpc('spig-general.get')).settings.sidebarBottom.settingsGear, false);
+    assert.deepEqual((await rpc('spig-general.update', expectedSettings)).settings, expectedSettings);
+    async function checkOperations() {
+      const [general, archive] = await Promise.all([rpc('spig-general.get'), rpc('spig-archive.capabilities')]);
+      assert.deepEqual(general.settings, expectedSettings);
+      assert.equal(archive.canListArchived, true);
+      assert.equal(archive.canTrash, true);
+      assert.equal(archive.physicalDeleteSupported, false, 'no physical persistence in this fixture');
+      const mobile = routes.get('/api/mobile-nav.session.delete');
+      const invalid = await mobile.fetch(new Request(`http://offline.invalid${mobile.path}`, { method: 'POST', body: '{}' }));
+      assert.equal(invalid.status, 400);
+      assert.equal((await invalid.json()).error.code, 'invalid-session-id');
+      assertConsumer();
+    }
+    await checkOperations();
+    const expectedRoutes = [...routes.keys()].sort();
+    const expectedAdapters = [...adapters.keys()].sort();
+    for (const id of allIds) {
+      assert.equal((await toggle(id, false)).state, 'disabled');
+      const siblings = (await rpc('status')).components.filter(c => c.id !== id);
+      assert.equal(siblings.filter(c => c.active).length, 7, `lost a sibling turning off ${id}`);
+      if (id === 'subscriptions') assert.equal(adapters.size, 0);
+      await toggle(id, true);
+      await t.waitFor(assertTogether, { timeout: 3000, interval: 10 });
+      assert.deepEqual([...adapters.keys()].sort(), expectedAdapters, id);
+      assert.deepEqual([...routes.keys()].sort(), expectedRoutes, id);
+      await checkOperations();
+    }
+    await dispose(allHost);
+    assert.equal(routes.size, 0);
+    assert.equal(adapters.size, 0);
+    const restored = await mount(toolkit, allConfig);
+    await t.waitFor(assertTogether, { timeout: 3000, interval: 10 });
+    await checkOperations();
+    assert.deepEqual([...routes.keys()].sort(), expectedRoutes);
+    for (const id of [...allIds].reverse()) await toggle(id, false);
+    await assertAllOff();
+    await dispose(restored);
+    assert.equal(routes.size, 0);
+    assert.equal(adapters.size, 0);
 
     // A Cordis fiber waiting for a required service exists but is NOT active.
     const bare = new Context();

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { dshIntegrationRuntime, runDshIntegrationFile } from '../scripts/strict-integration.mjs';
-import * as isolatedBridge from '../src/components/subagent-selection/bridge.js';
+import * as isolatedBridge from 'spig-dsh-toolkit/subagent-routing';
 import { installSubagentSelection } from '../src/components/subagent-selection/runtime.js';
 import { SubagentSelectionStore } from '../src/components/subagent-selection/store.js';
 

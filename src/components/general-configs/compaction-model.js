@@ -16,7 +16,7 @@ import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-import { isSwitchSummaryMessages, markSwitchSummaryMessages, switchSummaryHint } from '../../../components/subscriptions/lib/compaction-switch-wire.js';
+import { isSwitchSummaryMessages, markSwitchSummaryMessages, switchSummaryHint } from '../../core/compaction-switch-wire.js';
 
 export const COMPACTION_SCOPES = ['all', 'antigravity'];
 

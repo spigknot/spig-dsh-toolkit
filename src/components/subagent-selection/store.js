@@ -84,8 +84,8 @@ export class SubagentSelectionStore {
   getFallback(sessionId) { return this.#get("fallbacks", sessionId); }
   getGlobal() { return this.#getGlobal("global"); }
   getGlobalFallback() { return this.#getGlobal("globalFallback"); }
-  set(sessionId, value, signal) { return this.#set("sessions", sessionId, value, signal); }
-  setFallback(sessionId, value, signal) { return this.#set("fallbacks", sessionId, value, signal); }
+  set(sessionId, value, signal, checkRoot) { return this.#set("sessions", sessionId, value, signal, checkRoot); }
+  setFallback(sessionId, value, signal, checkRoot) { return this.#set("fallbacks", sessionId, value, signal, checkRoot); }
   setGlobal(value, signal) { return this.#setGlobal("global", value, signal); }
   setGlobalFallback(value, signal) { return this.#setGlobal("globalFallback", value, signal); }
 
@@ -106,11 +106,12 @@ export class SubagentSelectionStore {
     return run;
   }
 
-  async #set(table, sessionId, value, signal) {
+  async #set(table, sessionId, value, signal, checkRoot) {
     if (!nonBlank(sessionId)) throw new TypeError("Expected a Session id.");
     const selection = normalizeSelection(value);
     const run = this.#writes.then(async () => {
       signal?.throwIfAborted();
+      checkRoot?.();
       const previous = this.#rows[table].get(sessionId);
       if (selection && previous?.provider === selection.provider && previous.model === selection.model
         && previous.reasoningEffort === selection.reasoningEffort) return { ...previous };
@@ -121,7 +122,7 @@ export class SubagentSelectionStore {
         updated.set(sessionId, selection);
       }
       const rows = { ...this.#rows, [table]: updated };
-      await this.#persist(rows, signal);
+      await this.#persist(rows, signal, checkRoot);
       this.#rows = rows;
       return this.#get(table, sessionId);
     });
@@ -129,7 +130,7 @@ export class SubagentSelectionStore {
     return run;
   }
 
-  async #persist(rows, signal) {
+  async #persist(rows, signal, checkRoot) {
     await mkdir(dirname(this.filePath), { recursive: true });
     const temp = `${this.filePath}.${randomUUID()}.tmp`;
     try {
@@ -139,6 +140,7 @@ export class SubagentSelectionStore {
       if (rows.globalFallback !== null) document.globalFallback = rows.globalFallback;
       await writeFile(temp, JSON.stringify(document) + "\n", { mode: 0o600, flag: "wx" });
       signal?.throwIfAborted();
+      checkRoot?.();
       await rename(temp, this.filePath);
     } catch (error) {
       await rm(temp, { force: true }).catch(() => undefined);

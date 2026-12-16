@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -49,6 +51,53 @@ test('compareBuildIdentity distinguishes matched, version-label mismatch, build-
     assert.equal(unknown.status, 'unknown');
     assert.equal(unknown.match, false);
   }
+});
+
+for (const method of ['statSync', 'readFileSync']) test(`build identity retries a transient ENOENT at ${method} without dropping sources`, async t => {
+  const { computeBuildIdentity } = await import('../src/core/build-identity.js');
+  const root = mkdtempSync(join(tmpdir(), 'identity-race-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'src'));
+  writeFileSync(join(root, 'package.json'), '{"version":"1"}');
+  const target = join(root, 'src', 'entry.js');
+  writeFileSync(target, 'export default 1;');
+  const expected = computeBuildIdentity(root);
+  const original = fs[method];
+  let calls = 0;
+  let code = 'ENOENT';
+  try {
+    fs[method] = (file, ...args) => {
+      if (file === target && ++calls !== 2) throw Object.assign(new Error('synthetic race'), { code });
+      return original(file, ...args);
+    };
+    syncBuiltinESMExports();
+    assert.deepEqual(computeBuildIdentity(root), expected);
+    assert.equal(calls, 2);
+    assert.throws(() => computeBuildIdentity(root), { code: 'ENOENT' });
+    assert.equal(calls, 4);
+    code = 'EACCES';
+    assert.throws(() => computeBuildIdentity(root), { code: 'EACCES' });
+    assert.equal(calls, 5);
+  } finally { fs[method] = original; syncBuiltinESMExports(); }
+});
+
+test('build identity tolerates checkout EOLs and ignores transient tooling directories, not source edits', async (t) => {
+  const { computeBuildIdentity } = await import('../src/core/build-identity.js');
+  const root = mkdtempSync(join(tmpdir(), 'spig-identity-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'src'));
+  writeFileSync(join(root, 'package.json'), '{"version":"0.0.0"}\n');
+  const file = join(root, 'src', 'demo.js');
+  writeFileSync(file, 'export const n = 42;\n');
+  const before = computeBuildIdentity(root);
+  writeFileSync(file, 'export const n = 42;\r\n');
+  assert.deepEqual(computeBuildIdentity(root), before, 'same JS on LF and CRLF checkouts');
+  const temp = join(root, 'src', '.demo.js.60344.b043aafb-7d78-4222-b79f-dd081e2c84d0.tmpdir');
+  mkdirSync(temp);
+  writeFileSync(join(temp, 'draft.js'), 'incomplete');
+  assert.deepEqual(computeBuildIdentity(root), before, 'atomic write still pending');
+  writeFileSync(file, 'export const n = 43;\n');
+  assert.notEqual(computeBuildIdentity(root).buildId, before.buildId);
 });
 
 test('computeBuildIdentity is reproducible, excludes lib/client.js, and matches built lib/client.js', async () => {

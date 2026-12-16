@@ -20,6 +20,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildClientBundle } from './build.mjs';
 import { checkMapCoverage } from './check-map.mjs';
 import { checkCodeMap } from './code-map.mjs';
+import { checkPresetSnapshot } from './subagent-presets.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -83,6 +84,10 @@ for (const rel of importTargets) {
 	await import(pathToFileURL(join(ROOT, rel)).href);
 }
 
+checkPresetSnapshot(
+	readFileSync(join(ROOT, 'subagent-presets.patch.yml'), 'utf8'),
+	JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).engines?.dsh,
+);
 const expectedClient = buildClientBundle();
 const actualClient = readFileSync(join(ROOT, 'lib', 'client.js'), 'utf8');
 if (actualClient !== expectedClient) {

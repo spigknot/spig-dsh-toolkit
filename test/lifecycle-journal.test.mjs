@@ -193,6 +193,40 @@ test('mount and register rethrow the original failure without persisting its pri
 	for (const failed of [events[1], events[3]]) assert.match(failed.code.combined, /^[0-9a-f]{12}$/u);
 });
 
+for (const shape of ['callable', 'object']) test(`partial adapter registration rolls back its ${shape} handle without aborting an existing stream`, async () => {
+	const live = new Map();
+	let releases = 0, calls = 0;
+	const adapter = { async *stream() { calls++; yield 'first'; yield 'last'; } };
+	const failure = new Error('synthetic effect failure');
+	const ctx = {
+		llm: { registerAdapter([id], route) {
+			assert.equal(live.has(id), false);
+			live.set(id, route);
+			const dispose = () => { releases++; live.delete(id); };
+			return shape === 'callable' ? dispose : { dispose };
+		} },
+		effect() { throw failure; },
+	};
+	const events = [];
+	const register = () => registerAdapterWithJournal(ctx, { provider: 'synthetic', adapter, log: e => events.push(e.event) });
+	assert.throws(register, error => error === failure);
+	assert.equal(live.size, 0);
+	assert.equal(releases, 1);
+	assert.deepEqual(events, ['synthetic-register:begin', 'synthetic-register:failed']);
+	ctx.effect = () => {};
+	const old = register();
+	const stream = live.get('synthetic').stream();
+	assert.equal((await stream.next()).value, 'first');
+	const release = handle => typeof handle === 'function' ? handle() : handle.dispose();
+	release(old);
+	const replacement = register();
+	assert.equal((await stream.next()).value, 'last');
+	assert.equal((await stream.next()).done, true);
+	assert.equal(calls, 1);
+	release(replacement);
+	assert.equal(live.size, 0);
+});
+
 test('registerAdapterWithJournal and mountWithLifecycleJournal record full mount/unmount lifecycle', async (t) => {
 	const dir = await mkdtemp(join(tmpdir(), 'spig-lifecycle-ok-'));
 	const logFile = join(dir, 'subscriptions-lifecycle.log');

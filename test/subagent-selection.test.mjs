@@ -422,6 +422,35 @@ test("creation listener touches only the matching startup and releases its reser
   assert.deepEqual(selections, [deep]);
 });
 
+for (const role of ['primary', 'fallback']) test(`transport: ${role} save is bound to the root displayed before dispatch`, async t => {
+  const { root, child, other, agents, store, routes, preflights } = await installFixture(t);
+  const view = await callSelectionRoute(routes, 'get', { sessionId: child.id });
+  const payload = { sessionId: child.id, expectedRootSessionId: view.value.rootSessionId,
+    ...(role === 'fallback' && { role }), selection: deep };
+  assert.equal(payload.expectedRootSessionId, root.id);
+  agents.set(child.id, other);
+  const stale = await callSelectionRoute(routes, 'set', payload);
+  assert.equal(stale.error?.code, 'spig-subagent/session-changed');
+  assert.equal(preflights.length, 0);
+  const getter = role === 'primary' ? 'get' : 'getFallback';
+  assert.equal(store[getter](other.id), null);
+  assert.equal(store[getter](root.id), null);
+  agents.set(child.id, child);
+  assert.equal((await callSelectionRoute(routes, 'set', payload)).ok, true);
+  assert.deepEqual(store[getter](root.id), deep);
+});
+
+test('expected root is valid only for session writes', async t => {
+  const { routes, root } = await installFixture(t);
+  for (const expectedRootSessionId of [null, ' ', 'a\0b', 1, {}]) {
+    const result = await callSelectionRoute(routes, 'set', { sessionId: root.id, selection: null, expectedRootSessionId });
+    assert.equal(result.error?.code, 'spig-subagent/bad-request');
+  }
+  const result = await callSelectionRoute(routes, 'set', { scope: 'global', selection: null, expectedRootSessionId: root.id });
+  assert.equal(result.error?.code, 'spig-subagent/bad-request');
+  assert.equal((await callSelectionRoute(routes, 'set', { scope: 'global', selection: null })).ok, true);
+});
+
 test("a selection validated for a replaced root cannot commit to that Session id", async (t) => {
   const preflight = Promise.withResolvers();
   const started = Promise.withResolvers();
@@ -435,6 +464,29 @@ test("a selection validated for a replaced root cannot commit to that Session id
   preflight.resolve(deep);
   assert.equal((await save).error?.code, "spig-subagent/session-changed");
   assert.equal(store.get(root.id), null);
+});
+
+for (const role of ['primary', 'fallback']) test(`a ${role} write rechecks the root after asynchronous persistence starts`, async t => {
+  const { root, child, other, agents, store, routes } = await installFixture(t);
+  const setter = role === 'primary' ? 'set' : 'setFallback';
+  const getter = role === 'primary' ? 'get' : 'getFallback';
+  await store[setter](root.id, normal);
+  const original = store[setter].bind(store);
+  store[setter] = (...args) => {
+    const pending = original(...args);
+    // Queue task runs first, then the child moves while mkdir is pending.
+    queueMicrotask(() => agents.set(child.id, other));
+    return pending;
+  };
+  const result = await callSelectionRoute(routes, 'set', { sessionId: child.id, ...(role === 'fallback' && { role }), selection: deep });
+  assert.equal(agents.get(child.id), other);
+  assert.equal(result.error?.code, 'spig-subagent/session-changed');
+  assert.deepEqual(store[getter](root.id), normal);
+  const restored = new store.constructor(store.filePath);
+  assert.deepEqual(restored[getter](root.id), normal);
+  assert.equal(restored[getter](other.id), null);
+  await original(other.id, deep);
+  assert.deepEqual(store[getter](other.id), deep);
 });
 
 test("an explicit default effort stays omitted, even if preflight returns an adapter default", async (t) => {

@@ -1,6 +1,8 @@
 # spig-dsh-toolkit
 
-Plugin modular para o DeepSeek Harness (DSH) que centraliza os plugins `spig-dsh-subscriptions` e `spig-dsh-thinking-provider` como componentes independentes, cada um com seu próprio toggle em **Plugins → Installed → Spig Toolkit**.
+Plugin modular para o DeepSeek Harness (DSH), com oito componentes independentes em **Plugins → Installed → Spig Toolkit**.
+
+> **Candidato de laboratório 2.4.0-rc.1** para DSH **0.2.2-rc.5**. Não instalar no SIG-DSHA build357 com DSH rc.1. Os patches de presets são aplicados antes dos toggles. O contrato do Loader, a composição efetiva e os testes no Android são verificações distintas. Consulte [decisões de compatibilidade](docs/UNIVERSAL-LAB.md).
 
 ## Componentes incluídos
 
@@ -9,6 +11,8 @@ Plugin modular para o DeepSeek Harness (DSH) que centraliza os plugins `spig-dsh
 - **Busca em sessões** (`session-search`): busca no conteúdo e lupa na conversa. Desligada por padrão, sem índice ou rota de busca montados enquanto inativa.
 - **Seleção de Subagentes** (`subagent-selection`, painel próprio em Configurações): escolha principal e reserva, cada uma com seu nível de raciocínio, por sessão raiz. Antes de criar um `spawn`/`fork`, se o principal estiver indisponível, o Toolkit tenta a reserva e depois o modelo da sessão. Sem principal vale **Herdar do chat**. Depois de iniciada a chamada ao modelo, erros (por exemplo, HTTP 429) seguem a política de retry do DSH, sem trocar de modelo no meio do passo. Consulte [o contrato e seus limites](docs/SUBAGENT-MODEL-DESIGN.md).
 - **Seletor de compactação** (`compaction-selector`): em **Configurações → Compactação**, escolha diretamente o modelo principal e, se desejar, a reserva para resumir o histórico. O modelo da sessão continua sendo a última alternativa. Os dois painéis usam o slider do Thinking Provider quando ligado e o seletor padrão do composer quando desligado, sem escrever na escolha do chat.
+- **Archive Manager** (`archive-manager`): catálogo e operações sobre sessões arquivadas, lixeira e cofre. Desligado por padrão. A proteção do cofre continua valendo para a exclusão pelo Mobile mesmo com esse painel desativado.
+- **Mobile** (`mobile`): interface adaptativa em inglês, exclusão com retenção física em `.sessions-trash` (recuperação manual no Host, não pelo Archive) e transferência de arquivos. Habilitado por preferência inicial. Aguarda inventário confiável e não deve operar junto com `dsh-web-mobile`. A integração nativa é opcional; abrir a página no celular não implica que o servidor rode no Android.
 - **General Configs** (`general-configs`, engrenagem desativada por padrão): utilidades gerais no PC — **Sidebar Bottom** (engrenagem de configurações substituindo `... More`). A compactação é configurada no componente **Seletor de compactação**.
 
 > **Nota:** a inicialização supervisionada do Windows (porta 3080 sem login) e o botão de Restart da barra lateral foram movidos para o plugin `spig-dsh-supervisor`. Instale-o separadamente para essas funções.
@@ -18,7 +22,7 @@ Plugin modular para o DeepSeek Harness (DSH) que centraliza os plugins `spig-dsh
 1. No DSH, abra **Plugins** e desative (ou remova) os plugins individuais:
    - `spig-dsh-subscriptions`
    - `spig-dsh-thinking-provider`
-2. Instale o `spig-dsh-toolkit` apontando para o diretório local `D:\Projetos\spig-dsh-toolkit` (**Plugins → Add plugin**).
+2. Somente em laboratório qualificado, use o pacote verificado do `spig-dsh-toolkit` em **Plugins → Add plugin**. Nunca contorne incompatibilidades de versão. Se o Mobile integrado estiver ativo, não tente forçar a ativação de um segundo Mobile.
 3. Abra **Plugins → Installed → Spig Toolkit** para ativar ou desativar cada componente individualmente.
 
 > **Nota:** Todas as credenciais e preferências do Subscriptions (`$DSH_HOME/plugins/subscriptions/`) são preservadas automaticamente. Caso algum plugin legado ainda esteja ativo, o Toolkit detecta o conflito automaticamente e evita registro duplicado.

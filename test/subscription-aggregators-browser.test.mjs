@@ -16,21 +16,21 @@ const unavailable = !existsSync(chrome) || !existsSync(join(pin, 'react/package.
 const source = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 function script(js) { return `<script>${js.replace(/<\/script/gi, '<\\/script')}</script>`; }
 
-test('subscription aggregators use real Settings + composer slots offline (Direct 6, Providers 2)', {
+for (const bundled of [false, true]) test(`${bundled ? 'bundle' : 'standalone'}: subscription aggregators use real Settings + composer slots offline (Direct 6, Providers 2)`, {
   skip: !strictIntegration && unavailable ? 'requires SPIG_CHROME_BIN and SPIG_REACT_PIN_DIR' : false,
 }, () => {
   for (const [pkg, version] of Object.entries({ react: '19.2.7', 'react-dom': '19.2.7', scheduler: '0.27.0' })) {
     assert.equal(JSON.parse(readFileSync(join(pin, pkg, 'package.json'))).version, version, `${pkg} pin`);
   }
   const scripts = [script(`const modules = {}; function require(id) { if (!(id in modules)) throw Error('unknown module '+id); return modules[id]; }
-    window.EventSource = undefined; window.__ModuleLoader__ = {load: entry => window.subscriptionsFactory = entry.factory};
+    window.EventSource = undefined; window.__ModuleLoader__ = {load: entry => window.${bundled ? 'toolkitFactory' : 'subscriptionsFactory'} = entry.factory};
     window.open = () => null; window.confirm = () => false;
     function finish(error) { const out=document.querySelector('output'); if (!out.textContent) out.textContent = encodeURIComponent(JSON.stringify({error})); }
     onerror = (_m,_s,_l,_c,e) => finish(String(e?.stack??_m)); onunhandledrejection = e => finish(String(e.reason));`)];
   for (const [id, pkg, stem] of [['react','react','react'], ['react/jsx-runtime','react','react-jsx-runtime'], ['scheduler','scheduler','scheduler'], ['react-dom','react-dom','react-dom'], ['react-dom/client','react-dom','react-dom-client']]) {
     scripts.push(script(`modules[${JSON.stringify(id)}] = (()=>{const exports={}; const module={exports};\n${readFileSync(join(pin,pkg,'cjs',stem+'.production.js'),'utf8')}\nreturn module.exports;})();`));
   }
-  for (const path of ['../components/subscriptions/lib/client.js', './fixtures/subscription-aggregators-browser.js']) scripts.push(script(source(path)));
+  for (const path of [bundled ? '../lib/client.js' : '../components/subscriptions/lib/client.js', './fixtures/subscription-aggregators-browser.js']) scripts.push(script(source(path)));
   const dir = mkdtempSync(join(tmpdir(), 'spig-aggregators-'));
   try {
     const page = join(dir,'fixture.html');

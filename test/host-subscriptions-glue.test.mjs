@@ -200,6 +200,20 @@ test('pool lookups use the internal provider name, never the spig- route', async
   await assert.rejects(() => pool.prepareCall('spig-opencode', 'go/gpt-5'), /unknown pool model/u);
 });
 
+test('Subscriptions: documented route names match the actual host bundle and standalone table', () => {
+  const text = readFileSync(new URL('../MAPA-TOOLKIT.md', import.meta.url), 'utf8');
+  const row = text.split('\n').find(line => line.startsWith('| `components/subscriptions/lib/auth/rpc.js`'));
+  const names = part => [...part.matchAll(/`(\w+)`/g)].map(m => m[1]);
+  const standalone = readFileSync(new URL('../components/subscriptions/lib/auth/rpc.js', import.meta.url), 'utf8');
+  const base = [...standalone.match(/SUBSCRIPTIONS_AUTH_ENDPOINTS = \[([^\]]+)\]/)[1].matchAll(/['"](\w+)['"]/g)].map(m => m[1]);
+  assert.deepEqual(names(row.split('Base: ')[1].split(' O Host')[0]), base);
+  const actual = [...loadBundleDispatch().endpoints].sort();
+  assert.deepEqual([...base, ...names(row.split('que acrescenta ')[1])].sort(), actual);
+  assert.equal(new Set(actual).size, actual.length);
+  assert.ok(text.includes(`| Subscriptions | ${actual.length} endpoints `));
+  assert.ok(text.includes('`subscriptions-auth.*` (' + actual.length + ' no Host)'));
+});
+
 function loadBundleDispatch() {
   const marker = '//#region src/auth/rpc.ts';
   const start = bundle.indexOf(marker);

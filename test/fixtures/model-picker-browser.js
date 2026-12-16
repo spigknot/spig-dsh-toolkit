@@ -41,7 +41,7 @@
   const wait=async(fn,label)=>{for(let i=0;i<100;i++){const v=fn();if(v)return v;await new Promise(r=>setTimeout(r,20));} throw Error(label+'; panels: '+document.querySelector('main').innerText.slice(0,650));};
   const assert=(v,label)=>{if(!v)throw Error(label);};
   const button=(box,re)=>[...box.querySelectorAll('button:not(:disabled)')].find(b=>re.test(b.textContent.trim()));
-  const client=createToolkitClient(require,{'settings-picker':createSettingsPicker,'thinking-provider':thinkingFactory,'native-model-picker':createNativeModelPicker,'subagent-selection':createSubagentSelectionClient,'compaction-selector':createCompactionSelectorClient});
+  const client=window.toolkitFactory ? window.toolkitFactory(require) : createToolkitClient(require,{'settings-picker':createSettingsPicker,'thinking-provider':thinkingFactory,'native-model-picker':createNativeModelPicker,'subagent-selection':createSubagentSelectionClient,'compaction-selector':createCompactionSelectorClient});
   client.apply(ctxFor());
   const controller=entries.get('spig-dsh-toolkit').entry.inject().controller;
   const ids=['spig-compaction-selector','spig-subagent-selection'];

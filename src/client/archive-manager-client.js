@@ -89,6 +89,8 @@ function createArchiveManagerClient(require) {
       clearFilters: 'Reset filters',
       openFolder: 'Open folder',
       folderOpened: 'Opened workspace folder.',
+      folderRequested: 'Opening requested on the host. You can also copy the path:',
+      folderUnavailable: 'No folder opener available on the host. Copy the path:',
       copyId: 'Copy ID',
       copiedId: 'Session ID copied.',
       preview: 'Preview',
@@ -107,6 +109,7 @@ function createArchiveManagerClient(require) {
       moving: 'Moving…',
       moveSelect: 'Move to workspace…',
       movedWorkspace: 'Moved session to "{workspace}".',
+      movedWithBackup: 'Moved to "{workspace}". Review the retained backup on the Host for additional files or events. Do not repeat the move.',
       orphansTitle: 'Orphan subagents',
       orphansDesc: 'Detect subagent sessions whose parent session was deleted externally and reclaim disk space.',
       orphansScan: 'Scan orphans',
@@ -209,6 +212,8 @@ function createArchiveManagerClient(require) {
       clearFilters: 'Limpar filtros',
       openFolder: 'Abrir pasta',
       folderOpened: 'Pasta do workspace aberta.',
+      folderRequested: 'Abertura solicitada no servidor. Você também pode copiar o caminho:',
+      folderUnavailable: 'Não foi possível abrir a pasta no servidor. Copie o caminho:',
       copyId: 'Copiar ID',
       copiedId: 'ID da sessão copiado.',
       preview: 'Preview',
@@ -227,6 +232,7 @@ function createArchiveManagerClient(require) {
       moving: 'Movendo…',
       moveSelect: 'Mover para workspace…',
       movedWorkspace: 'Sessão movida para "{workspace}".',
+      movedWithBackup: 'Movida para "{workspace}". Confira se a cópia retida no Host contém arquivos ou eventos adicionais. Não repita a movimentação.',
       orphansTitle: 'Subagentes órfãos',
       orphansDesc: 'Detecta subagentes cuja sessão pai foi apagada externamente e libera espaço em disco.',
       orphansScan: 'Escanear órfãos',
@@ -268,6 +274,64 @@ function createArchiveManagerClient(require) {
   // Shared sidebar-entry state bus so Settings toggle and sidebar panel stay in sync.
   const sidebarListeners = new Set();
   let sidebarEntryEnabled = false;
+  // Both panels and the launcher share one preference. Ignore reads that
+  // overlap a local write, even if they finish after its acknowledgement.
+  let sidebarRevision = 0;
+  const sidebarWrites = typeof toolkitArchiveWrites === 'undefined' ? { pending: null } : toolkitArchiveWrites;
+  async function readSidebar(rpc, signal) {
+    if (signal?.aborted) return;
+    if (sidebarWrites.pending) {
+      // Only bound the reader. Never clear the page-wide durable write barrier.
+      let timer, stop;
+      const deadline = new Promise(resolve => {
+        stop = () => resolve(false);
+        timer = setTimeout(stop, 5000);
+        signal?.addEventListener('abort', stop, { once: true });
+      });
+      try {
+        while (sidebarWrites.pending) {
+          const pending = sidebarWrites.pending;
+          if (!await Promise.race([pending.then(() => true), deadline])) {
+            if (signal?.aborted) return;
+            // Stop waiting now, but let a surviving reader resync after the
+            // durable write settles. Detach its panel references on abort.
+            const revision = sidebarRevision;
+            let resume = () => {
+              if (!signal?.aborted && revision === sidebarRevision && !writingSidebar) refreshSidebar(rpc, signal);
+            };
+            const detach = () => { resume = undefined; };
+            signal?.addEventListener('abort', detach, { once: true });
+            const settled = () => {
+              signal?.removeEventListener('abort', detach);
+              resume?.();
+            };
+            pending.then(settled, settled);
+            return;
+          }
+          if (signal?.aborted) return;
+          if (pending === sidebarWrites.pending) break;
+        }
+      } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', stop);
+      }
+    }
+    if (signal?.aborted) return;
+    return rpc('spig-archive.getSettings', {}, signal);
+  }
+  function refreshSidebar(rpc, signal) {
+    const revision = sidebarRevision;
+    readSidebar(rpc, signal).then(res => {
+      if (!signal?.aborted) acceptSidebarRead(revision, res?.settings?.sidebarEntry);
+    }).catch(() => {});
+  }
+  let confirmedSidebar; // Unknown until a successful read or write.
+  let writingSidebar = false;
+  function acceptSidebarRead(revision, value) {
+    if (writingSidebar || revision !== sidebarRevision || typeof value !== 'boolean') return;
+    confirmedSidebar = value;
+    notifySidebarEntry(value);
+  }
   function notifySidebarEntry(next) {
     sidebarEntryEnabled = Boolean(next);
     for (const fn of sidebarListeners) { try { fn(sidebarEntryEnabled); } catch {} }
@@ -278,33 +342,39 @@ function createArchiveManagerClient(require) {
    * "Open (keep archived)" lets the user read/continue an archived conversation
    * without unarchiving it.
    */
+  const navigationOwners = new WeakMap();
   function createArchivedNavigator(ctx) {
-    let allowedId;
     let navigation;
-    let original;
-    let descriptor;
-    let wrapped;
+    let shared;
+    const owner = { ctx };
 
     function resolveNav() {
       const nav = ctx?.get?.('navigation') ?? ctx?.get?.('uiWorkspace')?.navigation;
       if (!nav || nav === navigation) return navigation;
       restore();
       navigation = nav;
-      original = nav.clearArchivedCurrent;
-      descriptor = Object.getOwnPropertyDescriptor(nav, 'clearArchivedCurrent');
-      if (typeof original === 'function') {
-        wrapped = function (...args) {
-          if (allowedId) {
-            const sessions = ctx?.get?.('sessions');
-            const snap = sessions?.list?.getSnapshot?.();
-            const row = snap?.byId?.[allowedId];
-            if ((row?.retainedBy?.mainView ?? 0) > 0) return false;
-          }
-          allowedId = undefined;
-          return original.apply(this, args);
-        };
-        try { nav.clearArchivedCurrent = wrapped; } catch { wrapped = undefined; }
+      shared = navigationOwners.get(nav);
+      if (!shared) {
+        const original = nav.clearArchivedCurrent;
+        const descriptor = Object.getOwnPropertyDescriptor(nav, 'clearArchivedCurrent');
+        const state = { descriptor, owners: new Set() };
+        if (typeof original === 'function') {
+          state.wrapped = function (...args) {
+            const current = state.current;
+            if (current?.allowedId) {
+              const sessions = current.ctx?.get?.('sessions');
+              const row = sessions?.list?.getSnapshot?.()?.byId?.[current.allowedId];
+              if ((row?.retainedBy?.mainView ?? 0) > 0) return false;
+            }
+            state.current = undefined;
+            return original.apply(this, args);
+          };
+          try { nav.clearArchivedCurrent = state.wrapped; } catch { state.wrapped = undefined; }
+        }
+        navigationOwners.set(nav, state);
+        shared = state;
       }
+      shared.owners.add(owner);
       return navigation;
     }
 
@@ -312,27 +382,29 @@ function createArchiveManagerClient(require) {
       const nav = resolveNav();
       const opener = nav?.openSession ?? ctx?.get?.('uiWorkspace')?.openSession;
       if (typeof opener !== 'function') return false;
-      allowedId = keepArchived ? sessionId : undefined;
+      owner.allowedId = keepArchived ? sessionId : undefined;
+      if (shared) shared.current = owner;
       try {
         opener.call(nav ?? ctx?.get?.('uiWorkspace'), sessionId);
         return true;
       } catch {
-        allowedId = undefined;
+        owner.allowedId = undefined;
         return false;
       }
     }
 
     function restore() {
-      allowedId = undefined;
-      if (!navigation || !wrapped) return;
-      if (Object.getOwnPropertyDescriptor(navigation, 'clearArchivedCurrent')?.value === wrapped) {
-        if (descriptor) Object.defineProperty(navigation, 'clearArchivedCurrent', descriptor);
-        else delete navigation.clearArchivedCurrent;
+      if (!shared) return;
+      const nav = navigation, state = shared;
+      navigation = shared = undefined;
+      state.owners.delete(owner);
+      if (state.current === owner) state.current = undefined;
+      if (state.owners.size) return;
+      navigationOwners.delete(nav);
+      if (state.wrapped && Object.getOwnPropertyDescriptor(nav, 'clearArchivedCurrent')?.value === state.wrapped) {
+        if (state.descriptor) Object.defineProperty(nav, 'clearArchivedCurrent', state.descriptor);
+        else delete nav.clearArchivedCurrent;
       }
-      navigation = undefined;
-      original = undefined;
-      descriptor = undefined;
-      wrapped = undefined;
     }
 
     return { open, dispose: restore };
@@ -439,6 +511,7 @@ function createArchiveManagerClient(require) {
     const reqGen = useRef(0);
     const trashAllScopeRef = useRef(null);
     const abortRef = useRef(null);
+    const panelSignal = useRef(null);
     const navRef = useRef(null);
     if (!navRef.current) navRef.current = injectedNav ?? createArchivedNavigator(ctx);
 
@@ -465,33 +538,31 @@ function createArchiveManagerClient(require) {
       return { gen: reqGen.current, signal: ac.signal };
     }
 
-    async function loadBoot() {
+    async function loadBoot(signal) {
+      refreshSidebar(rpc, signal);
       try {
-        const [c, s] = await Promise.all([
-          rpc('spig-archive.capabilities').catch(() => ({})),
-          rpc('spig-archive.getSettings').catch(() => null),
-        ]);
-        if (c) setCaps(c);
-        if (s?.settings && typeof s.settings.sidebarEntry === 'boolean') {
-          setSidebarEntry(s.settings.sidebarEntry);
-          notifySidebarEntry(s.settings.sidebarEntry);
-        }
+        const caps = await rpc('spig-archive.capabilities', {}, signal);
+        if (!signal.aborted && caps) setCaps(caps);
       } catch {}
     }
 
     async function loadProjects() {
+      const signal = panelSignal.current;
+      if (signal?.aborted) return;
       try {
-        const data = await rpc('spig-archive.projects');
+        const data = await rpc('spig-archive.projects', {}, signal);
+        if (signal?.aborted) return;
         const list = data.projects ?? [];
         setProjects(list);
         setProjectId((prev) => (prev === ALL_PROJECTS || list.some((p) => p.id === prev) ? prev : ALL_PROJECTS));
       } catch (e) {
-        setError(e.message);
+        if (!signal?.aborted) setError(e.message);
       }
     }
 
     async function loadSessionList(scope, wsId, query, cursor, append = false) {
       if (!wsId) { setItems([]); setNextCursor(undefined); setComplete(true); return; }
+      if (panelSignal.current?.aborted) return;
       const { gen, signal } = startRequest();
       setLoading(true);
       setError(null);
@@ -536,6 +607,7 @@ function createArchiveManagerClient(require) {
     }
 
     async function loadTrash({ preserveError = false } = {}) {
+      if (panelSignal.current?.aborted) return;
       const { gen, signal } = startRequest();
       setLoading(true);
       // preserveError: a reload triggered by a failed confirmPurge must show
@@ -554,6 +626,7 @@ function createArchiveManagerClient(require) {
     }
 
     async function loadSafe() {
+      if (panelSignal.current?.aborted) return;
       const { gen, signal } = startRequest();
       setLoading(true);
       setError(null);
@@ -577,12 +650,16 @@ function createArchiveManagerClient(require) {
     };
 
     useEffect(() => {
-      void loadBoot();
+      const boot = new AbortController();
+      panelSignal.current = boot.signal;
+      void loadBoot(boot.signal);
       void loadProjects();
       const onSync = (val) => setSidebarEntry(val);
       sidebarListeners.add(onSync);
       return () => {
+        boot.abort();
         sidebarListeners.delete(onSync);
+        reqGen.current += 1;
         abortRef.current?.abort();
         if (!injectedNav) navRef.current?.dispose?.();
       };
@@ -614,18 +691,28 @@ function createArchiveManagerClient(require) {
     }
 
     async function handleToggleSidebar(next) {
+      const revision = ++sidebarRevision;
+      writingSidebar = true;
       setError(null);
-      setSidebarEntry(next);
       notifySidebarEntry(next);
+      // Serialize writes across both panels; only the latest intent owns the UI.
+      const write = (sidebarWrites.pending ?? Promise.resolve()).then(() => rpc('spig-archive.updateSettings', { sidebarEntry: next }));
+      const pending = write.then(() => {}, () => {});
+      sidebarWrites.pending = pending;
+      pending.then(() => { if (sidebarWrites.pending === pending) sidebarWrites.pending = null; });
       try {
-        const res = await rpc('spig-archive.updateSettings', { sidebarEntry: next });
-        const saved = Boolean(res?.settings?.sidebarEntry);
-        setSidebarEntry(saved);
-        notifySidebarEntry(saved);
+        const res = await write;
+        if (typeof res?.settings?.sidebarEntry !== 'boolean') throw new Error('Invalid Host response');
+        confirmedSidebar = res.settings.sidebarEntry;
       } catch (e) {
-        setSidebarEntry(!next);
-        notifySidebarEntry(!next);
-        setError(e.message);
+        if (revision === sidebarRevision) setError(e.message);
+      } finally {
+        if (revision === sidebarRevision) {
+          writingSidebar = false;
+          sidebarRevision++;
+          if (typeof confirmedSidebar === 'boolean') notifySidebarEntry(confirmedSidebar);
+          else refreshSidebar(rpc, panelSignal.current);
+        }
       }
     }
 
@@ -669,8 +756,9 @@ function createArchiveManagerClient(require) {
       if (!projectId || projectId === ALL_PROJECTS) return;
       setError(null);
       try {
-        await rpc('spig-archive.openWorkspaceFolder', { workspaceId: projectId });
-        setNotice({ text: t('folderOpened') });
+        const result = await rpc('spig-archive.openWorkspaceFolder', { workspaceId: projectId });
+        if (result?.opened) setNotice({ text: t('folderOpened') });
+        else setNotice({ text: t(result?.requested ? 'folderRequested' : 'folderUnavailable'), path: result?.path });
       } catch (e) { setError(e.message); }
     }
 
@@ -754,7 +842,10 @@ function createArchiveManagerClient(require) {
       setBusyRow({ id: item.sessionId, action: 'move' });
       try {
         const res = await rpc('spig-archive.moveSession', { sessionId: item.sessionId, targetWorkspaceId });
-        setNotice({ text: t('movedWorkspace', { workspace: res.toWorkspaceTitle || targetWorkspaceId }) });
+        setNotice({
+          text: t(res.backupRetained ? 'movedWithBackup' : 'movedWorkspace', { workspace: res.toWorkspaceTitle || targetWorkspaceId }),
+          path: res.backupRetained,
+        });
         void loadProjects();
         reloadTab();
       } catch (e) { setError(e.message); } finally { setBusyRow(null); }
@@ -907,7 +998,7 @@ function createArchiveManagerClient(require) {
         setSelectedIds((prev) => { const n = new Set(prev); n.delete(item.sessionId); return n; });
         setNotice({ text: t('unarchivedNote') });
         void loadProjects();
-        if (openAfter) navRef.current?.open(item.sessionId, { keepArchived: false });
+        if (openAfter && !panelSignal.current?.aborted) navRef.current?.open(item.sessionId, { keepArchived: false });
       } catch (e) { setError(e.message); } finally { setBusyRow(null); }
     }
 
@@ -1150,6 +1241,10 @@ function createArchiveManagerClient(require) {
       ),
       notice && h('div', { role: 'status', style: { display: 'flex', alignItems: 'center', gap: '10px', fontSize: '12px', padding: '8px 10px', borderRadius: '7px', border: '1px solid var(--dsw-alias-border-l2, rgba(148,163,184,0.3))' } },
         h('span', null, notice.text),
+        notice.path && h('input', {
+          type: 'text', readOnly: true, value: notice.path, 'aria-label': t('projectLabel'),
+          onFocus: e => e.currentTarget.select(), style: { ...inputStyle, minWidth: 0, flex: 1 },
+        }),
         notice.undoEntry && h('button', { type: 'button', style: btnStyle(false, busy), disabled: busy, onClick: () => void handleRestore(notice.undoEntry) }, t('undo')),
         notice.undoArchiveIds && h('button', { type: 'button', style: btnStyle(false, busy), disabled: busy, onClick: () => void handleUndoArchiveBatch(notice.undoArchiveIds) }, t('undoBatch')),
       ),
@@ -1382,7 +1477,7 @@ function createArchiveManagerClient(require) {
           offRow = typeof res === 'function' ? res : () => {};
         }
       } else {
-        const layout = ctx.get?.('layout');
+        const layout = confirmedSidebar === false && !writingSidebar ? ctx.get?.('layout') : undefined;
         try {
           if (layout?.panelInfo?.getSnapshot?.()?.activePanelId === SIDEBAR_PANEL_ID) {
             layout.selectPanel?.(null);
@@ -1407,14 +1502,15 @@ function createArchiveManagerClient(require) {
       return () => { sidebarReady = false; unmountRow(); };
     });
 
-    callRpc('spig-archive.getSettings').then((res) => {
-      if (!destroyed && typeof res?.settings?.sidebarEntry === 'boolean') {
-        notifySidebarEntry(res.settings.sidebarEntry);
-      }
+    const revision = sidebarRevision;
+    const boot = new AbortController();
+    readSidebar(callRpc, boot.signal).then((res) => {
+      if (!destroyed) acceptSidebarRead(revision, res?.settings?.sidebarEntry);
     }).catch(() => {});
 
     return () => {
       destroyed = true;
+      boot.abort();
       sidebarListeners.delete(onToggle);
       unmountRow();
       unmountMain();

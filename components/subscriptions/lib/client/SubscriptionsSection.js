@@ -45,12 +45,14 @@ const CLIENT_VERSION_SOURCES = {
 };
 /** Card display metadata, in page order (names are brand names, not translated). */
 const PROVIDERS = [
-    { id: 'codex', name: 'Codex' },
-    { id: 'claude', name: 'Claude' },
-    { id: 'antigravity', name: 'Google' },
-    { id: 'muse', name: 'Muse' },
-    { id: 'grok', name: 'Grok' },
-    { id: 'copilot', name: 'Copilot' },
+    { id: 'codex', name: 'Codex', category: 'direct' },
+    { id: 'claude', name: 'Claude', category: 'direct' },
+    { id: 'antigravity', name: 'Google', category: 'direct' },
+    { id: 'muse', name: 'Muse', category: 'direct' },
+    { id: 'grok', name: 'Grok', category: 'direct' },
+    { id: 'copilot', name: 'Copilot', category: 'direct' },
+    { id: 'commandcode', name: 'CommandCode', category: 'providers' },
+    { id: 'opencode', name: 'OpenCode', category: 'providers' },
 ];
 /** Return the visible providers in fixed tab order. */
 export function sortedSubscriptionProviders() {
@@ -175,6 +177,8 @@ const styles = {
 };
 /** Status dot color for one provider state. */
 function dotColor(status) {
+    if (status?.initFailure?.code === 'provider-init-failed')
+        return 'var(--dsw-alias-state-error-primary)';
     if (status?.busy === true)
         return 'var(--dsw-alias-state-warn-label)';
     if ((status?.accounts.length ?? 0) > 0)
@@ -206,6 +210,8 @@ export function ClientVersionTag({ clientVersion, t }) {
 function statusText(t, status) {
     if (status === undefined)
         return t('checking');
+    if (status.initFailure?.code === 'provider-init-failed')
+        return t('providerInitFailed');
     if (status.busy)
         return t('loginInProgress');
     if (status.accounts.length > 0)

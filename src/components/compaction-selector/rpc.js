@@ -142,6 +142,8 @@ export async function dispatchCompactionRpc(deps, endpoint, payload, signal) {
           return rpcError("compaction/bad-request", "set requires { value: selection | null }");
         }
         if (payload.value === undefined) return rpcError("compaction/bad-request", "set requires a selection or null");
+        const lifetime = deps.store.lifetime;
+        if (lifetime) signal = signal ? AbortSignal.any([signal, lifetime]) : lifetime;
         signal?.throwIfAborted();
         const value = validateSelection(payload.value) ?? null;
         const fence = fenceFor(deps);
@@ -164,7 +166,15 @@ export async function dispatchCompactionRpc(deps, endpoint, payload, signal) {
           return { ok: true, value: await buildView(deps, payload) };
         }
         await deps.store.set(value);
-        return { ok: true, value: await buildView(deps, payload) };
+        // The durable write succeeded. A retired context or unavailable
+        // catalog must not turn that acknowledgement into a cancellation.
+        if (!signal?.aborted && payload.includeCatalog !== false) {
+          try { return { ok: true, value: await buildView(deps, payload) }; }
+          catch { /* Return the committed preference without enrichment. */ }
+        }
+        return { ok: true, value: {
+          selection: deps.store.get() ?? null, providers: [], efforts: [...COMPACTION_EFFORTS],
+        } };
       }
       case "notices": {
         const sessionId = payload && typeof payload === "object" ? payload.sessionId : undefined;

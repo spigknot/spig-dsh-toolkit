@@ -10,7 +10,10 @@ function require(name) {
   if (Object.prototype.hasOwnProperty.call(__spigMods, name)) return __spigMods[name];
   throw new Error('no module: ' + name);
 }
-window.__ModuleLoader__ = { load: function (entry) { window.__spigEntry = entry; } };
+window.__ModuleLoader__ = { load: function (entry) {
+  if (entry.id === 'spig-dsh-toolkit') window.__spigToolkit = entry;
+  else window.__spigEntry = entry;
+} };
 window.__spigEarlyErrors = [];
 window.addEventListener('error', function (e) { var t = e && e.target && e.target.src ? ' src=' + e.target.src.split('/').slice(-1)[0] : ''; window.__spigEarlyErrors.push(String((e && e.message) || e) + ' @' + ((e && e.filename) || '?') + ':' + ((e && e.lineno) || '?') + t); });
 window.addEventListener('unhandledrejection', function (e) { window.__spigEarlyErrors.push('unhandled: ' + String((e && e.reason && (e.reason.stack || e.reason)) || e.reason || e)); });

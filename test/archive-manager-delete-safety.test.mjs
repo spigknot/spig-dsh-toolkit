@@ -116,7 +116,7 @@ test('BUG-01: beginPurge persists a purging reservation that survives a restart 
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).entries.find((x) => x.sessionId === 's1').state, 'purged');
 });
 
-function makePhysicalHarness(t, { gate, started, header = { id: 'p1', cwd: 'C:\\Alpha', createdAt: 1, version: 1 }, extra = {} } = {}) {
+async function makePhysicalHarness(t, { gate, started, header = { id: 'p1', cwd: 'C:\\Alpha', createdAt: 1, version: 1 }, extra = {} } = {}) {
   const built = makeHost(t, { archived: [header.id], extra: {} });
   const dir = built.dir;
   const headers = new Map([[header.id, header]]);
@@ -130,9 +130,19 @@ function makePhysicalHarness(t, { gate, started, header = { id: 'p1', cwd: 'C:\\
   const sessionsService = {
     get: (id) => live.get(id),
     list: () => [...live.values()],
-    async flush() { started?.resolve(); if (gate) await gate.promise; },
+    async flush() { started?.resolve(); if (gate) await gate.promise; return true; },
   };
+  const { acquireAgentHandleCapture } = await import('../src/core/agent-handle-capture.js');
+  const agent = { id: header.id, session: live.get(header.id), inbox: { hasPending: false }, cancel() {}, async whenIdle() {} };
+  const agentsService = {
+    get: id => live.has(id) ? agent : undefined,
+    async create() { return { agent, async dispose() { live.delete(header.id); } }; },
+  };
+  const capture = acquireAgentHandleCapture(agentsService);
+  t.after(() => capture.release());
+  await agentsService.create({ sessionId: header.id });
   const host = createArchiveManagerHost({
+    agentsService,
     workspaceRegistry: {
       list: () => built.workspaces,
       get: (id) => built.workspaces.find((w) => w.id === id),
@@ -157,12 +167,12 @@ function makePhysicalHarness(t, { gate, started, header = { id: 'p1', cwd: 'C:\\
 test('BUG-01: the purging reservation is durable before the physical delete, and restore cannot win mid-delete', async (t) => {
   const gate = Promise.withResolvers();
   const started = Promise.withResolvers();
-  const { host, dir, artifact } = makePhysicalHarness(t, { gate, started });
+  const { host, dir, artifact } = await makePhysicalHarness(t, { gate, started });
 
   const trashed = await host.trash({ sessionId: 'p1', workspaceId: 'w1' });
   const prep = host.preparePurge({ entryId: trashed.entryId, revision: trashed.revision });
   const pConfirm = host.confirmPurge({ token: prep.token });
-  await started.promise;
+  await Promise.race([started.promise, pConfirm.then(() => assert.fail('purge ended before flush'))]);
 
   const onDisk = JSON.parse(readFileSync(join(dir, 'trash.json'), 'utf8')).entries.find((x) => x.sessionId === 'p1');
   assert.equal(onDisk.state, 'purging', 'reservation persisted before the delete runs');
@@ -185,12 +195,12 @@ test('BUG-01: token expiry during the physical delete does not strand the delete
   const probeDir = makeTempDir(t);
   let clock = 1000;
   const trashStore = new TrashStore({ filePath: join(probeDir, 'trash.json'), now: () => clock, onWarn() {} });
-  const { host, artifact } = makePhysicalHarness(t, { gate, started, extra: { trashStore } });
+  const { host, artifact } = await makePhysicalHarness(t, { gate, started, extra: { trashStore } });
 
   const trashed = await host.trash({ sessionId: 'p1', workspaceId: 'w1' });
   const prep = host.preparePurge({ entryId: trashed.entryId, revision: trashed.revision });
   const pConfirm = host.confirmPurge({ token: prep.token });
-  await started.promise;
+  await Promise.race([started.promise, pConfirm.then(() => assert.fail('purge ended before flush'))]);
   clock += 10 * 60_000; // far past the 2-minute token TTL, while the delete is in flight
   gate.resolve();
 
@@ -232,6 +242,68 @@ function makeCascadeHarness(t, { headersList, liveHeaders = [], extra = {} } = {
   });
   return { host, trashStore: built.trashStore, safeStore: built.safeStore, dir, headers, artifact: (id) => join(dir, id + '.jsonl') };
 }
+
+for (const busyId of ['p1', 'sub1']) {
+  test(`fresh purge refused before effects by busy ${busyId} remains restorable`, async t => {
+    const headersList = [{ id: 'p1' }, { id: 'sub1', origin: 'subagent', parentSession: 'p1' }];
+    const { host, trashStore, artifact } = makeCascadeHarness(t, { headersList, extra: {
+      agentsService: { get: id => id === busyId ? { busy: true } : undefined },
+    } });
+    const trashed = await host.trash({ sessionId: 'p1', workspaceId: 'w1' });
+    const { token } = host.preparePurge(trashed);
+    await assert.rejects(host.confirmPurge({ token }), { code: 'archive/session-busy' });
+    for (const header of headersList) assert.equal(readFileSync(artifact(header.id), 'utf8'), JSON.stringify(header) + '\n');
+    const entry = trashStore.list().find(e => e.sessionId === 'p1');
+    assert.equal(entry.state, 'trash');
+    await host.restore(entry);
+    assert.ok(!trashStore.hiddenIds().has('p1'));
+  });
+}
+
+for (const mode of ['existing log', 'stat alone', 'lookup failed', 'scan failed', 'verified retry']) {
+  test(`missing purge header: ${mode}`, async t => {
+    const removed = [];
+    const persistence = { list: async () => [], stat: async () => undefined,
+      locate() { throw new Error('must not invent a path'); } };
+    const { host, headers, trashStore, artifact } = makeCascadeHarness(t, {
+      headersList: [{ id: 'p1' }],
+      extra: { sessionPersistence: persistence, emitRemoved: id => removed.push(id) },
+    });
+    const trashed = await host.trash({ sessionId: 'p1', workspaceId: 'w1' });
+    headers.clear();
+    if (mode !== 'stat alone') persistence.findLog = async () => {
+      if (mode === 'lookup failed') throw new Error('unreadable');
+      return mode === 'existing log' ? artifact('p1') : undefined;
+    };
+    if (mode === 'scan failed') persistence.root = artifact('p1'); // file, not a directory
+    if (mode === 'verified retry') {
+      const reservation = await trashStore.beginPurge(host.preparePurge(trashed));
+      rmSync(artifact('p1'));
+      const result = await host.confirmPurge(host.preparePurge(reservation));
+      assert.equal(result.physicallyDeleted, true);
+      assert.deepEqual(removed, ['p1']);
+      return;
+    }
+    await assert.rejects(host.confirmPurge(host.preparePurge(trashed)), { code: 'archive/delete-failed' });
+    assert.ok(existsSync(artifact('p1')));
+    assert.deepEqual(removed, []);
+    assert.notEqual(trashStore.list().find(e => e.sessionId === 'p1')?.state, 'purged');
+  });
+}
+
+test('a late Safe refusal after a child was removed cannot unlock the parent', async t => {
+  const headersList = [{ id: 'p1' }, { id: 'sub1', origin: 'subagent', parentSession: 'p1' }];
+  const { host, trashStore, safeStore, artifact } = makeCascadeHarness(t, { headersList });
+  const hidden = safeStore.hiddenIds.bind(safeStore);
+  safeStore.hiddenIds = () => existsSync(artifact('sub1')) ? hidden() : new Set(['p1']);
+  const trashed = await host.trash({ sessionId: 'p1', workspaceId: 'w1' });
+  await assert.rejects(host.confirmPurge(host.preparePurge(trashed)), { code: 'archive/in-safe' });
+  assert.equal(existsSync(artifact('sub1')), false);
+  assert.equal(existsSync(artifact('p1')), true);
+  const entry = trashStore.list().find(e => e.sessionId === 'p1');
+  assert.equal(entry.state, 'purging');
+  await assert.rejects(host.restore(entry), { code: 'archive/purging' });
+});
 
 test('RISCO-02: a Safe-protected subagent descendant blocks the whole cascade purge', async (t) => {
   const parent = { id: 'p1', cwd: 'C:\\Alpha', createdAt: 1, version: 1 };

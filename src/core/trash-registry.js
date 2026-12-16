@@ -50,7 +50,7 @@ function defaultStorePath(file, dshHomePathFn) {
 export function defaultTrashPath(dshHomePathFn) { return defaultStorePath('archive-trash.json', dshHomePathFn); }
 export function defaultSafePath(dshHomePathFn) { return defaultStorePath('archive-safe.json', dshHomePathFn); }
 
-function validEntry(e) {
+export function validEntry(e) {
   return e && typeof e === 'object'
     && typeof e.entryId === 'string' && e.entryId.length > 0
     && typeof e.sessionId === 'string' && e.sessionId.length > 0
@@ -58,7 +58,7 @@ function validEntry(e) {
     && Number.isSafeInteger(e.revision);
 }
 
-function parse(raw) {
+export function parse(raw) {
   const clean = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
   const parsed = JSON.parse(clean);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('trash file must be an object');

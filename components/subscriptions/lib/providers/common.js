@@ -8,6 +8,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { CONTEXT_WINDOW_EXCEEDED_CODE, isContextWindowExceededError, isQuotaExceededError, LlmError, QUOTA_EXCEEDED_CODE, ReasoningEffortId, } from '@deepseek-ai/dsh-llm';
 import { durationMs, rateLimitDiagnostics, retryAfterInstant, waitFromReset } from './rate-limit.js';
+import { isDeepStrictEqual } from 'node:util';
 /**
  * Validate a configured model catalog (mirrors llm-deepseek's resolveModels).
  * @param models - raw configured entries.
@@ -329,8 +330,8 @@ export async function oauthEndpointError(response, label) {
  */
 export class TokenManager {
     options;
-    /** The single in-flight refresh flight, shared by every coalesced waiter. */
-    inflight;
+    // Only outstanding refreshes are shared. No credential-derived map keys.
+    static flights = new Set();
     constructor(options) {
         this.options = options;
         this.options = options;
@@ -371,15 +372,15 @@ export class TokenManager {
         // never needs the session attached to (or read back from) a thrown
         // error — errors may be shared, reused or frozen across flights,
         // and must never become a carrier for credential material.
-        if (this.inflight === undefined) {
-            const flight = { attempted: undefined, promise: undefined, permanent: undefined };
-            flight.promise = this.doRefresh(session, flight).finally(() => {
-                if (this.inflight === flight)
-                    this.inflight = undefined;
-            });
-            this.inflight = flight;
+        const [storage, provider, account] = this.options.refreshScope?.() ?? [this];
+        let flight = [...TokenManager.flights].find(item => item.storage === storage
+            && item.provider === provider && item.account === account
+            && isDeepStrictEqual(item.attempted ?? item.initial, session));
+        if (!flight) {
+            flight = { storage, provider, account, initial: session };
+            TokenManager.flights.add(flight);
+            flight.promise = this.doRefresh(session, flight).finally(() => TokenManager.flights.delete(flight));
         }
-        const flight = this.inflight;
         try {
             return await flight.promise;
         }

@@ -16,20 +16,21 @@ const unavailable = !existsSync(chrome) || !existsSync(join(pin, 'react/package.
 const source = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 function script(js) { return `<script>${js.replace(/<\/script/gi, '<\\/script')}</script>`; }
 
-test('registered settings panels use role-local pickers across Thinking remounts without Config', {
+for (const bundled of [false, true]) test(`${bundled ? 'bundle' : 'sources'}: registered settings panels use role-local pickers across Thinking remounts without Config`, {
   skip: !strictIntegration && unavailable ? 'requires SPIG_CHROME_BIN and SPIG_REACT_PIN_DIR' : false,
 }, () => {
   for (const [pkg, version] of Object.entries({ react: '19.2.7', 'react-dom': '19.2.7', scheduler: '0.27.0' })) {
     assert.equal(JSON.parse(readFileSync(join(pin, pkg, 'package.json'))).version, version, `${pkg} pin`);
   }
   const scripts = [script(`const modules = {}; function require(id) { if (!(id in modules)) throw Error('unknown module '+id); return modules[id]; }
-    window.EventSource = undefined; window.__ModuleLoader__ = {load: entry => window.thinkingFactory = entry.factory};
+    window.EventSource = undefined; window.__ModuleLoader__ = {load: entry => window.${bundled ? 'toolkitFactory' : 'thinkingFactory'} = entry.factory};
     function finish(error) { const out=document.querySelector('output'); if (!out.textContent) out.textContent = encodeURIComponent(JSON.stringify({error})); }
     onerror = (_m,_s,_l,_c,e) => finish(String(e?.stack??_m)); onunhandledrejection = e => finish(String(e.reason));`)];
   for (const [id, pkg, stem] of [['react','react','react'], ['react/jsx-runtime','react','react-jsx-runtime'], ['scheduler','scheduler','scheduler'], ['react-dom','react-dom','react-dom'], ['react-dom/client','react-dom','react-dom-client']]) {
     scripts.push(script(`modules[${JSON.stringify(id)}] = (()=>{const exports={}; const module={exports};\n${readFileSync(join(pin,pkg,'cjs',stem+'.production.js'),'utf8')}\nreturn module.exports;})();`));
   }
-  for (const path of ['../components/thinking-provider/lib/client.js', ...['toolkit-client','settings-picker','subagent-selection-client','native-model-picker','compaction-selector-client'].map(f => '../src/client/'+f+'.js'), './fixtures/model-picker-browser.js']) scripts.push(script(source(path)));
+  const sources = bundled ? ['../lib/client.js'] : ['../components/thinking-provider/lib/client.js', ...['toolkit-client','settings-picker','subagent-selection-client','native-model-picker','compaction-selector-client'].map(f => '../src/client/'+f+'.js')];
+  for (const path of [...sources, './fixtures/model-picker-browser.js']) scripts.push(script(source(path)));
   const dir = mkdtempSync(join(tmpdir(), 'spig-picker-'));
   try {
     const page = join(dir,'fixture.html');

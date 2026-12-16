@@ -191,6 +191,49 @@ test("controller surfaces owner-only set rejections without crashing", async () 
   assert.match(state.error, /owner only/u);
 });
 
+for (const fails of [false, true]) test(`remount across Thinking change waits for compaction save (failure=${fails})`, async () => {
+  const factory = new Function(`${readFileSync(selectorSource, 'utf8')}\nreturn createCompactionSelectorClient;`)();
+  const gate = Promise.withResolvers();
+  const calls = [];
+  let selection = null;
+  const connection = { rpc: { async call(_, method, payload) {
+    calls.push(method);
+    if (method === 'spig-compaction.set') {
+      await gate.promise;
+      if (fails) throw new Error('offline');
+      selection = payload.value;
+    }
+    return { ok: true, value: { selection } };
+  } } };
+  const mount = slider => factory(() => ({}), slider).createCompactionSelectorController(connection);
+  const before = mount(null);
+  await before.refresh();
+  const save = before.save({ primary: { provider: 'p', model: 'new' }, scope: 'all', useAntigravity: false });
+  const after = mount(() => null);
+  const read = after.refresh();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(after.getSnapshot().ready, false);
+  await after.save(null);
+  assert.deepEqual(calls, ['spig-compaction.get', 'spig-compaction.set']);
+  gate.resolve();
+  await Promise.all([save, read]);
+  assert.equal(after.getSnapshot().ready, true);
+  assert.equal(after.getSnapshot().view.selection?.primary.model, fails ? undefined : 'new');
+  assert.equal(calls.length, 3);
+});
+
+test('a new save immediately after the previous acknowledgement is not discarded', async () => {
+  const methods = [];
+  const controller = loadFactory().createCompactionSelectorController({ rpc: { async call(_, method, payload) {
+    methods.push(method);
+    return { ok: true, value: { selection: payload.value ?? null } };
+  } } });
+  await controller.refresh();
+  await controller.save({ primary: { provider: 'p', model: 'm' }, scope: 'all' });
+  await controller.save(null);
+  assert.deepEqual(methods, ['spig-compaction.get', 'spig-compaction.set', 'spig-compaction.set']);
+});
+
 test("controller fetches get on refresh, set on save and notices on demand", async () => {
   const { createCompactionSelectorController } = loadFactory();
   const calls = [];

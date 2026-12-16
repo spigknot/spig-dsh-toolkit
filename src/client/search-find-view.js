@@ -19,7 +19,7 @@ function createSearchFindView(React, model) {
     const count = s.total && !dirty ? `${s.activeIndex + 1}/${s.total}` : '';
     const status = dirty || s.status === 'idle' ? say('status.idle') : s.status === 'scanning' ? say('status.scanning') : s.status === 'error' ? say('status.error') : !s.total ? say('status.empty') : '';
     const onKeyDown = ev => {
-      if (ev.isComposing || ev.nativeEvent?.isComposing) return;
+      if (ev.isComposing || ev.nativeEvent?.isComposing || ev.keyCode === 229 || ev.nativeEvent?.keyCode === 229) return;
       if (ev.key === 'Escape') { ev.preventDefault(); s.nav.close(); }
       if (ev.key !== 'Enter') return;
       ev.preventDefault();

@@ -60,6 +60,7 @@ function createMockCordisContext({ activeLegacyPlugins = [] } = {}) {
   const ctx = {
     root: { registry },
     logger: { info() {}, warn() {}, error() {} },
+    on() { return () => {}; },
     plugin(pluginDef, config) {
       let disposed = false;
       const effects = [];
@@ -588,7 +589,7 @@ test('disabled host features never create forks, and toggles keep the same contr
   writeFileSync(statePath, JSON.stringify(Object.fromEntries(DEFAULT_COMPONENTS.map(c => [c.id, false]))));
   const forks = [];
   const { apply } = await import('../lib/index.js');
-  const manager = apply({ inject() {}, effect() {}, plugin(p) { forks.push(p.name); return { dispose() {} }; }, logger: {} }, { statePath });
+  const manager = apply({ inject() {}, effect() {}, plugin(p) { forks.push(p.name); return { dispose() {} }; }, logger: {}, get(key) { return key === 'pluginManager' ? { listPlugins: async () => [] } : undefined; } }, { statePath });
   assert.deepEqual(forks, []);
   for (const id of ['general-configs', 'subagent-selection', 'compaction-selector', 'mobile']) {
     await manager.setEnabled(id, true);

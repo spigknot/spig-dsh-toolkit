@@ -133,7 +133,7 @@ test('the Toolkit exports once and reuses the composer Slider in its existing se
   const bundle = buildClientBundle();
   assert.match(bundle, /loadComponent\("native-model-picker"\)/u);
   assert.match(bundle, /nativePicker\?\.ModelSelect/u);
-  assert.match(bundle, /thinkingActive \? loadComponent\("thinking-provider"\)\.Slider : undefined/u);
+  assert.match(bundle, /thinkingActive \? loadComponent\("thinking-provider"\)\?\.Slider : undefined/u);
 });
 
 test('settings role picker uses the configured renderer and forwards only explicit local changes', async () => {
@@ -167,7 +167,7 @@ test('subagent section exposes independent named groups and role-specific resets
   const Picker=()=>null;
   const mod=factory(()=>react,()=>{},()=>{}, {SettingsPicker:Picker});
   const calls=[]; const primary={provider:'p',model:'m'}, fallback={provider:'q',model:'n'};
-  const connection={rpc:{async call(_,method,payload){calls.push({method,payload});return {ok:true,value:{selection:primary,fallback,supported:true}};}}};
+  const connection={rpc:{async call(_,method,payload){calls.push({method,payload});return {ok:true,value:{rootSessionId:'parent',selection:primary,fallback,supported:true}};}}};
   const locale={bind:()=>key=>key, resolveText:x=>x,getSnapshot:()=>null};
   const ctx={locale,get:k=>k==='locale'?locale:undefined};
   function render(){ const nodes=[];function visit(n){if(Array.isArray(n))return n.forEach(visit);if(!n?.type)return;nodes.push(n);if(typeof n.type==='function'){if(n.type!==Picker)visit(n.type(n.props));}else visit(n.children);}visit(mod.Section({ctx,connection,useSessions:()=> 'test'}));return nodes; }
@@ -182,7 +182,7 @@ test('subagent section exposes independent named groups and role-specific resets
   const saveButton=nodes.find(n=>n.props?.['data-spig-subagent-save']==='session');
   assert.ok(saveButton,'session scope renders a Save button');
   saveButton.props.onClick(); await new Promise(r=>setImmediate(r)); await new Promise(r=>setImmediate(r));
-  assert.deepEqual(calls.at(-1).payload,{sessionId:'test',role:'fallback',selection:null});
+  assert.deepEqual(calls.at(-1).payload,{sessionId:'test',expectedRootSessionId:'parent',role:'fallback',selection:null});
   const tabs=nodes.filter(n=>n.props?.role==='tab');assert.deepEqual(tabs.map(n=>n.props['data-spig-subagent-scope']),['session','global']);
 });
 
@@ -223,6 +223,159 @@ for (const thinking of [true, false]) test(`a new session shows the saved global
   assert.deepEqual(picker.props.directory.getSnapshot().current, globalFallback);
   assert.ok(!calls.some(call => call.method === 'spig-subagent.set'));
   assert.ok(!fallbackField.children.some(node => node?.type === 'button'), 'an inherited fallback is not a local override to clear');
+});
+
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const route = model => ({ provider: 'p', model });
+async function pendingPanel() {
+  const memos = [], effects = [], writes = [];
+  const resets = [];
+  let cursor, view;
+  const react = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }), Fragment: 'fragment',
+    useMemo(fn, deps) {
+      const i = cursor++;
+      if (!memos[i] || deps.some((dep, j) => dep !== memos[i].deps[j])) memos[i] = { deps, value: fn() };
+      return memos[i].value;
+    },
+    useSyncExternalStore: (_, get) => get(),
+    useEffect: fn => effects.push(fn), useState: init => [view ??= init, next => { view = next; }],
+  };
+  const factory = new Function(`${source('src/client/subagent-selection-client.js')}\nreturn createSubagentSelectionClient;`)();
+  const Picker = () => null;
+  const mod = factory(() => react, null, () => null, { SettingsPicker: Picker });
+  const locale = { bind: () => key => key, resolveText: x => x, getSnapshot: () => null };
+  const ctx = { locale, get: k => k === 'locale' ? locale : undefined, on: (name, fn) => { if (name === 'connection/reset') resets.push(fn); } };
+  const reload = Promise.withResolvers(), save = Promise.withResolvers();
+  const reply = (model, rootSessionId = 's') => ({ ok: true, value: { rootSessionId, selection: route(model), global: route(model), supported: true } });
+  let reads = 0;
+  const connection = { rpc: { async call(_, method, payload) {
+    if (method === 'spig-subagent.get') return reads++ ? reload.promise : reply('A');
+    assert.equal(method, 'spig-subagent.set');
+    writes.push(payload);
+    return save.promise;
+  } } };
+  function render() {
+    cursor = 0;
+    const nodes = [];
+    function visit(node) {
+      if (Array.isArray(node)) return node.forEach(visit);
+      if (!node?.type) return;
+      nodes.push(node);
+      if (typeof node.type !== 'function') visit(node.children);
+      else if (node.type !== Picker) visit(node.type(node.props));
+    }
+    visit(mod.Section({ ctx, connection, useSessions: () => 's' }));
+    const button = attr => nodes.find(n => n.props['data-spig-subagent-' + attr])?.props;
+    return { pickers: nodes.filter(n => n.type === Picker).map(n => n.props), save: button('save'),
+      discard: button('discard'), apply: button('apply'), alerts: nodes.filter(n => n.props.role === 'alert').flatMap(n => n.children),
+      clear: nodes.find(n => n.type === 'fieldset')?.children.find(c => c?.type === 'button')?.props,
+      scope: id => nodes.find(n => n.props['data-spig-subagent-scope'] === id).props.onClick() };
+  }
+  render(); effects.splice(0).forEach(fn => fn()); await tick();
+  return { render, writes, reset: () => { resets.forEach(fn => fn()); assert.equal(reads, 2); }, finishRead: root => reload.resolve(reply('A', root)), finishSave: root => save.resolve(reply('B', root)) };
+}
+
+for (const scope of ['session', 'global']) test(`late ${scope} save keeps newer edits local in both roles`, async () => {
+  const p = await pendingPanel();
+  p.render().scope(scope);
+  await p.render().pickers[0].set(route('B'));
+  p.render().save.onClick();
+  await tick();
+  assert.equal(p.writes.length, 1);
+  p.render().scope(scope === 'session' ? 'global' : 'session');
+  p.render().scope(scope);
+  await p.render().pickers[0].set(route('C'));
+  await p.render().pickers[1].set(route('D'));
+  p.finishSave(); await tick();
+  const state = p.render();
+  assert.deepEqual(state.pickers.map(picker => picker.directory.getSnapshot().current?.model), ['C', 'D']);
+  assert.equal(state.save.disabled, false);
+  assert.deepEqual(p.writes.map(w => w.selection.model), ['B']);
+});
+
+for (const scope of ['session', 'global']) {
+  test(`${scope}: save both submitted roles, preserve later edits and reject stale discard`, async () => {
+    const p = await pendingPanel();
+    p.render().scope(scope);
+    await p.render().pickers[0].set(route('B'));
+    await p.render().pickers[1].set(route('F'));
+    const before = p.render();
+    assert.equal(before.discard.disabled, false);
+    before.save.onClick();
+    await tick();
+    assert.equal(p.render().discard.disabled, true);
+    await p.render().pickers[0].set(route('C'));
+    await p.render().pickers[1].set(route('D'));
+    before.discard.onClick(); // stale callback from before Save
+    p.finishSave(); await tick();
+    assert.deepEqual(p.writes.map(w => [w.role ?? 'primary', w.selection.model]), [['primary', 'B'], ['fallback', 'F']]);
+    const after = p.render();
+    assert.deepEqual(after.pickers.map(picker => picker.directory.getSnapshot().current?.model), ['C', 'D']);
+    assert.equal(after.save.disabled, false);
+    after.discard.onClick();
+    assert.equal(p.render().save.disabled, true);
+  });
+}
+
+test('a session draft cannot move to a different root on reload', async () => {
+  const p = await pendingPanel();
+  await p.render().pickers[0].set(route('B'));
+  const old = p.render();
+  p.reset(); p.finishRead('new-root'); await tick();
+  const changed = p.render();
+  old.save.onClick(); await tick();
+  assert.equal(p.writes.length, 0);
+  assert.equal(changed.save.disabled, true);
+  assert.equal(changed.apply.disabled, true);
+  assert.ok(changed.alerts.includes('draftRootChanged'));
+  assert.equal(changed.pickers[0].directory.getSnapshot().current.model, 'B');
+  changed.scope('global');
+  await p.render().pickers[0].set(route('G'));
+  assert.equal(p.render().save.disabled, false);
+  p.render().scope('session');
+  p.render().discard.onClick();
+  assert.equal(p.render().pickers[0].directory.getSnapshot().current.model, 'A');
+  await p.render().pickers[0].set(route('C'));
+  assert.equal(p.render().save.disabled, false);
+});
+
+test('a root change during a primary write prevents submitting its fallback to another root', async () => {
+  const p = await pendingPanel();
+  await p.render().pickers[0].set(route('B'));
+  await p.render().pickers[1].set(route('C'));
+  p.render().save.onClick(); await tick();
+  p.finishSave('new-root'); await tick();
+  assert.deepEqual(p.writes.map(w => w.selection.model), ['B']);
+  assert.ok(p.render().alerts.includes('draftRootChanged'));
+});
+
+test('returning to the previous model during Save is a new draft', async () => {
+  const p = await pendingPanel();
+  await p.render().pickers[0].set(route('B'));
+  p.render().save.onClick(); await tick();
+  await p.render().pickers[0].set(route('A'));
+  p.finishSave(); await tick();
+  assert.equal(p.render().pickers[0].directory.getSnapshot().current.model, 'A');
+  assert.equal(p.render().save.disabled, false);
+});
+
+for (const scope of ['session', 'global']) test(`reload blocks ${scope} save and clear without losing the draft`, async () => {
+  const p = await pendingPanel();
+  p.render().scope(scope);
+  await p.render().pickers[0].set(route('B'));
+  const before = p.render();
+  assert.equal(before.save.disabled, false);
+  p.reset();
+  const during = p.render();
+  before.save.onClick(); // stale handler captured before the refresh
+  await tick();
+  assert.equal(p.writes.length, 0);
+  assert.equal(during.save.disabled, true);
+  assert.equal(during.clear.disabled, true);
+  p.finishRead(); await tick();
+  assert.equal(p.render().save.disabled, false);
+  assert.equal(p.render().pickers[0].directory.getSnapshot().current.model, 'B');
 });
 
 test('subagent section switches to global scope and shows profile default status in session scope', async () => {

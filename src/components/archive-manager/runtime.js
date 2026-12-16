@@ -1,4 +1,5 @@
 import { dirname, join } from 'node:path';
+import { loadSessionQueryLibrary } from '../../core/session-query-library.js';
 import { TrashError, TrashStore, defaultSafePath, defaultTrashPath } from '../../core/trash-registry.js';
 import { ALL_PROJECTS_ID, createArchiveCatalog } from './catalog.js';
 import { createArchiveSearch } from './search.js';
@@ -79,6 +80,7 @@ export function createArchiveManagerHost({
     hiddenSessionIds: hiddenIds,
     favoriteSessionIds: favoriteIds,
     sessionsService,
+    agentsService,
   });
   const search = createArchiveSearch({
     catalog,
@@ -106,6 +108,7 @@ export function createArchiveManagerHost({
     return safeStore.hiddenIds().has(sessionId);
   };
   const physicalDeleter = createPhysicalDeleter({
+    agentsService,
     workspaceRegistry,
     sessionPersistence,
     sessionProjectionCache,
@@ -359,14 +362,15 @@ export function createArchiveManagerHost({
         return { ...purged, physicallyDeleted: false };
       }
       return enqueueDiskOp(async () => {
+        let preflightRefusal;
         try {
-          await physicalDeleter.deleteSession(entry.sessionId);
+          await physicalDeleter.deleteSession(entry.sessionId, {
+            onPreflightRefusal(error) { preflightRefusal = error; },
+          });
         } catch (error) {
-          // A Safe refusal happens before anything is removed (preflight):
-          // roll THIS attempt's reservation back so the entry returns to a
-          // plain trash row the user can restore or retry later. A resumed
-          // reservation stays `purging` (see above).
-          if (error?.code === 'archive/in-safe' && !resumedReservation) {
+          // Match this attempt's exact preflight error, never a code that
+          // could recur after partial deletion or a failed resident release.
+          if (!resumedReservation && preflightRefusal && error === preflightRefusal) {
             await trashStore.abortPurge({ entryId: reservation.entryId, revision: reservation.revision }).catch(() => {});
           }
           throw error;
@@ -543,7 +547,7 @@ export async function installArchiveManager(ctx, overrides = {}) {
   if (!workspaceRegistry) throw new Error('archive-manager requires the native workspaceRegistry service');
   if (!sessionQuery) throw new Error('archive-manager requires the native sessionQuery service');
   if (!connection) throw new Error('archive-manager requires the connection service');
-  const queryLib = overrides.queryLib ?? await ctx.loader.import('@deepseek-ai/dsh-session-query');
+  const queryLib = overrides.queryLib ?? await loadSessionQueryLibrary(ctx.loader);
   const trashPath = overrides.trashPath ?? defaultTrashPath(overrides.dshHomePath);
   const storeDir = overrides.trashPath ? dirname(overrides.trashPath) : null;
   const trashStore = overrides.trashStore ?? new TrashStore({

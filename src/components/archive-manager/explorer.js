@@ -32,17 +32,28 @@ export async function revealDirectoryInSystem(targetPath, { nativeModule, spawne
   }
 
   const runSpawn = spawner ?? ((cmd, args) => spawn(cmd, args, { detached: true, stdio: 'ignore' }));
-  if (platform === 'win32') {
-    const cp = runSpawn('explorer.exe', [targetPath]);
-    cp?.unref?.();
-  } else if (platform === 'darwin') {
-    const cp = runSpawn('open', [targetPath]);
-    cp?.unref?.();
-  } else {
-    const cp = runSpawn('xdg-open', [targetPath]);
-    cp?.unref?.();
-  }
-  return { opened: true, via: 'spawn' };
+  const command = platform === 'win32' ? 'explorer.exe' : platform === 'darwin' ? 'open' : 'xdg-open';
+  const unavailable = { opened: false, via: 'unavailable' };
+  const requested = { opened: false, requested: true, via: 'spawn' };
+  return new Promise((resolve) => {
+    let child;
+    try { child = runSpawn(command, [targetPath]); }
+    catch { resolve(unavailable); return; }
+    // Explorer can remain alive for the whole desktop session. Other openers
+    // may exit unsuccessfully even after spawn, or wait for a GUI process.
+    let timer;
+    const finish = (result) => {
+      clearTimeout(timer);
+      child.unref?.();
+      resolve(result);
+    };
+    child.once('error', () => finish(unavailable));
+    child.once('spawn', () => {
+      if (platform === 'win32') finish(requested);
+      else timer = setTimeout(() => finish(requested), 3000);
+    });
+    child.once('exit', code => finish(code === 0 ? { opened: true, via: 'spawn' } : unavailable));
+  });
 }
 
 export async function openAuthorizedWorkspaceFolder({ workspaceId, workspaceRegistry, reveal = revealDirectoryInSystem }) {

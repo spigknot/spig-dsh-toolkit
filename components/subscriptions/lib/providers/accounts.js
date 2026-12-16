@@ -10,7 +10,7 @@
  */
 import { LlmAdapter, LlmError } from '@deepseek-ai/dsh-llm';
 import { TokenManager, withTimeout } from './common.js';
-import { deleteAccountSession, deleteAccountSessionIfCurrent, getAccountSession, listAccounts, replaceAccountSession, saveAccountSession, resolveAccountKey, } from '../auth/store.js';
+import { authFilePath, deleteAccountSession, deleteAccountSessionIfCurrent, getAccountSession, listAccounts, replaceAccountSession, saveAccountSession, resolveAccountKey, } from '../auth/store.js';
 export { DISCOVERY_TIMEOUT_MS } from './common.js';
 /** Catalog sort hint when the provider advertised one (Codex `priority`). */
 function catalogPriority(model) {
@@ -115,6 +115,7 @@ export class AccountTokenManager {
             manager = new TokenManager({
                 displayName: this.options.displayName,
                 ...this.options.makeOptions(account),
+                refreshScope: () => [this.options.io ?? authFilePath(), this.options.provider, boundAccount],
                 load: () => io.get(boundAccount),
                 save: async (session) => {
                     await io.save(boundAccount, session);

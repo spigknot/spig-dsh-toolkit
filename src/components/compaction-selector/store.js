@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 
 const STORE_VERSION = 1;
@@ -178,20 +178,26 @@ export async function migrateOnce(store, { toolkitPath, subscriptionsPath, onWar
   }
 }
 
+// A remount can create another store while a write is still settling.
+// Retain only active queues, not the lifetime or choice of an old mount.
+const writeTails = new Map();
+
 /** The persisted choice; absent means DSH's default (the conversation's own model). */
 export class CompactionSelectorStore {
   current;
-  writes = Promise.resolve();
 
-  constructor(path) {
+  constructor(path, lifetime, onWarn) {
     this.path = path;
+    this.lifetime = lifetime;
     try {
       const parsed = readJsonFile(path);
       const payload = parsed && typeof parsed === "object" && !Array.isArray(parsed)
         && parsed.selection !== undefined ? parsed.selection : parsed;
       this.current = validateSelection(payload);
     } catch (error) {
-      if (error?.code !== "ENOENT") this.current = undefined;
+      if (error?.code !== 'ENOENT') {
+        try { onWarn?.('Could not read the compaction preference; using the conversation model.'); } catch {}
+      }
     }
   }
 
@@ -222,23 +228,34 @@ export class CompactionSelectorStore {
     } catch (error) {
       return Promise.reject(error);
     }
-    const run = this.writes.then(async () => {
-      await mkdir(dirname(this.path), { recursive: true });
+    const absolute = resolve(this.path);
+    const key = process.platform === 'win32' ? absolute.toLowerCase() : absolute;
+    const run = (writeTails.get(key) ?? Promise.resolve()).then(async () => {
+      this.lifetime?.throwIfAborted();
+      await mkdir(dirname(absolute), { recursive: true });
       const payload = JSON.stringify(
         { version: STORE_VERSION, selection: next === undefined ? null : next },
         null,
         2,
       ) + "\n";
-      const temporary = `${this.path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+      const temporary = `${absolute}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
       try {
         await writeFile(temporary, payload, { mode: 0o600 });
-        await rename(temporary, this.path);
-      } finally {
-        await rm(temporary, { force: true });
+        this.lifetime?.throwIfAborted();
+        await rename(temporary, absolute);
+      } catch (error) {
+        // A successful rename consumed the temporary file. Cleanup is only
+        // needed on failure and must not mask the original rejection.
+        await rm(temporary, { force: true }).catch(() => {});
+        throw error;
       }
       this.current = next;
     });
-    this.writes = run.catch(() => undefined);
+    const tail = run.catch(() => undefined);
+    writeTails.set(key, tail);
+    void tail.then(() => {
+      if (writeTails.get(key) === tail) writeTails.delete(key);
+    });
     return run;
   }
 }
