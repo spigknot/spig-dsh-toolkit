@@ -130,7 +130,7 @@ function shellToggleSidebar(ctx) {
  * @returns {Function} disposer
  */
 function shellGateMobileEffect(start, query) {
-  const q = query || (typeof MOBILE_QUERY !== 'undefined' ? MOBILE_QUERY : '(max-width: 1023px)');
+  const q = query || (typeof MOBILE_QUERY !== 'undefined' ? MOBILE_QUERY : '(max-width: 1023px) and (pointer: coarse)');
   let cleanup = null;
   let mq = null;
   let disposed = false;
@@ -138,7 +138,7 @@ function shellGateMobileEffect(start, query) {
     if (cleanup !== null) {
       const run = cleanup;
       cleanup = null;
-      run();
+      try { run(); } catch (e) { /* a throwing cleanup must not strand the flip */ }
     }
     if (disposed) return;
     if (mq !== null && !mq.matches) return;
@@ -153,12 +153,13 @@ function shellGateMobileEffect(start, query) {
     arm();
   }
   return () => {
+    if (disposed) return;
     disposed = true;
     if (mq !== null) mq.removeEventListener('change', arm);
     if (cleanup !== null) {
       const run = cleanup;
       cleanup = null;
-      run();
+      try { run(); } catch (e) { /* best-effort teardown */ }
     }
   };
 }
@@ -198,7 +199,7 @@ function shellReconcilerOrCreate(reconciler, ctx) {
 
 // ---------------------------------------------------------------------------
 // viewport-meta.ts — viewport meta ownership, iOS marker, stable height.
-// Mandatory arming order (preserved by installViewportMeta/installPhoneChrome):
+// Mandatory arming order (owned exclusively by installViewportMeta):
 //   viewport meta -> iOS marker -> stable viewport height
 // (the stable height reads window.innerHeight, so the meta that can change
 // the viewport must be claimed first). Teardown order is the fixed original:
@@ -230,21 +231,25 @@ function viewportMetaFind() {
 function preserveViewportMeta() {
   let originalViewport = null;
   let observedMeta = null;
-  let applying = false;
   const assertViewport = () => {
-    const viewport = viewportMetaFind();
-    if (viewport === null) return;
-    if (originalViewport === null) originalViewport = viewport.content;
-    if (applying || viewport.content === VIEWPORT_META_CONTENT) return;
-    applying = true;
-    viewport.content = VIEWPORT_META_CONTENT;
-    applying = false;
+    if (observedMeta === null || observedMeta.content === VIEWPORT_META_CONTENT) return;
+    originalViewport = observedMeta.content;
+    observedMeta.content = VIEWPORT_META_CONTENT;
   };
   const metaObserver = new MutationObserver(assertViewport);
+  const releaseMeta = () => {
+    metaObserver.disconnect();
+    // Restore only the node we changed, never its replacement.
+    if (observedMeta !== null && originalViewport !== null && observedMeta.content === VIEWPORT_META_CONTENT) {
+      observedMeta.content = originalViewport;
+    }
+    observedMeta = null;
+    originalViewport = null;
+  };
   const attachMetaObserver = () => {
     const viewport = viewportMetaFind();
     if (viewport === observedMeta) return;
-    if (observedMeta !== null) metaObserver.disconnect();
+    releaseMeta();
     observedMeta = viewport;
     if (viewport !== null) {
       metaObserver.observe(viewport, { attributes: true, attributeFilter: ['content'] });
@@ -258,12 +263,8 @@ function preserveViewportMeta() {
   attachMetaObserver();
   assertViewport();
   return () => {
-    metaObserver.disconnect();
     headObserver.disconnect();
-    const viewport = viewportMetaFind();
-    if (viewport !== null && originalViewport !== null && viewport.content === VIEWPORT_META_CONTENT) {
-      viewport.content = originalViewport;
-    }
+    releaseMeta();
   };
 }
 
@@ -380,7 +381,7 @@ function installViewportMeta(ctx) {
 // ---------------------------------------------------------------------------
 
 const HEADER_METRICS_VAR = '--mobile-nav-header-h';
-const HEADER_METRICS_SELECTOR = '[data-mobile-nav="frame"] [data-phase] header';
+const HEADER_METRICS_SELECTOR = '[data-mobile-nav="frame"] [data-phase] header:has([class*="_headerLeading"])';
 
 /** Reconciler task face for the header-height variable. ensure() takes the
  *  structure path (layout work only when the header node was swapped);
@@ -411,7 +412,17 @@ function createHeaderMetricsTask() {
   };
   const syncHeaderHeight = () => {
     if (typeof document === 'undefined') return;
-    const header = document.querySelector(HEADER_METRICS_SELECTOR);
+    let header = null;
+    try {
+      header = document.querySelector(HEADER_METRICS_SELECTOR);
+    } catch {
+      for (const candidate of document.querySelectorAll('[data-mobile-nav="frame"] [data-phase] header')) {
+        if (candidate.querySelector?.('[class*="_headerLeading"]') !== null) {
+          header = candidate;
+          break;
+        }
+      }
+    }
     if (header === observedHeader) {
       if (header !== null && typeof ResizeObserver === 'undefined') publishGeometry();
       return;
@@ -754,10 +765,9 @@ function phoneChromeCollapseSidebarOnStartup(ctx, reconciler) {
 }
 
 /**
- * Phone chrome: theme-color meta tracking the shell background, viewport
- * meta ownership, iOS marker and stable viewport height (mandatory order:
- * meta -> iOS marker -> stable height; teardown: stable -> observer ->
- * meta -> theme tag -> iOS marker). Also arms the one-time startup
+ * Phone chrome: theme-color meta tracking the shell background.
+ * Viewport ownership belongs to installViewportMeta, before measurement.
+ * Also arms the one-time startup
  * sidebar collapse on `reconciler` when given (or a fresh owned instance).
  * @returns {Function} disposer
  */
@@ -765,28 +775,27 @@ function installPhoneChrome(ctx, reconciler) {
   const removeCollapse = phoneChromeCollapseSidebarOnStartup(ctx, reconciler || null);
   const removeGate = shellGateMobileEffect(() => {
     if (typeof document === 'undefined' || !document.body) return undefined;
-    const themeMeta = document.createElement('meta');
-    themeMeta.name = 'theme-color';
+    const existingMeta = document.head.querySelector('meta[name="theme-color"]');
+    const ownedMeta = existingMeta === null;
+    const themeMeta = existingMeta || document.createElement('meta');
+    const prevContent = ownedMeta ? null : themeMeta.getAttribute('content');
+    if (ownedMeta) themeMeta.name = 'theme-color';
     const bodyBg = () => getComputedStyle(document.body).backgroundColor;
-    const cssSupports =
-      typeof CSS !== 'undefined' && typeof CSS.supports === 'function'
-        ? (condition) => CSS.supports(condition)
-        : null;
     themeMeta.content = bodyBg();
-    if (themeMeta.parentElement === null) document.head.appendChild(themeMeta);
+    if (ownedMeta && themeMeta.parentElement === null) document.head.appendChild(themeMeta);
     const observer = new MutationObserver(() => {
       themeMeta.content = bodyBg();
     });
-    observer.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] });
-    const stopViewportMeta = preserveViewportMeta();
-    const stopIosMarker = applyIosMarker(detectIosWebKit(navigator, cssSupports));
-    const stopStableViewport = syncStableViewportHeight();
+    observer.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme', 'data-ds-theme-source', 'style'] });
     return () => {
-      stopStableViewport();
       observer.disconnect();
-      stopViewportMeta();
-      themeMeta.remove();
-      if (stopIosMarker) stopIosMarker();
+      if (ownedMeta) {
+        themeMeta.remove();
+      } else if (prevContent === null) {
+        themeMeta.removeAttribute('content');
+      } else {
+        themeMeta.setAttribute('content', prevContent);
+      }
     };
   }, typeof MOBILE_QUERY !== 'undefined' ? MOBILE_QUERY : undefined);
   let disposed = false;
@@ -1079,13 +1088,14 @@ function installOverlayInteractions(ctx, deps) {
       return frame !== null && !frame.hasAttribute('data-sidebar-collapsed');
     };
     const onKeyDown = (event) => {
-      if (event.key !== 'Escape') return;
-      if (document.querySelector('[aria-modal="true"]') !== null) return;
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (foreignModalOpen()) return;
+      if (document.querySelector('[role="menu"], [role="listbox"]') !== null) return;
       if (drawerOpen()) boundToggleDrawer();
     };
     const drawerRoot = () => getDrawer();
     const isDrawerNavTarget = (target) => {
-      if (document.querySelector('[aria-modal="true"]') !== null) return false;
+      if (foreignModalOpen()) return false;
       if (!drawerOpen()) return false;
       if (!(target instanceof Element)) return false;
       const drawer = drawerRoot();
@@ -1184,6 +1194,9 @@ function installOverlayInteractions(ctx, deps) {
     const onDrawerPointerUp = (event) => {
       if (isStrokeLocked() || consumeIfGestured(event)) return;
       if (event.pointerType !== 'touch' && event.pointerType !== 'pen') return;
+      if (touchDownAt !== null &&
+        (performance.now() - touchStartedAt >= 500 ||
+         !shellIsTapWithinSlop(touchDownAt, { x: event.clientX, y: event.clientY }, DRAWER_CLOSE_TAP_NAV_SLOP_PX))) return;
       const target = event.target;
       if (!(target instanceof Element)) return;
       if (!shouldCloseOnTapInsideDrawer(target)) return;
@@ -1208,6 +1221,7 @@ function installOverlayInteractions(ctx, deps) {
     document.addEventListener('pointerdown', onDrawerPointerDown, true);
     document.addEventListener('pointerup', onDrawerPointerUp, true);
     return () => {
+      cancelPendingDrawerOpen();
       disarmNav();
       touchDownAt = null;
       document.removeEventListener('dsha-session-open', onDshaSessionOpen);
@@ -1375,6 +1389,7 @@ function createDrawerSessionLogTask(ctx, t) {
     onKeyDown = (event) => {
       if (event.key !== 'Escape') return;
       event.preventDefault();
+      event.stopPropagation();
       closeMenu();
     };
     document.addEventListener('keydown', onKeyDown, true);
@@ -1611,7 +1626,21 @@ function createPanelExit(layout, state) {
     const clone = document.createElement('div');
     clone.dataset.mobileNav = PANEL_EXIT_GHOST_VALUE;
     clone.setAttribute('aria-hidden', 'true');
-    clone.appendChild(panel.cloneNode(true));
+    const copy = panel.cloneNode(true);
+    if (copy instanceof Element) {
+      copy.removeAttribute('id');
+      for (const el of copy.querySelectorAll('[id]')) el.removeAttribute('id');
+      for (const el of copy.querySelectorAll('script')) el.remove();
+      for (const el of copy.querySelectorAll('iframe')) {
+        el.removeAttribute('src');
+        el.removeAttribute('srcdoc');
+      }
+      for (const el of copy.querySelectorAll('video, audio')) {
+        el.removeAttribute('autoplay');
+        el.removeAttribute('src');
+      }
+    }
+    clone.appendChild(copy);
     document.body.appendChild(clone);
     return clone;
   }
@@ -1694,12 +1723,15 @@ function createPanelBackExitTask(exitPanel, supported, backOneLevel, subpageCont
       selfBackTimer = null;
     }
   }
-  function selfBack() {
+  function selfBack(steps = 1) {
+    if (steps <= 0) return;
+    if (history.state?.mobilePanelExit !== true) return;
     selfBackPending = true;
     if (selfBackTimer !== null) window.clearTimeout(selfBackTimer);
     selfBackTimer = window.setTimeout(clearSelfBack, 1200);
     try {
-      history.back();
+      if (steps === 1) history.back();
+      else history.go(-steps);
     } catch (e) {
       clearSelfBack();
     }
@@ -1757,10 +1789,10 @@ function createPanelBackExitTask(exitPanel, supported, backOneLevel, subpageCont
       if (!supported) return;
       listen();
       if (!isViewOpen()) {
-        if (rootArmed) {
-          rootArmed = false;
-          selfBack();
-        }
+        const total = (rootArmed ? 1 : 0) + extraArmed;
+        rootArmed = false;
+        extraArmed = 0;
+        if (total > 0) selfBack(total);
         lastControl = null;
         justClimbed = false;
         return;
@@ -1785,9 +1817,11 @@ function createPanelBackExitTask(exitPanel, supported, backOneLevel, subpageCont
     dispose: () => {
       unlisten();
       clearSelfBack();
-      if (rootArmed) {
-        rootArmed = false;
-        selfBack();
+      const hadArmed = rootArmed || extraArmed > 0;
+      rootArmed = false;
+      extraArmed = 0;
+      if (hadArmed && history.state?.mobilePanelExit === true) {
+        try { history.replaceState(null, ''); } catch (e) { /* best-effort */ }
       }
     },
   };
@@ -1890,21 +1924,41 @@ function installSelectionChromeYield(ctx) {
 function installDocumentScrollLock(ctx) {
   return shellGateMobileEffect(() => {
     if (typeof window === 'undefined') return undefined;
-    const nativeScrollBy = window.scrollBy.bind(window);
-    const nativeScrollTo = window.scrollTo.bind(window);
-    const pin = () => {
+    let active = true;
+    const ownScrollBy = Object.getOwnPropertyDescriptor(window, 'scrollBy');
+    const ownScrollTo = Object.getOwnPropertyDescriptor(window, 'scrollTo');
+    const rawScrollBy = window.scrollBy;
+    const rawScrollTo = window.scrollTo;
+    const nativeScrollTo = (...args) => rawScrollTo.apply(window, args);
+    const pin = (event) => {
+      if (!active) return;
+      if (event && event.target && event.target !== window && event.target !== document &&
+          event.target !== document.documentElement && event.target !== document.body) return;
       if (window.scrollX !== 0 || window.scrollY !== 0) nativeScrollTo(0, 0);
     };
-    const patchedScrollBy = function () { pin(); };
-    const patchedScrollTo = function () { pin(); };
+    const patchedScrollBy = function (...args) {
+      if (!active) return rawScrollBy.apply(this, args);
+      pin();
+    };
+    const patchedScrollTo = function (...args) {
+      if (!active) return rawScrollTo.apply(this, args);
+      pin();
+    };
     window.scrollBy = patchedScrollBy;
     window.scrollTo = patchedScrollTo;
     window.addEventListener('scroll', pin, { passive: true });
     document.addEventListener('scroll', pin, true);
     pin();
     return () => {
-      if (window.scrollBy === patchedScrollBy) window.scrollBy = nativeScrollBy;
-      if (window.scrollTo === patchedScrollTo) window.scrollTo = nativeScrollTo;
+      active = false;
+      if (window.scrollBy === patchedScrollBy) {
+        if (ownScrollBy) Object.defineProperty(window, 'scrollBy', ownScrollBy);
+        else delete window.scrollBy;
+      }
+      if (window.scrollTo === patchedScrollTo) {
+        if (ownScrollTo) Object.defineProperty(window, 'scrollTo', ownScrollTo);
+        else delete window.scrollTo;
+      }
       window.removeEventListener('scroll', pin);
       document.removeEventListener('scroll', pin, true);
     };
@@ -1966,6 +2020,9 @@ function installDebugBadge(ctx) {
     'padding:8px 10px', 'border-radius:8px', 'max-width:94vw', 'max-height:70vh',
     'overflow:auto', 'white-space:pre-wrap', 'pointer-events:none',
   ].join(';');
+  const insetProbe = document.createElement('div');
+  insetProbe.style.cssText = 'position:fixed;top:0;left:0;width:0;height:var(--dsha-safe-area-inset-top,env(safe-area-inset-top,0px));pointer-events:none;visibility:hidden';
+  badge.appendChild(insetProbe);
   const read = () => {
     const q = (sel) => !!document.querySelector(sel);
     const vis = (sel) => {
@@ -1980,20 +2037,13 @@ function installDebugBadge(ctx) {
       return el.getAttribute('data-sidebar-right-panel') + ' pad ' + getComputedStyle(el).paddingTop +
         ' rect ' + Math.round(b.top) + ',' + Math.round(b.left) + ' ' + Math.round(b.width) + 'x' + Math.round(b.height);
     };
-    const envInset = () => {
-      const probe = document.createElement('div');
-      probe.style.cssText = 'position:fixed;top:0;left:0;width:0;height:env(safe-area-inset-top,0px);pointer-events:none;visibility:hidden';
-      document.body.appendChild(probe);
-      const h = probe.getBoundingClientRect().height;
-      probe.remove();
-      return Math.round(h) + 'px';
-    };
+    const envInset = () => Math.round(insetProbe.getBoundingClientRect().height) + 'px';
     const rev = readBundleRev();
     return [
       'build rev ' + (rev === null ? '?' : rev) + ' (diag chips)',
       'URL ' + location.pathname + location.search,
       'W ' + window.innerWidth + ' x ' + window.innerHeight + ' dpr ' + window.devicePixelRatio,
-      'mq mobile ' + window.matchMedia(typeof MOBILE_QUERY !== 'undefined' ? MOBILE_QUERY : '(max-width: 1023px)').matches +
+      'mq mobile ' + window.matchMedia(typeof MOBILE_QUERY !== 'undefined' ? MOBILE_QUERY : '(max-width: 1023px) and (pointer: coarse)').matches +
         '  mq desktop ' + window.matchMedia(typeof DESKTOP_QUERY !== 'undefined' ? DESKTOP_QUERY : '(min-width: 1024px)').matches,
       'safeTop ' + (frame === null ? 'n/a' : (getComputedStyle(frame).getPropertyValue('--dsha-safe-area-inset-top').trim() || 'unset')) +
         '  framePad ' + (frame === null ? 'n/a' : getComputedStyle(frame).paddingTop) + '  rightPanel ' + rightPanel(),
@@ -2011,12 +2061,23 @@ function installDebugBadge(ctx) {
       'errs ' + (errors.slice(-5).join(' | ') || 'none'),
     ].join('\n');
   };
-  const paint = () => { badge.textContent = read(); };
+  const badgeText = document.createElement('pre');
+  badgeText.style.cssText = 'margin:0;font:inherit;white-space:pre-wrap';
+  badge.appendChild(badgeText);
+  let paintRaf = 0;
+  const paint = () => {
+    paintRaf = 0;
+    badgeText.textContent = read();
+  };
+  const schedulePaint = () => {
+    if (paintRaf !== 0) return;
+    paintRaf = requestAnimationFrame(paint);
+  };
   paint();
   const observer = new MutationObserver((records) => {
     for (const record of records) {
       if (record.target === badge || badge.contains(record.target)) continue;
-      paint();
+      schedulePaint();
       return;
     }
   });
@@ -2049,6 +2110,7 @@ function installDebugBadge(ctx) {
   cleanup = () => {
     window.removeEventListener('error', onError);
     window.removeEventListener('unhandledrejection', onRejection);
+    if (paintRaf !== 0) cancelAnimationFrame(paintRaf);
     observer.disconnect();
     clearInterval(timer);
     clearInterval(beaconTimer);

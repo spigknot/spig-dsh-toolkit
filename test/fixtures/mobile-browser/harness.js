@@ -4,7 +4,7 @@
 // stubs (documented seams: slots renderer, locale, layout, sessions,
 // connection snapshot). No search/picker logic is stubbed — Mobile and
 // General Configs clients run verbatim.
-// Scenario selected by ?scenario=desktop|phone|tablet. Result is written
+// Scenario selected by ?scenario=desktop|phone|tablet|header. Result is written
 // encoded into <output id="mobile-e2e-output"> and exposed as
 // window.__MOBILE_E2E__ for the CDP driver.
 (async () => {
@@ -276,6 +276,86 @@
       await waitFor(() => !styleTag(), 'mobile style removed on tablet');
       result.tablet.styleGoneAfterOff = !styleTag();
       result.tablet.focusRestored = HTMLElement.prototype.focus === origFocus;
+    } else if (scenario === 'header') {
+      // Header actions matrix: real host buttons (utilities, corner and a
+      // third-party action inside _headerActions) must stay visible and
+      // clickable at every viewport/pointer combination, and each click()
+      // must land exactly once — also after the driver flips the emulation
+      // (rearm cycles) on this same live page. Mobile stays mounted until
+      // the driver calls teardown().
+      const HEADER_ACTIONS = [
+        ['search', 'host-search-action'],
+        ['menu', 'host-menu-action'],
+        ['corner', 'host-corner-action'],
+        ['hostHeader', 'host-header-action'],
+      ];
+      const headerCounters = { search: 0, menu: 0, corner: 0, hostHeader: 0 };
+      for (const [key, id] of HEADER_ACTIONS) {
+        const el = document.getElementById(id);
+        if (el) el.addEventListener('click', () => { headerCounters[key] += 1; });
+      }
+      function runHeaderChecks() {
+        const out = {
+          innerWidth: window.innerWidth,
+          innerHeight: window.innerHeight,
+          mobileMq: window.matchMedia('(max-width: 1023px) and (pointer: coarse)').matches,
+          touchMq: window.matchMedia('(pointer: coarse)').matches,
+          focusPatched: HTMLElement.prototype.focus !== origFocus,
+          focusRestored: HTMLElement.prototype.focus === origFocus,
+          utilitiesDisplay: displayOf('#host-utilities'),
+          cornerDisplay: displayOf('#host-corner'),
+          headerActionsDisplay: displayOf('._headerActions'),
+          toggleDisplay: displayOf('[data-mobile-nav="toggle"]'),
+          actions: {},
+          counters: { ...headerCounters },
+        };
+        for (const [key, id] of HEADER_ACTIONS) {
+          const el = document.getElementById(id);
+          if (!el) { out.actions[key] = { present: false }; continue; }
+          const before = headerCounters[key];
+          const r = el.getBoundingClientRect();
+          const cs = getComputedStyle(el);
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          el.click();
+          out.actions[key] = {
+            present: true,
+            display: cs.display,
+            visibility: cs.visibility,
+            pointerEvents: cs.pointerEvents,
+            rect: { x: r.x, y: r.y, width: r.width, height: r.height, right: r.right, bottom: r.bottom },
+            inViewport: r.width > 0 && r.height > 0 && r.left >= 0 && r.top >= 0
+              && r.right <= window.innerWidth + 1 && r.bottom <= window.innerHeight + 1,
+            hitIsAction: !!hit && (hit === el || el.contains(hit) || hit.contains(el)),
+            hitTag: hit ? (hit.id || hit.tagName) : null,
+            hitDesc: (() => {
+              const parts = [];
+              for (let node = hit; node && parts.length < 5; node = node.parentElement) {
+                const cls = typeof node.className === 'string' ? node.className.split(/\s+/).filter(Boolean).slice(0, 3).join('.') : '';
+                const marker = node.dataset?.mobileNav ? `[data-mobile-nav="${node.dataset.mobileNav}"]` : '';
+                parts.push(`${node.tagName}${node.id ? '#' + node.id : ''}${cls ? '.' + cls : ''}${marker}`);
+              }
+              return parts.join(' < ');
+            })(),
+            clicksDelta: headerCounters[key] - before,
+            clicks: headerCounters[key],
+          };
+        }
+        out.counters = { ...headerCounters };
+        return out;
+      }
+      await setMobile(true);
+      await waitFor(() => styleTag(), 'mobile style in header scenario');
+      await sleep(200);
+      window.__MOBILE_E2E_HEADER__ = {
+        runHeaderChecks,
+        counters: headerCounters,
+        teardown: async () => {
+          await setMobile(false);
+          await sleep(150);
+          return { styleGone: !styleTag(), focusRestored: HTMLElement.prototype.focus === origFocus };
+        },
+      };
+      result.header = { initial: runHeaderChecks() };
     } else {
       throw new Error('unknown scenario: ' + scenario);
     }
@@ -283,7 +363,9 @@
     result.consoleErrorsAfter = consoleErrors.slice();
     result.pageErrorsAfter = pageErrors.slice();
     finish(result);
-    rootFork.dispose();
+    // The header-matrix scenario stays mounted: the CDP driver flips the
+    // device emulation on this live page and calls teardown() at the end.
+    if (scenario !== 'header') rootFork.dispose();
   } catch (e) {
     finish({ fatal: String((e && e.stack) || e) });
   }

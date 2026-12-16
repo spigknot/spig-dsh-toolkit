@@ -20,8 +20,9 @@ const { executable, requireDsh, skip } = dshIntegrationRuntime([
   '@deepseek-ai/cordis', sessionPkg, persistencePkg,
 ]);
 
+const DELETE_ROUTE = '/api/mobile-nav.session.delete';
+const HOST_FILES_ROUTE = '/api/mobile-nav.host-files.list';
 const MOBILE_WEB_ROUTES = [
-  '/api/mobile-nav.session.delete',
   '/api/dsha/files/prepare',
   '/api/dsha/files/resolve',
   '/api/dsha/files/content',
@@ -32,7 +33,7 @@ const HOST_ROUTES = ['/api/spig-toolkit.events', '/api/spig-toolkit.setComponent
 if (executable) {
   test('mobile host toggles offline under the installed DSH runtime', () => runDshIntegrationFile(executable, import.meta.url, 60_000));
 } else {
-  test('mobile ON/OFF/ON preserves siblings and cleans routes + prototype patches', { skip, timeout: 55_000 }, async (t) => {
+  test('mobile ON/OFF/ON preserves siblings and cleans routes without global changes', { skip, timeout: 55_000 }, async (t) => {
     const home = await mkdtemp(join(tmpdir(), 'dsh-mobile-host-'));
     const previousHome = process.env.DSH_HOME;
     process.env.DSH_HOME = home;
@@ -75,6 +76,8 @@ if (executable) {
       mounted.delete(fiber);
     }
 
+    // Explicit absence of legacy plugins in this isolated test host.
+    ctx.reflect.provide('pluginManager', { listPlugins: async () => [] });
     // Offline transports/doubles (same seams as toolkit-toggle-dsh).
     const routes = new Map();
     const duplicates = [];
@@ -142,13 +145,14 @@ if (executable) {
 
     const proto = http.ServerResponse.prototype;
     const orig = { writeHead: proto.writeHead, write: proto.write, end: proto.end, flushHeaders: proto.flushHeaders };
-    function assertPatched(label) {
-      for (const key of Object.keys(orig)) assert.notEqual(proto[key], orig[key], `${label}: ${key} must be patched`);
-    }
     function assertRestored(label) {
       for (const key of Object.keys(orig)) assert.equal(proto[key], orig[key], `${label}: ${key} must be restored`);
     }
     function assertMobileWebRoutes(label) {
+      assert.equal(routes.get(DELETE_ROUTE)?.requestBody, 'streaming', label);
+      assert.deepEqual(routes.get(DELETE_ROUTE).methods, ['POST']);
+      assert.equal(routes.get(HOST_FILES_ROUTE)?.requestBody, 'buffered', label);
+      assert.deepEqual(routes.get(HOST_FILES_ROUTE).methods, ['GET']);
       assert.deepEqual([...webRoutes.keys()].sort(), [...MOBILE_WEB_ROUTES].sort(), label);
       for (const path of MOBILE_WEB_ROUTES) {
         assert.equal(webRoutes.get(path).kind, 'exact', path);
@@ -173,25 +177,27 @@ if (executable) {
       assert.deepEqual([general.enabled, general.active], [true, true], `${label}: sibling stays active`);
     };
 
-    // ON (1st): compression patches prototypes, web routes register.
+    // ON (1st): web routes register without global changes.
     assert.equal((await toggle('mobile', true)).active, true);
     assert.deepEqual([(await statusOf('mobile')).enabled, (await statusOf('mobile')).active], [true, true]);
     assertMobileWebRoutes('mobile ON #1 web routes');
-    assertPatched('mobile ON #1');
+    assertRestored('mobile ON #1');
     await assertSibling('mobile ON #1');
     assertConsumer();
 
     // OFF: routes withdrawn + prototypes restored exactly; sibling intact.
     assert.equal((await toggle('mobile', false)).active, false);
     assert.equal(webRoutes.size, 0, 'mobile OFF: all web routes withdrawn');
+    assert.equal(routes.has(DELETE_ROUTE), false);
+    assert.equal(routes.has(HOST_FILES_ROUTE), false);
     assertRestored('mobile OFF #1');
     await assertSibling('mobile OFF #1');
     assertConsumer();
 
-    // ON again: no duplicate registrations, patches re-applied cleanly.
+    // ON again: no duplicate registrations, response methods untouched.
     assert.equal((await toggle('mobile', true)).active, true);
     assertMobileWebRoutes('mobile ON #2 web routes');
-    assertPatched('mobile ON #2');
+    assertRestored('mobile ON #2');
     await assertSibling('mobile ON #2');
     assertConsumer();
 
@@ -206,7 +212,7 @@ if (executable) {
     // everything mobile-owned must still clean up.
     await toggle('mobile', true);
     assertMobileWebRoutes('before host dispose');
-    assertPatched('before host dispose');
+    assertRestored('before host dispose');
     await dispose(host);
     assert.equal(routes.size, 0, 'host dispose withdraws toolkit routes');
     assert.equal(webRoutes.size, 0, 'host dispose withdraws mobile web routes');

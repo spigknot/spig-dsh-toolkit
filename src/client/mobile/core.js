@@ -588,21 +588,95 @@ function decidePluginCardTap(target) {
 // prototype-focus-shadow.ts — shared focus interception on
 // HTMLInputElement.prototype.focus, with ownership-aware restoration.
 // Hardened port of upstream:
-//  - multiple guards share ONE wrapper (registered in a Set of rules);
-//  - disposal is idempotent per guard (a `disposed` latch + Set membership);
-//  - out-of-order unregister is safe: the original descriptor is restored
-//    exactly once, only when the LAST rule is removed;
+//  - every guard installs a layer on the shared per-owner stack
+//    (installFocusLayer), so guards on the same prototype compose instead
+//    of overwriting each other — in any mount/flip/dispose order;
+//  - disposal is idempotent per layer and splices only that layer out;
+//  - the original descriptor is restored exactly once, only when the LAST
+//    layer is removed;
 //  - restoration is exact: the captured own-property descriptor is put back
 //    verbatim, or the own property is deleted when there was none — and only
-//    while the installed value is still our wrapper (a foreign replacement
-//    is left untouched instead of being clobbered);
+//    while the installed value is still our dispatch wrapper (a foreign
+//    replacement is left untouched instead of being clobbered);
 //  - install failures (non-configurable, non-extensible, defineProperty
-//    throwing, no DOM) return a no-op disposer and register no rule.
-// Private upstream names `rules`/`restore` are prefixed focusShadow*.
+//    throwing, no DOM) return a no-op disposer and register no layer.
 // ---------------------------------------------------------------------------
 
-const focusShadowRules = new Set();
-let focusShadowRestore = null;
+const focusLayerStacks = new WeakMap();
+
+/**
+ * Install one focus layer on a prototype through the shared per-owner stack.
+ * Layers dispatch top-down: handler(element, options, next) either calls
+ * next() to continue to the layer below (or the captured original), or
+ * returns without calling it to swallow the focus. Removing any layer
+ * splices it out of the chain; removing the last layer restores the exact
+ * original descriptor (or deletes the own property when focus was inherited),
+ * and only while the installed value is still our dispatch wrapper — a
+ * foreign replacement is never clobbered. This makes independent guards
+ * (shadowFocus rules, the focus gesture guard) safe in any arm/dispose
+ * order across viewport flips: no guard can resurrect another's wrapper.
+ * @param {object} owner prototype object carrying `focus`
+ * @param {(element: object, options: object, next: () => void) => void} handler
+ * @returns {() => void} idempotent layer disposer
+ */
+function installFocusLayer(owner, handler) {
+  if (owner === null || owner === undefined || typeof owner.focus !== 'function') {
+    return function () {};
+  }
+  let stack = focusLayerStacks.get(owner);
+  if (stack === undefined) {
+    const descriptor = Object.getOwnPropertyDescriptor(owner, 'focus');
+    const previous = owner.focus;
+    if (
+      typeof previous !== 'function' ||
+      (descriptor && descriptor.configurable === false) ||
+      (!descriptor && !Object.isExtensible(owner))
+    ) {
+      return function () {};
+    }
+    stack = { layers: [], descriptor: descriptor, previous: previous, wrapper: null };
+    const dispatch = function focus(options) {
+      const layers = stack.layers;
+      if (layers.length === 0) return stack.previous.call(this, options);
+      const invoke = (index, self, opts) => {
+        if (index < 0) return stack.previous.call(self, opts);
+        return layers[index].handler.call(self, self, opts, () => invoke(index - 1, self, opts));
+      };
+      return invoke(layers.length - 1, this, options);
+    };
+    try {
+      Object.defineProperty(owner, 'focus', {
+        configurable: true,
+        writable: true,
+        enumerable: descriptor ? descriptor.enumerable : false,
+        value: dispatch,
+      });
+    } catch (e) {
+      return function () {};
+    }
+    stack.wrapper = dispatch;
+    focusLayerStacks.set(owner, stack);
+  }
+  const layer = { handler: handler };
+  stack.layers.push(layer);
+  let disposed = false;
+  return function disposeFocusLayer() {
+    if (disposed) return;
+    disposed = true;
+    const index = stack.layers.indexOf(layer);
+    if (index >= 0) stack.layers.splice(index, 1);
+    if (stack.layers.length > 0) return;
+    focusLayerStacks.delete(owner);
+    const current = Object.getOwnPropertyDescriptor(owner, 'focus');
+    if (!current || current.value !== stack.wrapper) return;
+    try {
+      if (stack.descriptor) Object.defineProperty(owner, 'focus', stack.descriptor);
+      else delete owner.focus;
+    } catch (e) {
+      // An externally frozen wrapper is transparent once its layers are gone.
+    }
+  };
+}
 
 /**
  * Guard input focus: while the returned disposer is live, elements for which
@@ -612,55 +686,10 @@ let focusShadowRestore = null;
  */
 function shadowFocus(shouldSkip) {
   if (typeof HTMLInputElement === 'undefined') return function () {};
-  if (focusShadowRestore === null) {
-    const proto = HTMLInputElement.prototype;
-    const descriptor = Object.getOwnPropertyDescriptor(proto, 'focus');
-    const previous = proto.focus;
-    if (
-      typeof previous !== 'function' ||
-      (descriptor && descriptor.configurable === false) ||
-      (!descriptor && !Object.isExtensible(proto))
-    ) {
-      return function () {};
-    }
-    const wrapper = function focus(options) {
-      for (const rule of focusShadowRules) if (rule.shouldSkip(this)) return;
-      previous.call(this, options);
-    };
-    try {
-      Object.defineProperty(proto, 'focus', {
-        configurable: true,
-        writable: true,
-        enumerable: descriptor ? descriptor.enumerable : false,
-        value: wrapper,
-      });
-    } catch (e) {
-      return function () {};
-    }
-    focusShadowRestore = function restoreFocusShadow() {
-      const current = Object.getOwnPropertyDescriptor(proto, 'focus');
-      if (!current || current.value !== wrapper) return;
-      try {
-        if (descriptor) Object.defineProperty(proto, 'focus', descriptor);
-        else delete proto.focus;
-      } catch (e) {
-        // An externally frozen wrapper is transparent once its rules are gone.
-      }
-    };
-  }
-  const rule = { shouldSkip: shouldSkip };
-  focusShadowRules.add(rule);
-  let disposed = false;
-  return function disposeFocusShadow() {
-    if (disposed) return;
-    disposed = true;
-    if (!focusShadowRules.delete(rule)) return;
-    if (focusShadowRules.size === 0) {
-      const release = focusShadowRestore;
-      focusShadowRestore = null;
-      if (release) release();
-    }
-  };
+  return installFocusLayer(HTMLInputElement.prototype, function (element, options, next) {
+    if (shouldSkip(element)) return;
+    return next();
+  });
 }
 
 // ---------------------------------------------------------------------------

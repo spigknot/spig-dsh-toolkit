@@ -59,7 +59,8 @@ function createMobileClient(require) {
         const attempt = () => {
           tries += 1;
           if (saved.url !== location.href || Date.now() - saved.savedAt > MOBILE_SWAP_RESTORE_MS) return;
-          const element = document.querySelector('[class*="scrollBody"]');
+          const element = document.querySelector('[data-conversation-scroll]')
+            ?? document.querySelector('[data-mobile-nav="frame"] [data-phase] [class*="scrollBody"]');
           if (element !== null && element.scrollTop === 0 && element.scrollHeight >= saved.top + element.clientHeight) {
             element.scrollTop = saved.top;
             return;
@@ -72,6 +73,7 @@ function createMobileClient(require) {
   }
 
   const scrollPreserver = createScrollPreserver();
+  const activeStyleTags = new Set();
 
   return {
     name: "spig-dsh-toolkit:client:mobile",
@@ -88,12 +90,13 @@ function createMobileClient(require) {
       ctx.effect(() => {
         if (typeof document === "undefined" || !document.head) return () => {};
         for (const stale of document.querySelectorAll(`style[data-plugin-css="${MOBILE_STYLE_CSS_ID}"]`)) {
-          stale.remove();
+          if (!activeStyleTags.has(stale)) stale.remove();
         }
         const tag = document.createElement("style");
         tag.dataset.plugin = MOBILE_STYLE_PLUGIN;
         tag.dataset.pluginCss = MOBILE_STYLE_CSS_ID;
         tag.textContent = MOBILE_CSS;
+        activeStyleTags.add(tag);
         document.head.appendChild(tag);
         const reorderTimer = setTimeout(() => {
           if (tag.isConnected && document.head) document.head.appendChild(tag);
@@ -102,7 +105,11 @@ function createMobileClient(require) {
         return () => {
           clearTimeout(reorderTimer);
           scrollPreserver.remember();
+          activeStyleTags.delete(tag);
           tag.remove();
+          if (activeStyleTags.size === 0 && typeof clearComponentsFallbackNotice === "function") {
+            clearComponentsFallbackNotice();
+          }
         };
       }, "spig-dsh-toolkit:mobile: styles");
 
@@ -124,7 +131,6 @@ function createMobileClient(require) {
         const stops = [
           installPhoneFrameController(reconciler, ctx),
           installMobileReconciler(ctx, reconciler),
-          installHeaderMetrics(ctx, reconciler),
           registerMobileReconcileTasks(ctx, reconciler, panelExit, {
             closeDrawerAnimated: closeDrawerFn,
             guard,
@@ -136,6 +142,7 @@ function createMobileClient(require) {
           installFileViewerMarker(ctx, reconciler),
           installAionuiCompatTasks(ctx, reconciler),
           sidebar,
+          () => cancelPendingDrawerOpen(),
           () => panelExit.dispose(),
           () => reconciler.deactivateReconciler?.(),
         ];
@@ -168,12 +175,15 @@ function createMobileClient(require) {
       ctx.effect(() => installWorkspaceChipToggle(ctx), "spig-dsh-toolkit:mobile: workspace-chip-toggle");
       ctx.effect(() => installTeamChipToggle(ctx), "spig-dsh-toolkit:mobile: team-chip-toggle");
       ctx.effect(() => installModelMenuAnchor(ctx), "spig-dsh-toolkit:mobile: model-menu-anchor");
+      // Register the broad gesture guard BEFORE specific focus guards so
+      // installFocusLayer's LIFO stack lets shortcut-modal and model-menu
+      // handlers run their fallbacks before the generic guard swallows focus.
+      ctx.effect(() => installFocusGestureGuard(ctx), "spig-dsh-toolkit:mobile: focus-gesture-guard");
       ctx.effect(() => installShortcutModalKeyboardGuard(ctx), "spig-dsh-toolkit:mobile: shortcut-modal-keyboard-guard");
       ctx.effect(() => installModelMenuKeyboardGuard(ctx), "spig-dsh-toolkit:mobile: model-menu-keyboard-guard");
       ctx.effect(() => installPluginCardTap(ctx), "spig-dsh-toolkit:mobile: plugin-card-tap");
       ctx.effect(() => installComposerPasteGuard(ctx), "spig-dsh-toolkit:mobile: composer-paste-guard");
       ctx.effect(() => installComposerEnterNewline(ctx), "spig-dsh-toolkit:mobile: composer-enter-newline");
-      ctx.effect(() => installFocusGestureGuard(ctx), "spig-dsh-toolkit:mobile: focus-gesture-guard");
       ctx.effect(() => installComposerFilePicker(ctx), "spig-dsh-toolkit:mobile: composer-file-picker");
       ctx.effect(() => installAttachmentMention(ctx), "spig-dsh-toolkit:mobile: attachment-mention");
       ctx.effect(() => installPhoneChrome(ctx, reconciler), "spig-dsh-toolkit:mobile: phone-chrome");
@@ -209,6 +219,79 @@ function createMobileClient(require) {
         "spig-dsh-toolkit:mobile: header toggle slot",
       );
 
+      const serviceOf = (name) => {
+        try {
+          if (typeof ctx.get === "function") {
+            const found = ctx.get(name);
+            if (found !== undefined) return found;
+          }
+        } catch {}
+        try { return ctx[name]; } catch { return undefined; }
+      };
+      const directoriesOf = () => {
+        const candidates = [];
+        const ui = serviceOf("uiWorkspace");
+        if (ui !== undefined) candidates.push(ui);
+        const workspaces = serviceOf("workspaces");
+        if (workspaces !== undefined) {
+          candidates.push(workspaces);
+          if (workspaces.host !== undefined) candidates.push(workspaces.host);
+        }
+        for (const candidate of candidates) {
+          if (candidate !== undefined && typeof candidate.listDirectory === "function") {
+            return { list: (path, signal) => candidate.listDirectory(path, signal) };
+          }
+        }
+        try {
+          const remote = ctx.remote === undefined ? undefined : ctx.remote.directoryPicker;
+          if (remote !== undefined && typeof remote.list === "function") {
+            return { list: (path, signal) => remote.list(path, signal) };
+          }
+        } catch {}
+        return undefined;
+      };
+      const rootOf = (sessionId) => {
+        try {
+          const workspaces = serviceOf("workspaces");
+          const source = workspaces === undefined ? undefined : workspaces.list;
+          const snapshot = source !== undefined && typeof source.getSnapshot === "function"
+            ? source.getSnapshot()
+            : (workspaces !== undefined && typeof workspaces.getSnapshot === "function" ? workspaces.getSnapshot() : undefined);
+          const items = (snapshot && snapshot.items) || [];
+          for (const item of items) {
+            if (item === undefined || typeof item.path !== "string" || item.path === "") continue;
+            if (item.sessionIds !== undefined && item.sessionIds.indexOf(sessionId) >= 0) return item.path;
+          }
+        } catch {}
+        try {
+          const sessions = serviceOf("sessions");
+          const list = sessions === undefined ? undefined : sessions.list;
+          const sessionSnapshot = list !== undefined && typeof list.getSnapshot === "function"
+            ? list.getSnapshot()
+            : (sessions !== undefined && typeof sessions.getSnapshot === "function"
+              ? sessions.getSnapshot()
+              : (sessions !== undefined && sessions.store !== undefined && typeof sessions.store.getSnapshot === "function" ? sessions.store.getSnapshot() : undefined));
+          let record = sessionSnapshot !== undefined && sessionSnapshot.byId !== undefined ? sessionSnapshot.byId[sessionId] : undefined;
+          if (record === undefined && sessions !== undefined && typeof sessions.get === "function") record = sessions.get(sessionId);
+          if (record !== undefined && typeof record.cwd === "string" && record.cwd !== "") return record.cwd;
+        } catch {}
+        return undefined;
+      };
+
+      // `remote.workspaceFiles` is not in the root inject list so mobile still
+      // loads on hosts without it; capture it through a child fiber when available.
+      let injectedWorkspaceFiles;
+      if (typeof ctx.inject === "function") {
+        ctx.inject(["remote", "remote.workspaceFiles"], (scope) => {
+          scope.effect(() => {
+            injectedWorkspaceFiles = scope.remote?.workspaceFiles;
+            return () => {
+              injectedWorkspaceFiles = undefined;
+            };
+          }, "spig-dsh-toolkit:mobile: host-file-picker remote");
+        });
+      }
+
       ctx.effect(
         () => mountSlot(
           "conversation.input.left",
@@ -217,7 +300,11 @@ function createMobileClient(require) {
             id: "mobile-nav-file-upload",
             order: 10,
             locale: MOBILE_NS,
-            inject: () => ({}),
+            inject: (sessionId) => ({
+              remoteOf: () => injectedWorkspaceFiles ?? ctx.remote?.workspaceFiles,
+              directoriesOf,
+              rootOf: () => rootOf(sessionId),
+            }),
           },
           ComposerFileButton,
         ),

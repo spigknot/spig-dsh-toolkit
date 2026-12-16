@@ -28,6 +28,22 @@
 // ---------------------------------------------------------------------------
 
 let componentsReactCache = null;
+let componentsReactDomCache = null;
+
+function componentsReactDom() {
+  if (componentsReactDomCache) return componentsReactDomCache;
+  let ReactDOM = null;
+  try {
+    if (typeof require === 'function') ReactDOM = require('react-dom');
+  } catch (e) {
+    ReactDOM = null;
+  }
+  if (!ReactDOM && globalThis.ReactDOM && typeof globalThis.ReactDOM.createPortal === 'function') {
+    ReactDOM = globalThis.ReactDOM;
+  }
+  if (ReactDOM && typeof ReactDOM.createPortal === 'function') componentsReactDomCache = ReactDOM;
+  return componentsReactDomCache;
+}
 
 /**
  * Resolve the host React object: factory require first, then the core
@@ -287,23 +303,683 @@ function createMobileNavToggle(ctx) {
  *          host selector hooks and are called unconditionally when given
  * @returns {object|null} React element or null without React
  */
+const HOST_PICKER_ROUTES = ['api/mobile-nav.host-files.list', 'api/host-file-picker/list'];
+const HOST_PICKER_LONG_PRESS_MS = 200;
+const HOST_PICKER_MOVE_SLOP_PX = 10;
+
+function hostPickerCopyOf() {
+  if (typeof HOST_FILE_PICKER_COPY !== 'undefined' && HOST_FILE_PICKER_COPY) return HOST_FILE_PICKER_COPY;
+  return {
+    title: 'Host files',
+    project: 'Project',
+    close: 'Close',
+    loading: 'Loading…',
+    empty: 'Nothing here.',
+    insert: 'Insert',
+    placeholder: 'File (insert) or absolute folder (navigate)…',
+    directoriesOnlyNote: 'On this host, listing outside the workspace shows folders only. Open a folder and use the field below for the filename.',
+    volumeRootHint: 'This is the volume root; there is no parent folder.',
+    projectVolumeRootHint: 'The project root is the volume root; there is no parent folder.',
+    fallbackHomeHint: 'Could not determine the project parent folder; opened the host home directory.',
+    unavailableEditor: 'Editor is unavailable in this session.',
+    copiedHint: 'Could not insert directly; copied path: ',
+    listFailedPrefix: 'Could not list ',
+    hostHomeLabel: 'the host home directory',
+    workspaceUnavailable: 'workspaceFiles service is unavailable on this host.',
+    queryFailed: 'Failed to query the host.',
+    datesPrefix: 'dates ',
+    buttonHint: 'Add files (hold for host files)',
+  };
+}
+
+function hostPickerValueOf(response) {
+  if (response === undefined || response === null) return undefined;
+  if (response.ok === true) return response.value;
+  if (response.result !== undefined) return response.result.ok === true ? response.result.value : undefined;
+  if (response.value !== undefined) return response.value;
+  return undefined;
+}
+
+function hostPickerErrorOf(response, fallback) {
+  const err = response && (response.error || (response.result && response.result.error));
+  if (err === undefined || err === null) return fallback;
+  return String(err.code || '') + (err.message ? ': ' + err.message : '');
+}
+
+function hostPickerHumanSize(bytes) {
+  if (typeof bytes !== 'number') return '';
+  if (bytes < 1024) return bytes + ' B';
+  if (bytes < 1048576) return (bytes / 1024).toFixed(1) + ' KB';
+  return (bytes / 1048576).toFixed(1) + ' MB';
+}
+
+function hostPickerJoinPath(base, name) {
+  if (base === undefined || base === null || base === '' || base === '.') return name;
+  const sep = base.indexOf('\\') >= 0 && base.indexOf('/') < 0 ? '\\' : '/';
+  const trimmed = base.replace(/[\\/]+$/, '');
+  if (trimmed === '') return sep + name;
+  return trimmed + sep + name;
+}
+
+function hostPickerParentOf(target) {
+  if (target === undefined || target === null || target === '' || target === '.') return undefined;
+  const clean = target.replace(/[\\/]+$/, '');
+  const at = Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\'));
+  if (at < 0) return undefined;
+  const parent = clean.slice(0, at);
+  if (parent === '') return clean.indexOf('/') === 0 ? '/' : undefined;
+  if (/^[A-Za-z]:$/.test(parent)) return parent + '\\';
+  return parent;
+}
+
+function hostPickerIsAbsolutePath(target) {
+  return /^[A-Za-z]:[\\/]/.test(target) || target.indexOf('\\\\') === 0 || target.indexOf('/') === 0;
+}
+
+function hostPickerMtimeOf(version) {
+  if (typeof version !== 'string') return undefined;
+  const parts = version.split(':');
+  if (parts.length !== 5) return undefined;
+  const ns = parts[3];
+  if (!/^[0-9]+$/.test(ns)) return undefined;
+  try { return Number(BigInt(ns) / 1000000n); } catch (e) { return undefined; }
+}
+
+function hostPickerStampText(ms) {
+  if (typeof ms !== 'number' || !isFinite(ms)) return '';
+  const date = new Date(ms);
+  const pad = function (value) { return value < 10 ? '0' + value : String(value); };
+  return pad(date.getDate()) + '/' + pad(date.getMonth() + 1) + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes());
+}
+
+function hostPickerMentionOf(target) {
+  return /\s/.test(target) ? '@"' + target + '"' : '@' + target;
+}
+
+function hostPickerSortRows(rows) {
+  return rows.slice().sort(function (a, b) {
+    const da = a.type === 'directory' ? 0 : 1;
+    const db = b.type === 'directory' ? 0 : 1;
+    if (da !== db) return da - db;
+    if (da === 0) return String(a.name).localeCompare(String(b.name));
+    const ma = typeof a.mtime === 'number' ? a.mtime : -1;
+    const mb = typeof b.mtime === 'number' ? b.mtime : -1;
+    if (ma !== mb) return mb - ma;
+    return String(a.name).localeCompare(String(b.name));
+  });
+}
+
+/**
+ * Host filesystem browser modal triggered by a long-press on the mobile
+ * composer paperclip button. Opens at the session workspace root and climbs
+ * above it via `/api/mobile-nav.host-files.list` (falling back to the legacy
+ * route and `directoriesOf`), inserting `@path` mentions into the draft.
+ */
+function HostFilePickerModal(props) {
+  const React = componentsReact();
+  if (!React || typeof React.useState !== 'function') return null;
+  const h = React.createElement;
+  const copy = hostPickerCopyOf();
+  const actions = props.inputActions;
+  const remoteOf = props.remoteOf;
+  const directoriesOf = props.directoriesOf;
+  const rootOf = props.rootOf;
+  const onClose = props.onClose;
+
+  const scopeState = React.useState('project'); const scope = scopeState[0]; const setScope = scopeState[1];
+  const relState = React.useState('.'); const relPath = relState[0]; const setRel = relState[1];
+  const absState = React.useState(null); const absPath = absState[0]; const setAbs = absState[1];
+  const crumbsState = React.useState([]); const crumbs = crumbsState[0]; const setCrumbs = crumbsState[1];
+  const entriesState = React.useState([]); const entries = entriesState[0]; const setEntries = entriesState[1];
+  const statusState = React.useState('idle'); const status = statusState[0]; const setStatus = statusState[1];
+  const errorState = React.useState(''); const error = errorState[0]; const setError = errorState[1];
+  const hintState = React.useState(''); const hint = hintState[0]; const setHint = hintState[1];
+  const manualState = React.useState(''); const manual = manualState[0]; const setManual = manualState[1];
+  const progressState = React.useState(null); const progress = progressState[0]; const setProgress = progressState[1];
+  const narrowState = React.useState(false); const narrow = narrowState[0]; const setNarrow = narrowState[1];
+  const generation = React.useRef(0);
+  const rootRef = React.useRef(null);
+  const routeIdxRef = React.useRef(0);
+  const decorating = React.useRef(-1);
+
+  function fail(message) { setStatus('error'); setError(message); }
+  function remoteInstance() {
+    try { return typeof remoteOf === 'function' ? remoteOf() : undefined; } catch (e) { return undefined; }
+  }
+  function listingPath(value, fallback) {
+    return value.path === undefined || value.path === '' ? fallback : value.path;
+  }
+
+  function listViaRoute(target) {
+    if (typeof fetch !== 'function' || routeIdxRef.current >= HOST_PICKER_ROUTES.length) return Promise.resolve(undefined);
+    const tryIndex = function (idx) {
+      if (idx >= HOST_PICKER_ROUTES.length) {
+        routeIdxRef.current = HOST_PICKER_ROUTES.length;
+        return Promise.resolve(undefined);
+      }
+      const baseRoute = HOST_PICKER_ROUTES[idx];
+      const url = baseRoute + (target === undefined || target === '' ? '' : '?path=' + encodeURIComponent(target));
+      return fetch(url, { credentials: 'same-origin', headers: { accept: 'application/json' } }).then(function (response) {
+        const type = response.headers && typeof response.headers.get === 'function' ? (response.headers.get('content-type') || '') : '';
+        const isJson = type.indexOf('application/json') >= 0;
+        if (isJson && response.status !== 404) routeIdxRef.current = idx;
+        if (response.ok && isJson) {
+          return response.json().then(function (body) {
+            if (body && Array.isArray(body.entries)) return body;
+            return undefined;
+          }, function () { return undefined; });
+        }
+        if (response.status === 404 || !isJson) return tryIndex(idx + 1);
+        return undefined;
+      }, function () {
+        return tryIndex(idx + 1);
+      });
+    };
+    return tryIndex(routeIdxRef.current);
+  }
+
+  function listViaDirectories(target) {
+    const directories = typeof directoriesOf === 'function' ? directoriesOf() : undefined;
+    if (!directories) return Promise.resolve(undefined);
+    const call = typeof directories.list === 'function'
+      ? directories.list
+      : (typeof directories.listDirectory === 'function' ? function (p, s) { return directories.listDirectory(p, s); } : null);
+    if (!call) return Promise.resolve(undefined);
+    return Promise.resolve(call.call(directories, target, undefined)).then(function (result) {
+      const direct = result !== undefined && result !== null && (result.entries !== undefined || result.directories !== undefined);
+      const value = direct ? result : hostPickerValueOf(result);
+      if (value === undefined) return undefined;
+      return {
+        path: value.path === undefined ? target : value.path,
+        parent: value.parent,
+        crumbs: value.crumbs || [],
+        entries: (value.entries || value.directories || []).map(function (entry) {
+          return { name: entry.name, type: 'directory', size: undefined, mtime: undefined, path: entry.path };
+        }),
+        directoriesOnly: true,
+      };
+    }, function () { return undefined; });
+  }
+
+  function hostList(target) {
+    return listViaRoute(target).then(function (value) {
+      if (value !== undefined) {
+        const base = listingPath(value, target);
+        return {
+          path: base,
+          parent: value.parent,
+          crumbs: value.crumbs || [],
+          entries: (value.entries || []).map(function (entry) {
+            return { name: entry.name, type: entry.type, size: entry.size, mtime: entry.mtime, path: hostPickerJoinPath(base, entry.name) };
+          }),
+          directoriesOnly: false,
+        };
+      }
+      return listViaDirectories(target);
+    });
+  }
+
+  function applyHostListing(value, target) {
+    setScope('host');
+    setAbs(value.path === undefined || value.path === '' ? target : value.path);
+    setCrumbs(value.crumbs || []);
+    setEntries(hostPickerSortRows(value.entries || []));
+    setNarrow(value.directoriesOnly === true);
+    setStatus('ready');
+  }
+
+  function decorateWithMtime(remote, list, pathOf, gen) {
+    if (remote === undefined || typeof remote.stat !== 'function' || pathOf === undefined) return;
+    if (decorating.current === gen) return;
+    const files = list.filter(function (entry) { return entry.type !== 'directory'; }).slice(0, 2000);
+    if (files.length === 0) { setProgress(null); return; }
+    decorating.current = gen;
+    setProgress({ done: 0, total: files.length });
+    const stamps = {};
+    let index = 0;
+    let done = 0;
+    const worker = function () {
+      if (index >= files.length) return Promise.resolve();
+      const entry = files[index++];
+      return Promise.resolve(remote.stat(props.sessionId, pathOf(entry), undefined)).then(function (response) {
+        const value = hostPickerValueOf(response);
+        if (value !== undefined) {
+          const ms = hostPickerMtimeOf(value.version);
+          if (ms !== undefined) stamps[entry.name] = ms;
+          if (typeof value.bytes === 'number' && entry.size === undefined) entry.size = value.bytes;
+        }
+        done += 1;
+        if (done % 20 === 0 && gen === generation.current) setProgress({ done: done, total: files.length });
+      }, function () {}).then(worker);
+    };
+    const lanes = [];
+    for (let lane = 0; lane < 16; lane++) lanes.push(worker());
+    Promise.all(lanes).then(function () {
+      if (gen !== generation.current) return;
+      setProgress(null);
+      setEntries(function (current) {
+        return hostPickerSortRows(current.map(function (entry) {
+          if (entry.type === 'directory') return entry;
+          return Object.assign({}, entry, {
+            mtime: entry.mtime !== undefined ? entry.mtime : stamps[entry.name],
+          });
+        }));
+      });
+    });
+  }
+
+  function loadHost(target) {
+    const gen = ++generation.current;
+    setStatus('loading'); setError(''); setHint('');
+    hostList(target).then(function (value) {
+      if (gen !== generation.current) return;
+      if (value === undefined) { fail(copy.listFailedPrefix + (target === undefined ? copy.hostHomeLabel : target) + '.'); return; }
+      applyHostListing(value, target);
+      decorateWithMtime(remoteInstance(), value.entries || [], function (entry) { return entry.path; }, gen);
+    });
+  }
+
+  function resolveKnownRoot() {
+    let known = rootRef.current;
+    if (known === null && typeof rootOf === 'function') {
+      try {
+        const fromProps = rootOf();
+        if (fromProps !== undefined && fromProps !== '') known = fromProps;
+      } catch (e) { known = null; }
+    }
+    if (known !== null) rootRef.current = known;
+    return known;
+  }
+
+  function loadProject(target) {
+    const remote = remoteInstance();
+    if (remote === undefined || typeof remote.list !== 'function') {
+      const known = resolveKnownRoot();
+      if (known !== null) {
+        const sub = target && target !== '.' ? hostPickerJoinPath(known, target) : known;
+        loadHost(sub);
+        return;
+      }
+      fail(copy.workspaceUnavailable);
+      return;
+    }
+    const gen = ++generation.current;
+    setStatus('loading'); setError(''); setHint('');
+    Promise.resolve(remote.list(props.sessionId, target, undefined)).then(function (response) {
+      if (gen !== generation.current) return;
+      const value = hostPickerValueOf(response);
+      if (value === undefined) { fail(hostPickerErrorOf(response, copy.queryFailed)); return; }
+      const base = listingPath(value, target);
+      const list = value.entries || [];
+      setEntries(hostPickerSortRows(list.map(function (entry) {
+        return { name: entry.name, type: entry.type, size: entry.size, mtime: undefined, path: undefined };
+      })));
+      setScope('project'); setRel(base); setAbs(null); setCrumbs([]); setNarrow(false);
+      setStatus('ready');
+      decorateWithMtime(remote, list, function (entry) { return hostPickerJoinPath(base === '.' ? '' : base, entry.name); }, gen);
+    }, function (cause) {
+      if (gen === generation.current) fail(cause && cause.message ? cause.message : String(cause));
+    });
+  }
+
+  function deriveRoot() {
+    if (rootRef.current !== null) return Promise.resolve(rootRef.current);
+    const remote = remoteInstance();
+    if (remote === undefined || typeof remote.stat !== 'function') return Promise.resolve(undefined);
+    let candidate = null;
+    for (let k = 0; k < entries.length; k++) {
+      if (entries[k].type !== 'directory') { candidate = entries[k]; break; }
+    }
+    if (candidate === null) return Promise.resolve(undefined);
+    const relative = hostPickerJoinPath(relPath === '.' ? '' : relPath, candidate.name).replace(/^\/+/, '');
+    const depth = relative.split(/[\\/]+/).filter(function (part) { return part !== ''; }).length;
+    return Promise.resolve(remote.stat(props.sessionId, relative, undefined)).then(function (response) {
+      const value = hostPickerValueOf(response);
+      const absolutePath = value === undefined ? undefined : value.absolutePath;
+      if (typeof absolutePath !== 'string' || absolutePath === '') return undefined;
+      const parts = absolutePath.split(/[\\/]+/).filter(function (part) { return part !== ''; });
+      if (depth >= parts.length) return undefined;
+      const kept = parts.slice(0, parts.length - depth);
+      if (kept.length === 0) return undefined;
+      const prefix = absolutePath.indexOf('\\\\') === 0 ? '\\\\' : (absolutePath.indexOf('/') === 0 ? '/' : '');
+      const joined = prefix + kept.join(absolutePath.indexOf('\\') >= 0 && absolutePath.indexOf('/') < 0 ? '\\' : '/');
+      rootRef.current = joined;
+      return joined;
+    }, function () { return undefined; });
+  }
+
+  function enterOutside() {
+    let known = rootRef.current;
+    if (known === null && typeof rootOf === 'function') {
+      try {
+        const fromProps = rootOf();
+        if (fromProps !== undefined && fromProps !== '') known = fromProps;
+      } catch (e) { known = null; }
+    }
+    if (known !== null) rootRef.current = known;
+    if (known === null) {
+      deriveRoot().then(function (derived) {
+        const parent = derived === undefined ? undefined : hostPickerParentOf(derived);
+        if (parent === undefined) {
+          loadHost(undefined);
+          setHint(copy.fallbackHomeHint);
+          return;
+        }
+        loadHost(parent);
+      });
+      return;
+    }
+    const outside = hostPickerParentOf(known);
+    if (outside === undefined) { setHint(copy.projectVolumeRootHint); return; }
+    loadHost(outside);
+  }
+
+  function goUp() {
+    if (scope === 'host') {
+      if (absPath === null) return;
+      const up = hostPickerParentOf(absPath);
+      if (up === undefined) { setHint(copy.volumeRootHint); return; }
+      loadHost(up);
+      return;
+    }
+    const parent = hostPickerParentOf(relPath);
+    if (parent !== undefined) { loadProject(parent); return; }
+    enterOutside();
+  }
+
+  function insert(target) {
+    if (actions === undefined || typeof actions.insertText !== 'function') {
+      setHint(copy.unavailableEditor);
+      return;
+    }
+    const text = hostPickerMentionOf(target) + ' ';
+    try {
+      if (actions.insertText(text, typeof actions.captureInsertion === 'function' ? actions.captureInsertion() : undefined)) {
+        onClose();
+        return;
+      }
+    } catch (e) { /* fallback to clipboard */ }
+    setHint(copy.copiedHint + text.trim());
+    try { navigator.clipboard.writeText(text.trim()); } catch (e) { /* clipboard optional */ }
+  }
+
+  function submitManual() {
+    const raw = manual.trim();
+    if (raw === '') return;
+    let target = raw;
+    if (!hostPickerIsAbsolutePath(raw)) {
+      const base = scope === 'host' ? absPath : (relPath === '.' ? '' : relPath);
+      target = base === undefined || base === null || base === '' ? raw : hostPickerJoinPath(base, raw);
+    }
+    const gen = ++generation.current;
+    setStatus('loading'); setError('');
+    hostList(target).then(function (value) {
+      if (gen !== generation.current) return;
+      if (value === undefined) { insert(target); return; }
+      applyHostListing(value, target);
+      setManual('');
+      decorateWithMtime(remoteInstance(), value.entries || [], function (entry) { return entry.path; }, gen);
+    });
+  }
+
+  React.useEffect(function () {
+    if (!props.open) return undefined;
+    setHint('');
+    setManual('');
+    loadProject('.');
+    const prevOverflow = typeof document !== 'undefined' && document.body ? document.body.style.overflow : '';
+    if (typeof document !== 'undefined' && document.body) document.body.style.overflow = 'hidden';
+    const onKey = function (event) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    if (typeof document !== 'undefined') document.addEventListener('keydown', onKey, true);
+    return function () {
+      generation.current += 1;
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('keydown', onKey, true);
+        if (document.body) document.body.style.overflow = prevOverflow;
+      }
+    };
+  }, [props.open]);
+
+  if (!props.open) return null;
+
+  const rows = entries.map(function (entry) {
+    const isDir = entry.type === 'directory';
+    const target = entry.path !== undefined ? entry.path : hostPickerJoinPath(relPath, entry.name);
+    return h('button', {
+      key: entry.name,
+      type: 'button',
+      className: 'mhp-row',
+      title: target,
+      onClick: function () {
+        if (!isDir) { insert(target); return; }
+        if (entry.path !== undefined) loadHost(target); else loadProject(target);
+      },
+    },
+      h('span', { className: 'mhp-icon', key: 'i' }, isDir ? '\uD83D\uDCC1' : '\uD83D\uDCC4'),
+      h('span', { className: 'mhp-name', key: 'n' }, entry.name),
+      h('span', { className: 'mhp-size', key: 's' }, isDir ? '' : ([hostPickerHumanSize(entry.size), hostPickerStampText(entry.mtime)].filter(Boolean).join(' \u00B7 ') || '\u2014')),
+    );
+  });
+
+  const body = [
+    h('div', { className: 'mhp-head', key: 'head' },
+      h('span', { className: 'mhp-title', key: 't' }, copy.title),
+      h('span', { className: 'mhp-path', key: 'p', title: absPath !== null ? absPath : 'workspace: ' + relPath }, absPath !== null ? absPath : 'workspace: ' + relPath),
+      progress !== null ? h('span', { className: 'mhp-path', key: 'prog' }, copy.datesPrefix + progress.done + '/' + progress.total) : null,
+      scope === 'host' ? h('button', {
+        className: 'mhp-crumb', key: 'pj', type: 'button', title: copy.project,
+        onClick: function () { loadProject('.'); },
+      }, copy.project) : null,
+      h('button', { className: 'mhp-close', key: 'c', type: 'button', 'aria-label': copy.close, onClick: onClose }, '\u00D7'),
+    ),
+  ];
+
+  if (scope === 'host' && crumbs.length > 0) {
+    const crumbNodes = [];
+    crumbs.forEach(function (crumb, index) {
+      if (index > 0) crumbNodes.push(h('span', { className: 'mhp-sep', key: 's' + index }, '\u203A'));
+      crumbNodes.push(h('button', {
+        className: 'mhp-crumb', key: 'c' + index, type: 'button', title: crumb.path,
+        onClick: function () { loadHost(crumb.path); },
+      }, crumb.name));
+    });
+    body.push(h('div', { className: 'mhp-crumbs', key: 'crumbs' }, crumbNodes));
+  }
+
+  let listChildren = [
+    h('button', { className: 'mhp-row', key: 'up', type: 'button', onClick: goUp },
+      h('span', { className: 'mhp-icon', key: 'i' }, '\u2B06'),
+      h('span', { className: 'mhp-name', key: 'n' }, '..'),
+    ),
+  ];
+  if (scope === 'host' && narrow) listChildren.push(h('div', { className: 'mhp-note', key: 'outside' }, copy.directoriesOnlyNote));
+  if (status === 'loading') listChildren.push(h('div', { className: 'mhp-note', key: 'l' }, copy.loading));
+  if (status === 'error') listChildren.push(h('div', { className: 'mhp-error', key: 'e' }, error));
+  if (status === 'ready' && rows.length === 0) listChildren.push(h('div', { className: 'mhp-note', key: 'empty' }, copy.empty));
+  if (status === 'ready') listChildren = listChildren.concat(rows);
+  body.push(h('div', { className: 'mhp-list', key: 'list' }, listChildren));
+  if (hint !== '') body.push(h('div', { className: 'mhp-note', key: 'hint' }, hint));
+  body.push(h('div', { className: 'mhp-foot', key: 'foot' },
+    h('input', {
+      className: 'mhp-input',
+      key: 'in',
+      placeholder: copy.placeholder,
+      value: manual,
+      onChange: function (event) { setManual(event.target.value); },
+      onKeyDown: function (event) {
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        submitManual();
+      },
+    }),
+    h('button', {
+      className: 'mhp-action', key: 'b', type: 'button', disabled: manual.trim() === '',
+      onClick: submitManual,
+    }, copy.insert),
+  ));
+
+  const card = h('div', {
+    'data-mobile-nav': 'host-file-picker-card',
+    role: 'dialog',
+    'aria-modal': 'true',
+    'aria-label': copy.title,
+    onClick: function (event) { event.stopPropagation(); },
+  }, body);
+  const overlay = h('div', {
+    'data-mobile-nav': 'host-file-picker-overlay',
+    onClick: onClose,
+  }, card);
+  const ReactDOM = componentsReactDom();
+  if (ReactDOM && typeof document !== 'undefined' && document.body) {
+    return ReactDOM.createPortal(overlay, document.body);
+  }
+  return overlay;
+}
+
+function hostPickerIsTouchMode() {
+  try {
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      const q = typeof TOUCH_QUERY === 'string' ? TOUCH_QUERY : '(pointer: coarse)';
+      return window.matchMedia(q).matches === true;
+    }
+  } catch (e) {}
+  return false;
+}
+
 function ComposerFileButton(props) {
   const React = componentsReact();
   if (!React) return null;
   const h = React.createElement;
   const p = props || {};
   const t = componentsMobileT(p.t);
+  const copy = hostPickerCopyOf();
   const busy = typeof p.useInput === 'function' ? p.useInput(function (state) { return state.phase !== 'plain'; }) : false;
   const subagent = typeof p.useSession === 'function' ? p.useSession(function (state) { return state.subagent !== null; }) : false;
+  const disabled = !!(busy || subagent || p.locked === true);
+  const hasHooks = typeof React.useState === 'function' && typeof React.useRef === 'function' && typeof React.useEffect === 'function';
+  const openPair = hasHooks ? React.useState(false) : [false, function () {}];
+  const hostPickerOpen = openPair[0];
+  const setHostPickerOpen = openPair[1];
+  const holdRef = hasHooks ? React.useRef(null) : { current: null };
+  const desktopSuppressedRef = hasHooks ? React.useRef(0) : { current: 0 };
+
+  const cancelLongPress = function () {
+    const active = holdRef.current;
+    if (active && active.timer) clearTimeout(active.timer);
+    holdRef.current = null;
+  };
+
+  if (hasHooks) {
+    React.useEffect(function () {
+      return cancelLongPress;
+    }, []);
+  }
+
+  const isTouch = hostPickerIsTouchMode();
   const buttonProps = {
     type: 'button',
     'data-mobile-nav': 'file-upload',
     'aria-label': t('fileUpload'),
-    title: t('fileUpload'),
-    disabled: !!(busy || subagent),
+    title: isTouch ? copy.buttonHint : (copy.desktopButtonHint || copy.title),
+    disabled: disabled,
+    onPointerDown: function (event) {
+      cancelLongPress();
+      desktopSuppressedRef.current = 0;
+      if (disabled) return;
+      if (typeof event.button === 'number' && event.button > 0) return;
+      const target = event.currentTarget;
+      const startX = typeof event.clientX === 'number' ? event.clientX : 0;
+      const startY = typeof event.clientY === 'number' ? event.clientY : 0;
+      const pointerId = event.pointerId;
+      const touchNow = hostPickerIsTouchMode();
+      if (touchNow) {
+        const timer = setTimeout(function () {
+          holdRef.current = null;
+          if (target && target.dataset) target.dataset.mobileHostPickerConsumed = String(Date.now());
+          if (typeof filePickerActiveClose === 'function') {
+            try { filePickerActiveClose(); } catch (e) {}
+          }
+          try {
+            if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') navigator.vibrate(15);
+          } catch (e) {}
+          setHostPickerOpen(true);
+        }, HOST_PICKER_LONG_PRESS_MS);
+        holdRef.current = { timer: timer, x: startX, y: startY, pointerId: pointerId, touch: true, suppressed: false };
+      } else {
+        // On desktop, long-press must do nothing (suppress the trailing click
+        // emitted when the mouse button is released after holding).
+        const timer = setTimeout(function () {
+          if (holdRef.current) {
+            holdRef.current.timer = null;
+            holdRef.current.suppressed = true;
+          }
+        }, HOST_PICKER_LONG_PRESS_MS);
+        holdRef.current = { timer: timer, x: startX, y: startY, pointerId: pointerId, touch: false, suppressed: false };
+      }
+    },
+    onPointerMove: function (event) {
+      const active = holdRef.current;
+      if (!active) return;
+      if (active.pointerId !== undefined && event.pointerId !== undefined && event.pointerId !== active.pointerId) return;
+      if (Math.hypot((event.clientX || 0) - active.x, (event.clientY || 0) - active.y) > HOST_PICKER_MOVE_SLOP_PX) {
+        cancelLongPress();
+      }
+    },
+    onPointerUp: function () {
+      const active = holdRef.current;
+      if (active && !active.touch && active.suppressed) {
+        desktopSuppressedRef.current = Date.now();
+      }
+      cancelLongPress();
+    },
+    onPointerCancel: cancelLongPress,
+    onPointerLeave: cancelLongPress,
+    onClick: function (event) {
+      if (disabled) return;
+      if (hostPickerIsTouchMode()) {
+        if (typeof p.onClick === 'function') p.onClick(event);
+        return;
+      }
+      const suppressedAt = desktopSuppressedRef.current;
+      if (suppressedAt > 0 && Date.now() - suppressedAt < 1000) {
+        desktopSuppressedRef.current = 0;
+        if (event && typeof event.preventDefault === 'function') event.preventDefault();
+        if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+        return;
+      }
+      if (event && typeof event.preventDefault === 'function') event.preventDefault();
+      if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+      setHostPickerOpen(true);
+      if (typeof p.onClick === 'function') p.onClick(event);
+    },
+    onContextMenu: function (event) {
+      if (hostPickerIsTouchMode() && event && typeof event.preventDefault === 'function') {
+        event.preventDefault();
+      }
+    },
   };
-  if (typeof p.onClick === 'function') buttonProps.onClick = p.onClick;
-  return h('button', buttonProps, h(IconPaperclip, { size: 16 }));
+  const button = h('button', buttonProps, h(IconPaperclip, { size: 16 }));
+  if (!hostPickerOpen) return button;
+  return h(
+    React.Fragment,
+    null,
+    button,
+    h(HostFilePickerModal, {
+      open: true,
+      onClose: function () { setHostPickerOpen(false); },
+      sessionId: p.sessionId,
+      inputActions: p.inputActions,
+      remoteOf: p.remoteOf,
+      directoriesOf: p.directoriesOf,
+      rootOf: p.rootOf,
+    }),
+  );
 }
 
 /**
@@ -366,15 +1042,28 @@ function ComponentsShareGlyph() {
  * Mounted on <body> so no transformed sheet ancestor can mis-place it.
  * @param {string} text notice text
  */
+let componentsFallbackNoticeTimer = null;
+
+function clearComponentsFallbackNotice() {
+  if (componentsFallbackNoticeTimer !== null) {
+    clearTimeout(componentsFallbackNoticeTimer);
+    componentsFallbackNoticeTimer = null;
+  }
+  if (typeof document !== 'undefined') {
+    const prior = document.querySelector('[data-mobile-nav="file-share-toast"]');
+    if (prior) prior.remove();
+  }
+}
+
 function showComponentsFallbackNotice(text) {
-  const prior = document.querySelector('[data-mobile-nav="file-share-toast"]');
-  if (prior) prior.remove();
+  clearComponentsFallbackNotice();
   const node = document.createElement('div');
   node.dataset.mobileNav = 'file-share-toast';
   node.setAttribute('role', 'status');
   node.textContent = text;
   document.body.appendChild(node);
-  setTimeout(function () {
+  componentsFallbackNoticeTimer = setTimeout(function () {
+    componentsFallbackNoticeTimer = null;
     node.remove();
   }, 3000);
 }
@@ -661,9 +1350,10 @@ function LegacyFilesRowShare(props) {
 
   React.useEffect(function () {
     const anchor = anchorRef.current;
-    const root = anchor && typeof anchor.closest === 'function' ? anchor.closest('[data-files-state="tree"]') : null;
-    const body = root ? root.querySelector('[data-files-body]') : null;
-    if (!body) return undefined;
+    const root = anchor && typeof anchor.closest === 'function'
+      ? (anchor.closest('[data-files-state="tree"]') || anchor.closest('[data-files-page]'))
+      : null;
+    if (!root) return undefined;
 
     const onClick = function (event) {
       event.preventDefault();
@@ -674,6 +1364,8 @@ function LegacyFilesRowShare(props) {
     };
 
     const decorate = function () {
+      const body = root.querySelector('[data-files-body]');
+      if (!body) return;
       const busy = latest.current.busyPath;
       const tr = latest.current.t;
       const staleList = body.querySelectorAll('[data-mobile-nav="' + FILE_ROW_BUTTON + '"]');
@@ -712,13 +1404,13 @@ function LegacyFilesRowShare(props) {
       });
     };
     const observer = new MutationObserver(schedule);
-    observer.observe(body, { childList: true, subtree: true });
+    observer.observe(root, { childList: true, subtree: true });
     decorate();
     return function () {
       observer.disconnect();
       if (raf !== 0) cancelAnimationFrame(raf);
       decorateRef.current = null;
-      const injected = body.querySelectorAll('[data-mobile-nav="' + FILE_ROW_BUTTON + '"]');
+      const injected = root.querySelectorAll('[data-mobile-nav="' + FILE_ROW_BUTTON + '"]');
       for (const button of injected) {
         button.removeEventListener('click', onClick);
         button.remove();
@@ -782,15 +1474,44 @@ function checkedNativeArtifact(value) {
  * browser Blob. A share over the 32 MiB native limit retires the unused
  * descriptor and fails with the share-limit copy.
  */
-async function prepareNativeFile(sessionId, path, destination, signal) {
-  if (!nativeFileBridgeAvailable() || typeof sessionId !== 'string' || !sessionId || typeof path !== 'string' || !path) {
+function parseDeliveryActionUrl(actionUrl) {
+  if (typeof actionUrl !== 'string' || !actionUrl) return null;
+  try {
+    const url = new URL(actionUrl, 'http://dsha.invalid/');
+    const pathname = url.pathname.replace(/^\/+/, '');
+    let kind = null;
+    if (pathname === 'api/present.open') kind = 'presented';
+    else if (pathname === 'api/changes.open') kind = 'changed';
+    else return null;
+    const sessionId = url.searchParams.get('sessionId');
+    const seqRaw = url.searchParams.get('seq');
+    const indexRaw = url.searchParams.get('index');
+    if (!sessionId || !/^\d+$/.test(seqRaw || '') || !/^\d+$/.test(indexRaw || '')) return null;
+    return { kind: kind, sessionId: sessionId, seq: Number(seqRaw), index: Number(indexRaw) };
+  } catch {
+    return null;
+  }
+}
+
+async function prepareNativeFile(sessionId, pathOrTarget, destination, signal) {
+  const isActionTarget = pathOrTarget && typeof pathOrTarget === 'object' && typeof pathOrTarget.actionUrl === 'string';
+  const resolvedSessionId = typeof sessionId === 'string' && sessionId
+    ? sessionId
+    : (isActionTarget ? (parseDeliveryActionUrl(pathOrTarget.actionUrl) || {}).sessionId : '');
+  if (!nativeFileBridgeAvailable() || typeof resolvedSessionId !== 'string' || !resolvedSessionId) {
     throw new Error('File transfer is unavailable');
   }
+  if (!isActionTarget && (typeof pathOrTarget !== 'string' || !pathOrTarget)) {
+    throw new Error('File transfer is unavailable');
+  }
+  const payload = isActionTarget
+    ? { sessionId: resolvedSessionId, actionUrl: pathOrTarget.actionUrl }
+    : { sessionId: resolvedSessionId, path: pathOrTarget };
   const response = await fetch('/api/dsha/files/prepare', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sessionId: sessionId, path: path }),
+    body: JSON.stringify(payload),
     signal: signal,
   });
   if (!response.ok) throw new Error('Unable to prepare file (' + response.status + ')');
@@ -813,19 +1534,28 @@ async function prepareNativeFile(sessionId, path, destination, signal) {
 }
 
 let nativeFileSheetClose = null;
+let nativeFileSheetOwner = null;
+
+function closeNativeFileSheetFor(owner) {
+  if (nativeFileSheetClose && (owner === undefined || (owner !== null && nativeFileSheetOwner === owner))) {
+    nativeFileSheetClose();
+  }
+}
 
 /**
  * Show the native file-action sheet: one open at a time, backdrop click or
- * Escape closes, Tab is trapped inside the panel, focus returns to the
- * opener on close. A trailing close action is always appended.
+ * Escape closes, Tab is trapped inside the panel, background scroll is locked,
+ * focus returns to the opener on close. A trailing close action is always appended.
  * @param {string} name sheet title (also its aria-label)
  * @param {Array<{label: string, run: Function}>} actions sheet actions
+ * @param {object} [owner] optional ownership token for scoped teardown
  * @returns {Function} close function
  */
-function showNativeFileSheet(name, actions) {
+function showNativeFileSheet(name, actions, owner) {
   if (nativeFileSheetClose) nativeFileSheetClose();
   const copy = nativeFileCopyOf();
   const previous = document.activeElement;
+  const prevBodyOverflow = document.body ? document.body.style.overflow : '';
   const backdrop = document.createElement('div');
   backdrop.dataset.dshaFileSheet = '';
   const panel = document.createElement('div');
@@ -836,12 +1566,21 @@ function showNativeFileSheet(name, actions) {
   title.textContent = name;
   panel.appendChild(title);
   let closed = false;
+  const blockBackdropScroll = function (event) {
+    if (!panel.contains(event.target)) event.preventDefault();
+  };
   const close = function () {
     if (closed) return;
     closed = true;
+    backdrop.removeEventListener('touchmove', blockBackdropScroll);
+    backdrop.removeEventListener('wheel', blockBackdropScroll);
     backdrop.remove();
     document.removeEventListener('keydown', key);
-    if (nativeFileSheetClose === close) nativeFileSheetClose = null;
+    if (document.body) document.body.style.overflow = prevBodyOverflow;
+    if (nativeFileSheetClose === close) {
+      nativeFileSheetClose = null;
+      nativeFileSheetOwner = null;
+    }
     if (previous && previous.isConnected && typeof previous.focus === 'function') {
       previous.focus({ preventScroll: true });
     }
@@ -849,12 +1588,14 @@ function showNativeFileSheet(name, actions) {
   const key = function (event) {
     if (event.key === 'Escape') {
       event.preventDefault();
+      event.stopPropagation();
       close();
     }
     if (event.key === 'Tab') {
       const buttons = Array.from(panel.querySelectorAll('button'));
+      if (buttons.length === 0) return;
       const index = buttons.indexOf(document.activeElement);
-      if ((event.shiftKey && index <= 0) || (!event.shiftKey && index === buttons.length - 1)) {
+      if (index === -1 || (event.shiftKey && index <= 0) || (!event.shiftKey && index === buttons.length - 1)) {
         event.preventDefault();
         const target = buttons[event.shiftKey ? buttons.length - 1 : 0];
         if (target) target.focus();
@@ -875,10 +1616,14 @@ function showNativeFileSheet(name, actions) {
   backdrop.addEventListener('click', function (event) {
     if (event.target === backdrop) close();
   });
+  backdrop.addEventListener('touchmove', blockBackdropScroll, { passive: false });
+  backdrop.addEventListener('wheel', blockBackdropScroll, { passive: false });
   backdrop.appendChild(panel);
+  if (document.body) document.body.style.overflow = 'hidden';
   document.body.appendChild(backdrop);
   document.addEventListener('keydown', key);
   nativeFileSheetClose = close;
+  nativeFileSheetOwner = owner || null;
   const first = panel.querySelector('button');
   if (first) first.focus();
   return close;
@@ -911,7 +1656,7 @@ function useNativeFileTransfer(sessionId) {
           lifetime.current = null;
           if (flight.current) flight.current.abort();
           flight.current = null;
-          if (nativeFileSheetClose) nativeFileSheetClose();
+          closeNativeFileSheetFor(identity);
         }
       };
     },
@@ -945,37 +1690,43 @@ function useNativeFileTransfer(sessionId) {
         }
       });
   };
-  return { busy: busy, transfer: transfer };
+  return { busy: busy, transfer: transfer, ownerRef: lifetime };
 }
 
 /**
- * Open the native action menu for one file: download, save as, share, and
- * (for images) save to gallery, under the file name as the sheet title.
- * @param {string} path workspace path of the file
- * @param {Function} transfer transfer(path, destination) from the hook
+ * Open the native action menu for one file or delivery actionUrl: download,
+ * save as, share, and (for images) save to gallery, under the file name.
+ * @param {string|object} pathOrTarget workspace path or `{ actionUrl, label }`
+ * @param {Function} transfer transfer(target, destination) from the hook
  * @param {boolean} [image] force the image arm; defaults to path sniffing
+ * @param {object} [owner] optional ownership token for scoped teardown
  * @returns {Function} sheet close function
  */
-function openNativeFileMenu(path, transfer, image) {
-  const isImage = image === undefined ? componentsImagePath(path) : image;
+function openNativeFileMenu(pathOrTarget, transfer, image, owner) {
+  const titleName = typeof pathOrTarget === 'string'
+    ? fileNameOf(pathOrTarget)
+    : (pathOrTarget && typeof pathOrTarget.label === 'string' && pathOrTarget.label ? pathOrTarget.label : 'file');
+  const isImage = image === undefined
+    ? (typeof pathOrTarget === 'string' ? componentsImagePath(pathOrTarget) : componentsImagePath(titleName))
+    : image;
   const copy = nativeFileCopyOf();
   const actions = [
     {
       label: copy.download + ' · Download/DSHA',
       run: function () {
-        transfer(path, 'downloads');
+        transfer(pathOrTarget, 'downloads');
       },
     },
     {
       label: copy.saveas,
       run: function () {
-        transfer(path, 'saveas');
+        transfer(pathOrTarget, 'saveas');
       },
     },
     {
       label: copy.share,
       run: function () {
-        transfer(path, 'share');
+        transfer(pathOrTarget, 'share');
       },
     },
   ];
@@ -983,16 +1734,45 @@ function openNativeFileMenu(path, transfer, image) {
     actions.push({
       label: copy.gallery,
       run: function () {
-        transfer(path, 'gallery');
+        transfer(pathOrTarget, 'gallery');
       },
     });
   }
-  return showNativeFileSheet(fileNameOf(path), actions);
+  return showNativeFileSheet(titleName, actions, owner);
 }
 
 /**
- * The native download + more-actions button pair for one file path.
- * @param {{path: string, transfer: Function, busy: boolean}} props
+ * Best-effort filename lookup from surrounding DSH 0.2.2+ deliverables DOM
+ * when a slot provides only `{ actionUrl }` without `absolutePath` or `label`.
+ * Enables accurate sheet titles and image/gallery detection on Android DSHA.
+ * @param {Element|null} node clicked action button
+ * @returns {string} inferred basename or empty string
+ */
+function inferDeliveryLabel(node) {
+  if (!node || typeof node.closest !== 'function') return '';
+  const presented = node.closest('[data-presented-file]');
+  if (presented && typeof presented.querySelector === 'function') {
+    const nameEl = presented.querySelector('[class*="_fileName"]');
+    const text = nameEl && typeof nameEl.textContent === 'string' ? nameEl.textContent.trim() : '';
+    if (text) return fileNameOf(text);
+    const previewBtn = presented.querySelector('button[title]');
+    const title = previewBtn && typeof previewBtn.getAttribute === 'function' ? previewBtn.getAttribute('title') : '';
+    if (title) return fileNameOf(title);
+  }
+  const review = node.closest('[data-changes-review]');
+  if (review && typeof review.querySelector === 'function') {
+    const fileBtn = review.querySelector('[data-review-file]');
+    const raw = fileBtn && typeof fileBtn.getAttribute === 'function'
+      ? (fileBtn.getAttribute('data-review-file') || fileBtn.getAttribute('title') || '')
+      : '';
+    if (raw) return fileNameOf(raw);
+  }
+  return '';
+}
+
+/**
+ * The native download + more-actions button pair for one file path or action target.
+ * @param {{path: string|object, transfer: Function, busy: boolean, ownerRef?: object}} props
  * @returns {object|null} React element or null without React
  */
 function NativeFileButtons(props) {
@@ -1003,6 +1783,7 @@ function NativeFileButtons(props) {
   const copy = nativeFileCopyOf();
   const path = p.path;
   const transfer = p.transfer;
+  const ownerRef = p.ownerRef;
   return h('span', { 'data-dsha-file-actions': true }, [
     h(
       'button',
@@ -1015,6 +1796,7 @@ function NativeFileButtons(props) {
         title: copy.download + ' · Download/DSHA',
         onClick: function (event) {
           event.stopPropagation();
+          if (p.busy) return;
           transfer(path, 'downloads');
         },
       },
@@ -1029,7 +1811,14 @@ function NativeFileButtons(props) {
         'aria-label': copy.more,
         onClick: function (event) {
           event.stopPropagation();
-          openNativeFileMenu(path, transfer);
+          if (p.busy) return;
+          let target = path;
+          if (target && typeof target === 'object' && typeof target.actionUrl === 'string' && !target.label) {
+            const inferred = inferDeliveryLabel(event.currentTarget || event.target);
+            if (inferred) target = { actionUrl: target.actionUrl, label: inferred };
+          }
+          // Read ownerRef at click time (never during initial render, before useEffect runs).
+          openNativeFileMenu(target, transfer, undefined, ownerRef ? ownerRef.current : undefined);
         },
       },
       '⋯',
@@ -1037,16 +1826,29 @@ function NativeFileButtons(props) {
   ]);
 }
 
-/** Native button pair bound to one absolute path + session. */
+/**
+ * Native button pair bound to one absolute path or delivery actionUrl + session.
+ * Note: DSH 0.2.2+ `deliverables.*.actions` passes `available` for the Host
+ * desktop opener (`workspaceDesktop().available`, used by `open-in-app`), NOT
+ * for mobile HTTP downloads via `/api/dsha/files/prepare` — headless/remote
+ * Hosts report `available: false` while Android DSHA downloads remain valid.
+ * `pending` IS respected so buttons disable while a card action is in flight.
+ */
 function NativeFileActions(props) {
   const React = componentsReact();
   if (!React) return null;
   const p = props || {};
-  const flow = useNativeFileTransfer(p.sessionId);
+  const parsed = typeof p.absolutePath === 'string' && p.absolutePath ? null : parseDeliveryActionUrl(p.actionUrl);
+  const sessionId = typeof p.sessionId === 'string' && p.sessionId ? p.sessionId : (parsed ? parsed.sessionId : '');
+  const target = typeof p.absolutePath === 'string' && p.absolutePath
+    ? p.absolutePath
+    : { actionUrl: p.actionUrl, label: typeof p.label === 'string' ? p.label : '' };
+  const flow = useNativeFileTransfer(sessionId);
   return React.createElement(NativeFileButtons, {
-    path: p.absolutePath,
+    path: target,
     transfer: flow.transfer,
-    busy: flow.busy,
+    busy: flow.busy || p.pending === true,
+    ownerRef: flow.ownerRef,
   });
 }
 
@@ -1079,18 +1881,18 @@ function NativePreviewActions(props) {
         if (latest.current.busy) return;
         event.preventDefault();
         event.stopPropagation();
-        openNativeFileMenu(latest.current.path, latest.current.transfer, true);
+        openNativeFileMenu(latest.current.path, latest.current.transfer, true, flow.ownerRef ? flow.ownerRef.current : undefined);
       };
       root.addEventListener('contextmenu', open);
       return function () {
         root.removeEventListener('contextmenu', open);
-        if (nativeFileSheetClose) nativeFileSheetClose();
+        closeNativeFileSheetFor(flow.ownerRef ? flow.ownerRef.current : undefined);
       };
     },
     [p.sessionId, p.absolutePath],
   );
 
-  const children = [h(NativeFileButtons, { key: 'pair', path: p.absolutePath, transfer: flow.transfer, busy: flow.busy })];
+  const children = [h(NativeFileButtons, { key: 'pair', path: p.absolutePath, transfer: flow.transfer, busy: flow.busy, ownerRef: flow.ownerRef })];
   if (componentsImagePath(p.absolutePath || '')) {
     children.push(
       h(
@@ -1132,11 +1934,14 @@ function NativeFilesRows(props) {
   React.useEffect(
     function () {
       const anchorEl = anchor.current;
-      const rootEl = anchorEl && typeof anchorEl.closest === 'function' ? anchorEl.closest('[data-files-state="tree"]') : null;
-      const body = rootEl ? rootEl.querySelector('[data-files-body]') : null;
-      if (!body) return undefined;
+      const rootEl = anchorEl && typeof anchorEl.closest === 'function'
+        ? (anchorEl.closest('[data-files-state="tree"]') || anchorEl.closest('[data-files-page]'))
+        : null;
+      if (!rootEl) return undefined;
 
       const click = function (event) {
+        const body = rootEl.querySelector('[data-files-body]');
+        if (!body) return;
         const target = event.target;
         const button = target && typeof target.closest === 'function' ? target.closest('[data-dsha-row-action]') : null;
         if (!button || !body.contains(button) || latest.current.busy) return;
@@ -1147,10 +1952,12 @@ function NativeFilesRows(props) {
         event.preventDefault();
         event.stopPropagation();
         if (button.dataset.dshaRowAction === 'downloads') latest.current.transfer(path, 'downloads');
-        else openNativeFileMenu(path, latest.current.transfer);
+        else openNativeFileMenu(path, latest.current.transfer, undefined, flow.ownerRef ? flow.ownerRef.current : undefined);
       };
 
       const decorate = function () {
+        const body = rootEl.querySelector('[data-files-body]');
+        if (!body) return;
         const copyNow = nativeFileCopyOf();
         const staleList = body.querySelectorAll('[data-dsha-row-actions]');
         for (const stale of staleList) {
@@ -1192,23 +1999,23 @@ function NativeFilesRows(props) {
           });
         }
       });
-      observer.observe(body, {
+      observer.observe(rootEl, {
         subtree: true,
         childList: true,
         attributes: true,
-        attributeFilter: ['data-files-entry', 'data-files-path'],
+        attributeFilter: ['data-files-state', 'data-files-entry', 'data-files-path'],
       });
-      body.addEventListener('click', click);
+      rootEl.addEventListener('click', click);
       decorateRef.current = decorate;
       decorate();
       return function () {
         observer.disconnect();
         if (raf) cancelAnimationFrame(raf);
-        body.removeEventListener('click', click);
-        const injected = body.querySelectorAll('[data-dsha-row-actions]');
+        rootEl.removeEventListener('click', click);
+        const injected = rootEl.querySelectorAll('[data-dsha-row-actions]');
         for (const controls of injected) controls.remove();
         decorateRef.current = null;
-        if (nativeFileSheetClose) nativeFileSheetClose();
+        closeNativeFileSheetFor(flow.ownerRef ? flow.ownerRef.current : undefined);
       };
     },
     [p.sessionId],
@@ -1287,7 +2094,10 @@ function FileDeliveryActions(props) {
   const React = componentsReact();
   if (!React) return null;
   const p = props || {};
-  if (!nativeFileBridgeAvailable() || typeof p.absolutePath !== 'string') return null;
+  if (!nativeFileBridgeAvailable()) return null;
+  const hasPath = typeof p.absolutePath === 'string' && p.absolutePath.length > 0;
+  const hasAction = parseDeliveryActionUrl(p.actionUrl) !== null;
+  if (!hasPath && !hasAction) return null;
   return React.createElement(NativeFileActions, p);
 }
 
@@ -1339,6 +2149,11 @@ function createFileDeliveryActions(ctx) {
     return FileDeliveryActions({
       absolutePath: p.absolutePath !== undefined ? p.absolutePath : defaults.absolutePath,
       sessionId: p.sessionId !== undefined ? p.sessionId : defaults.sessionId,
+      actionUrl: p.actionUrl !== undefined ? p.actionUrl : defaults.actionUrl,
+      available: p.available !== undefined ? p.available : defaults.available,
+      pending: p.pending !== undefined ? p.pending : defaults.pending,
+      onAction: p.onAction !== undefined ? p.onAction : defaults.onAction,
+      label: p.label !== undefined ? p.label : defaults.label,
     });
   };
 }
@@ -1346,6 +2161,9 @@ function createFileDeliveryActions(ctx) {
 // ---------------------------------------------------------------------------
 // installNativeFileActions — sheet/row styles + long-press image save
 // ---------------------------------------------------------------------------
+
+const nativeFileTransferStack = [];
+let nativeFileTransferInitial = null;
 
 /**
  * Install the native file-action styles and the long-press image-save
@@ -1363,7 +2181,7 @@ function installNativeFileActions() {
     '[data-dsha-file-actions] button,[data-dsha-preview-actions]>button,[data-dsha-row-actions] button,[data-dsha-downloads]{font:inherit;color:inherit;background:transparent;border:0;border-radius:8px;min-width:36px;min-height:36px;padding:6px;cursor:pointer}',
     '[data-dsha-file-actions] button:hover,[data-dsha-row-actions] button:hover{background:var(--dsw-alias-interactive-bg-hover)}',
     '[data-files-body] li[data-files-entry="file"]:has(>[data-dsha-row-actions]){display:flex;align-items:center}',
-    '[data-files-body] li[data-files-entry="file"]:has(>[data-dsha-row-actions])>button:first-child{flex:1;min-width:0}',
+    '[data-files-body] li[data-files-entry="file"]:has(>[data-dsha-row-actions])>button:first-child,[data-files-body] li[data-files-entry="file"]:has(>[data-dsha-row-actions])>div:first-child{flex:1;min-width:0}',
     '[data-dsha-file-sheet]{position:fixed;inset:0;z-index:1600;background:#0007;display:flex;align-items:flex-end;justify-content:center;padding:16px;box-sizing:border-box}',
     '[data-dsha-file-sheet]>div{background:var(--dsw-alias-bg-base,#fff);color:var(--dsw-alias-label-primary,#222);width:min(100%,440px);border-radius:18px;padding:12px;max-height:80dvh;overflow:auto;box-shadow:0 8px 40px #0005;padding-bottom:max(12px,var(--dsha-safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)))}',
     '[data-dsha-file-sheet]>div>div{padding:8px 12px;overflow-wrap:anywhere;font-weight:600}',
@@ -1393,19 +2211,38 @@ function installNativeFileActions() {
             const response = await fetch(url, { signal: imageLifetime.signal });
             if (!response.ok) throw new Error('Original image is unavailable');
             const mime = (response.headers.get('content-type') || '').split(';')[0] || '';
-            const maximum = 5000000000;
+            // Gallery materializes the original in the WebView, unlike streamed host transfers.
+            const maximum = FILE_SHARE_READ_MAX_BYTES;
             const header = response.headers.get('content-length');
-            const length = header === null ? NaN : Number(header);
-            if (!mime.startsWith('image/') || !Number.isSafeInteger(length) || length < 0 || length > maximum || !response.body) {
+            const length = header == null || !header.trim() ? null : Number(header);
+            if (!mime.startsWith('image/') || (length !== null && (!Number.isSafeInteger(length) || length < 0 || length > maximum)) || !response.body) {
               if (response.body) await response.body.cancel();
-              throw new Error('Original image is unsupported or exceeds 5 GB');
+              throw new Error('Original image is unsupported or exceeds 200 MiB');
             }
-            const blob = await response.blob();
-            imageLifetime.signal.throwIfAborted();
-            if (blob.size !== length || blob.size > maximum || blob.type.split(';')[0] !== mime) {
-              throw new Error('Original image metadata changed');
+            const reader = response.body.getReader();
+            const chunks = [];
+            let bytes = 0;
+            try {
+              for (;;) {
+                const { done, value } = await reader.read();
+                imageLifetime.signal.throwIfAborted();
+                if (done) break;
+                bytes += value.byteLength;
+                if (bytes > maximum || (length !== null && bytes > length)) {
+                  throw new Error('Original image exceeds the allowed size');
+                }
+                if (value.byteLength) chunks.push(value);
+              }
+            } catch (error) {
+              try { await reader.cancel(); } catch {}
+              throw error;
+            } finally {
+              reader.releaseLock();
             }
-            const result = await bridge.saveImage(new File([blob], name || 'image', { type: blob.type }));
+            if (!bytes || (length !== null && bytes !== length)) throw new Error('Original image metadata changed');
+            const file = new File(chunks, name || 'image', { type: mime });
+            if (file.size !== bytes || file.type !== mime) throw new Error('Original image metadata changed');
+            const result = await bridge.saveImage(file);
             if (!result || result.status !== 'queued' || !result.taskId) {
               throw new Error('The image task was not accepted');
             }
@@ -1419,7 +2256,7 @@ function installNativeFileActions() {
           }
         },
       },
-    ]);
+    ], imageLifetime);
     return true;
   };
 
@@ -1464,12 +2301,34 @@ function installNativeFileActions() {
       return false;
     },
   };
+  if (nativeFileTransferStack.length === 0) {
+    nativeFileTransferInitial = {
+      hadOwn: Object.prototype.hasOwnProperty.call(window, 'DSHAFileTransfer'),
+      value: window.DSHAFileTransfer,
+    };
+  }
+  nativeFileTransferStack.push(face);
   window.DSHAFileTransfer = face;
+  let disposed = false;
   return function () {
+    if (disposed) return;
+    disposed = true;
     imageLifetime.abort();
     cancelHold();
-    if (nativeFileSheetClose) nativeFileSheetClose();
+    closeNativeFileSheetFor(imageLifetime);
     style.remove();
-    if (window.DSHAFileTransfer === face) delete window.DSHAFileTransfer;
+    const idx = nativeFileTransferStack.lastIndexOf(face);
+    if (idx !== -1) nativeFileTransferStack.splice(idx, 1);
+    if (nativeFileTransferStack.length === 0) {
+      clearComponentsFallbackNotice();
+      const initial = nativeFileTransferInitial;
+      nativeFileTransferInitial = null;
+      if (window.DSHAFileTransfer === face) {
+        if (initial && initial.hadOwn) window.DSHAFileTransfer = initial.value;
+        else delete window.DSHAFileTransfer;
+      }
+    } else if (window.DSHAFileTransfer === face) {
+      window.DSHAFileTransfer = nativeFileTransferStack[nativeFileTransferStack.length - 1];
+    }
   };
 }

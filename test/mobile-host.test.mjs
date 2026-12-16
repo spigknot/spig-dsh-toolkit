@@ -1,13 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { mkdtemp, mkdir, writeFile, readdir, readFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Context } from '@deepseek-ai/cordis';
 
-import { installResponseCompression, MIN_JSON_BYTES } from '../src/components/mobile/compress.js';
 import { deleteSession, installSessionDeletionLifecycle, encodeSegment, projectKey } from '../src/components/mobile/delete-session.js';
 import { byteRange, installFileTransfers } from '../src/components/mobile/file-transfer.js';
 import { mobileComponent } from '../src/components/mobile.js';
@@ -63,89 +61,26 @@ function makeWebServerHarness() {
 }
 
 describe('Mobile host — response compression', () => {
-  it('compresses JSON >= 4 KiB with brotli/gzip on any port, skips small/SSE/HEAD/rc3-owned, and restores prototype on dispose', async () => {
-    const origWriteHead = http.ServerResponse.prototype.writeHead;
-    const origWrite = http.ServerResponse.prototype.write;
-    const origEnd = http.ServerResponse.prototype.end;
-    const origFlush = http.ServerResponse.prototype.flushHeaders;
-
-    const bigPayload = JSON.stringify({ data: 'x'.repeat(MIN_JSON_BYTES + 2048) });
-    const smallPayload = JSON.stringify({ ok: true });
-
-    const srv = await startServer((req, res) => {
-      if (req.url === '/big') {
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(bigPayload);
-      } else if (req.url === '/small') {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(smallPayload);
-      } else if (req.url === '/sse') {
-        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-        res.end('data: ' + 'y'.repeat(MIN_JSON_BYTES + 100) + '\n\n');
-      } else if (req.url === '/no-transform') {
-        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-transform' });
-        res.end(bigPayload);
-      } else if (req.url === '/owned') {
-        // Simulate rc3+ per-response middleware owning writeHead
-        const wh = res.writeHead.bind(res);
-        res.writeHead = (...a) => wh(...a);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(bigPayload);
-      } else if (req.url === '/204') {
-        res.writeHead(204, { 'Content-Type': 'application/json' });
-        res.end();
-      }
+  it('leaves shared response prototypes and auxiliary servers untouched while mounted', async () => {
+    const proto = http.ServerResponse.prototype;
+    const initial = Object.getOwnPropertyDescriptors(proto);
+    const ctx = new Context();
+    const payload = JSON.stringify({ data: 'x'.repeat(8192) });
+    const auxiliary = await startServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(payload);
     });
-
-    const dispose = installResponseCompression();
+    const fork = ctx.plugin(mobileComponent.hostPlugin);
     try {
-      const br = await httpRequest(srv.port, { path: '/big', headers: { 'Accept-Encoding': 'br, gzip' } });
-      assert.equal(br.status, 200);
-      assert.equal(br.headers['content-encoding'], 'br');
-      assert.match(br.headers.vary, /Accept-Encoding/i);
-      assert.equal(brotliDecompressSync(br.body).toString('utf8'), bigPayload);
-
-      const gz = await httpRequest(srv.port, { path: '/big', headers: { 'Accept-Encoding': 'br;q=0, gzip' } });
-      assert.equal(gz.headers['content-encoding'], 'gzip');
-      assert.equal(gunzipSync(gz.body).toString('utf8'), bigPayload);
-
-      const id = await httpRequest(srv.port, { path: '/big', headers: { 'Accept-Encoding': 'br;q=0, gzip;q=0' } });
-      assert.equal(id.headers['content-encoding'], undefined);
-      assert.equal(id.body.toString('utf8'), bigPayload);
-
-      const sm = await httpRequest(srv.port, { path: '/small', headers: { 'Accept-Encoding': 'br, gzip' } });
-      assert.equal(sm.headers['content-encoding'], undefined);
-      assert.equal(sm.body.toString('utf8'), smallPayload);
-
-      const sse = await httpRequest(srv.port, { path: '/sse', headers: { 'Accept-Encoding': 'br, gzip' } });
-      assert.equal(sse.headers['content-encoding'], undefined);
-
-      const nt = await httpRequest(srv.port, { path: '/no-transform', headers: { 'Accept-Encoding': 'br, gzip' } });
-      assert.equal(nt.headers['content-encoding'], undefined);
-
-      const owned = await httpRequest(srv.port, { path: '/owned', headers: { 'Accept-Encoding': 'br, gzip' } });
-      assert.equal(owned.headers['content-encoding'], undefined);
-      assert.equal(owned.body.toString('utf8'), bigPayload);
-
-      const head = await httpRequest(srv.port, { method: 'HEAD', path: '/big', headers: { 'Accept-Encoding': 'br, gzip' } });
-      assert.equal(head.headers['content-encoding'], undefined);
-
-      const nc = await httpRequest(srv.port, { path: '/204', headers: { 'Accept-Encoding': 'br, gzip' } });
-      assert.equal(nc.status, 204);
-      assert.equal(nc.headers['content-encoding'], undefined);
-    } finally {
-      dispose();
-    }
-
-    assert.equal(http.ServerResponse.prototype.writeHead, origWriteHead);
-    assert.equal(http.ServerResponse.prototype.write, origWrite);
-    assert.equal(http.ServerResponse.prototype.end, origEnd);
-    assert.equal(http.ServerResponse.prototype.flushHeaders, origFlush);
-
-    const after = await httpRequest(srv.port, { path: '/big', headers: { 'Accept-Encoding': 'br, gzip' } });
-    assert.equal(after.headers['content-encoding'], undefined);
-    await srv.close();
+      await fork;
+      const result = await httpRequest(auxiliary.port, { headers: { 'Accept-Encoding': 'br, gzip' } });
+      assert.equal(result.headers['content-encoding'], undefined);
+      assert.equal(result.body.toString(), payload);
+      assert.deepEqual(Object.getOwnPropertyDescriptors(proto), initial);
+    } finally { await fork.dispose(); await auxiliary.close(); }
+    assert.deepEqual(Object.getOwnPropertyDescriptors(proto), initial);
   });
+
 });
 
 describe('Mobile host — delete-session', () => {
@@ -276,7 +211,20 @@ describe('Mobile host — delete-session', () => {
     }
   });
 
-  it('registers POST /api/mobile-nav.session.delete without host auth gate and unregisters on dispose', async () => {
+  it('never exposes deletion on a raw web route without authenticated Fetch', async () => {
+    const { webServer, routes } = makeWebServerHarness();
+    const ctx = new Context();
+    ctx.provide('webServer');
+    ctx.set('webServer', webServer);
+    const fork = ctx.plugin(mobileComponent.hostPlugin);
+    try {
+      await fork;
+      await new Promise(setImmediate);
+      assert.equal(routes.has('/api/mobile-nav.session.delete'), false);
+    } finally { await fork.dispose(); }
+  });
+
+  it('registers POST /api/mobile-nav.session.delete through authenticated Fetch and unregisters on dispose', async () => {
     const root = await mkdtemp(join(tmpdir(), 'spig-mobile-route-'));
     const { webServer, handler } = makeWebServerHarness();
     const srv = await startServer(handler);
@@ -288,14 +236,35 @@ describe('Mobile host — delete-session', () => {
       ctx.set('webServer', webServer);
       ctx.provide('sessionPersistence');
       ctx.set('sessionPersistence', { config: { root }, list: async () => [] });
-      // Provide a connection that WOULD reject everything if called (Exclusion a check!)
       ctx.provide('connection');
-      ctx.set('connection', { requestRejection: () => { authChecked = true; return 401; } });
+      let admitted = false;
+      ctx.set('connection', {
+        requestRejection() { authChecked = true; return 401; },
+        fetch: { register(route) {
+          assert.deepEqual(route.methods, ['POST']);
+          assert.equal(route.requestBody, 'streaming');
+          return webServer.register({ path: route.path, handler: async (req, res) => {
+            if (!route.methods.includes(req.method)) return res.writeHead(405).end();
+            if (!admitted) return res.writeHead(401).end();
+            const response = await route.fetch(new Request(`http://${req.headers.host}${req.url}`, {
+              headers: req.headers, method: req.method, body: req, duplex: 'half',
+            }));
+            res.writeHead(response.status, Object.fromEntries(response.headers));
+            res.end(Buffer.from(await response.arrayBuffer()));
+          } });
+        } },
+      });
       fork = ctx.plugin(mobileComponent.hostPlugin);
       await fork;
       await new Promise((r) => setImmediate(r));
       const getRes = await httpRequest(srv.port, { method: 'GET', path: '/api/mobile-nav.session.delete' });
       assert.equal(getRes.status, 405);
+      const path = '/api/mobile-nav.session.delete';
+      const denied = await httpRequest(srv.port, { method: 'POST', path, body: 'bad' });
+      assert.equal(denied.status, 401);
+      admitted = true;
+      const oversized = await httpRequest(srv.port, { method: 'POST', path, body: ' '.repeat(1_048_577) });
+      assert.equal(oversized.status, 413);
 
       const xOrigin = await httpRequest(srv.port, {
         method: 'POST',
@@ -340,6 +309,69 @@ describe('Mobile host — delete-session', () => {
 });
 
 describe('Mobile host — native file transfer (/api/dsha/files/*)', () => {
+  it('withdraws previous routes immediately if any native transfer registration fails', () => {
+    for (const failAt of [1, 2, 3, 4]) {
+      const active = new Set();
+      const effects = [];
+      let calls = 0;
+      const scope = {
+        effect(create) { effects.push(create()); },
+        webServer: { register({ path }) {
+          if (++calls === failAt) throw new Error('occupied');
+          active.add(path);
+          return () => active.delete(path);
+        } },
+      };
+      assert.throws(() => installFileTransfers({ inject: (_, apply) => apply(scope) }), /occupied/);
+      assert.equal(active.size, 0, 'no partial group can survive until scope disposal');
+      for (const dispose of effects) dispose?.();
+    }
+  });
+
+  it('fails closed before all file operations when admission cannot be verified', async () => {
+    const { webServer, handler } = makeWebServerHarness();
+    const srv = await startServer(handler);
+    const ctx = new Context();
+    const connection = {};
+    let reads = 0;
+    for (const [name, service] of Object.entries({ webServer, connection, fs: {}, sandboxPolicy: {},
+      sessions: { get() { reads++; } },
+    })) {
+      ctx.provide(name);
+      ctx.set(name, service);
+    }
+    const fork = ctx.plugin({ apply: installFileTransfers });
+    try {
+      await fork;
+      await new Promise(setImmediate);
+      for (const [authorize, expected] of [
+        [undefined, 503], [() => { throw Error('not ready'); }, 503], [() => false, 503],
+        [() => 401, 401], [() => 403, 403],
+      ]) {
+        connection.requestRejection = authorize;
+        for (const route of ['prepare', 'resolve', 'release', 'content']) {
+          const result = await httpRequest(srv.port, {
+            method: route === 'content' ? 'GET' : 'POST', path: `/api/dsha/files/${route}`,
+          });
+          assert.equal(result.status, expected, route);
+        }
+      }
+      assert.equal(reads, 0);
+    } finally { await fork.dispose(); await srv.close(); }
+  });
+
+  it('clamps huge decimal range ends and suffixes but refuses impossible starts', () => {
+    for (const huge of ['9007199254740992', '9'.repeat(400)]) {
+      assert.deepEqual(byteRange(`bytes=3-${huge}`, undefined, 20, 'e'), { start: 3, end: 19, partial: true });
+      assert.deepEqual(byteRange(`bytes=-${huge}`, undefined, 20, 'e'), { start: 0, end: 19, partial: true });
+      assert.throws(() => byteRange(`bytes=${huge}-`, undefined, 20, 'e'), { status: 416 });
+    }
+    assert.deepEqual(byteRange('bytes=0003-0007', undefined, 20, 'e'), { start: 3, end: 7, partial: true });
+    for (const range of ['bytes=-0', 'bytes=4-3', 'bytes=1-2,4-5', 'bytes=1-2e3']) {
+      assert.throws(() => byteRange(range, undefined, 20, 'e'), { status: 416 });
+    }
+  });
+
   it('supports prepare, resolve, content (200/206/HEAD/416/409), release (410), and respects connection auth', async () => {
     const root = await mkdtemp(join(tmpdir(), 'spig-mobile-ft-'));
     const { webServer, handler } = makeWebServerHarness();
@@ -479,6 +511,7 @@ describe('Mobile host — Cordis lifecycle and legacy conflict detection', () =>
     let legacy;
     let manager;
     try {
+      ctx.reflect.provide('pluginManager', { listPlugins: async () => [] });
       legacy = ctx.plugin({ name: 'dsh-web-mobile', apply() {} });
       await legacy;
       const registry = createComponentRegistry([mobileComponent]);

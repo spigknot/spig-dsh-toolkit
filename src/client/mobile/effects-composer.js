@@ -134,13 +134,25 @@ function enterNewlineTriggerMenuOpen(){
 function installComposerEnterNewline(ctx){
   let innerCleanup = null;
   let disposed = false;
-  installMobileEffect(ctx, 'dsh-web-mobile: composer enter inserts newline', () => {
-    /** 已挂钩的编辑器 → 撤销函数。WeakMap：编辑器被宿主丢弃后自然回收。 */
+  const stopGate = installMobileEffect(ctx, 'dsh-web-mobile: composer enter inserts newline', () => {
+    disposed = false;
+    innerCleanup = null;
+    /** Hooked editor -> disposer. WeakMap avoids retaining dropped editors. */
     const hooked = new WeakMap()
-    /** 撤销用的强引用表（WeakMap 不可遍历）。 */
+    /** Active disposer entries; pruned on hook() when an editor detaches. */
     const disposers = new Set()
 
+    const pruneDisconnected = ()=> {
+      for (const entry of [...disposers]) {
+        const ed = entry.ref.deref()
+        if (ed === undefined || (typeof ed.getRootElement === 'function' && ed.getRootElement()?.isConnected === false)) {
+          entry.dispose()
+        }
+      }
+    }
+
     const hook = (root)=> {
+      pruneDisconnected()
       const editor = enterNewlineEditorOf(root)
       if (editor === null || hooked.has(editor)) return
       const enter = findCommand(editor, 'KEY_ENTER_COMMAND')
@@ -151,17 +163,22 @@ function installComposerEnterNewline(ctx){
         if (payload !== null && event === null) return false
         if (!shouldEnterInsertNewline(event, enterNewlineTriggerMenuOpen())) return false
         event?.preventDefault()
-        // 宿主纯文本插件的同一路径：false = 光标停在换行之后。
+        // Same path as host plain-text plugin: false keeps caret after newline.
         editor.dispatchCommand(lineBreak, false)
         return true
       }, ENTER_FRONT_OF_CRITICAL)
-      const dispose = ()=> {
-        unregister()
-        disposers.delete(dispose)
-        hooked.delete(editor)
+      const ref = typeof WeakRef === 'function' ? new WeakRef(editor) : { deref: () => editor }
+      const entry = {
+        ref,
+        dispose() {
+          unregister()
+          disposers.delete(entry)
+          const ed = ref.deref()
+          if (ed !== undefined) hooked.delete(ed)
+        },
       }
-      hooked.set(editor, dispose)
-      disposers.add(dispose)
+      hooked.set(editor, entry.dispose)
+      disposers.add(entry)
     }
 
     /**
@@ -190,7 +207,7 @@ innerCleanup = () => {
       document.removeEventListener('focusin', ensure, true)
       document.removeEventListener('keydown', ensure, true)
       document.removeEventListener('beforeinput', ensure, true)
-      for (const dispose of [...disposers]) dispose()
+      for (const entry of [...disposers]) entry.dispose()
     };
     return () => {
       if (disposed) return;
@@ -199,6 +216,7 @@ innerCleanup = () => {
     }
   })
   return () => {
+    stopGate();
     if (disposed) return;
     disposed = true;
     if (innerCleanup !== null) innerCleanup();
@@ -278,8 +296,8 @@ const SHADOW_MARKER = 'data-mobile-nav-focus-shadow'
 const COMPOSER_GUARD_KEYBOARD_MIN_PX = 120
 
 /**
- * 软键盘此刻是否弹着：无键盘高度（phone-chrome 维护的 --dsh-web-mobile-vh，只增不减）与可见带高度之差。
- * 平板档不跑 phone-chrome，变量缺席时退回 innerHeight —— adjustResize 下会把「弹着」误判成「收着」，
+ * 软键盘此刻是否弹着：无键盘高度（viewport-meta 维护的 --dsh-web-mobile-vh，只增不减）与可见带高度之差。
+ * 平板档不跑 viewport-meta，变量缺席时退回 innerHeight —— adjustResize 下会把「弹着」误判成「收着」，
  * 后果只是这一下按钮会把键盘收起，不会反过来把收着的键盘顶起来。
  */
 function composerGuardKeyboardUp(){
@@ -292,7 +310,9 @@ function composerGuardKeyboardUp(){
 function installComposerKeyboardGuard(ctx){
   let innerCleanup = null;
   let disposed = false;
-  installMobileEffect(ctx, 'dsh-web-mobile: composer keyboard guard', () => {
+  const stopGate = installMobileEffect(ctx, 'dsh-web-mobile: composer keyboard guard', () => {
+    disposed = false;
+    innerCleanup = null;
     // 2026-09-23 扩档（店主报"点加号会弹键盘、而且再点关不掉"）：
     // `+` 的 onClick 是宿主的 onToggleCommandMenu，它先 focusDraftEditor()
     // 再 toggleCommandMenu(caretSpan) —— 命令菜单需要光标，于是每次点 + 都
@@ -324,14 +344,21 @@ function installComposerKeyboardGuard(ctx){
      *   修前 `shadowAttrLeft=false ownFocusLeft=false blurWorked=true focusHeld=false k=754`
      *   ⇒ 影子已撤、计时器却还挂着 ⇒ 守卫一直在，编辑器拿不回焦点。
      */
+    let shadowedEditor = null
+    let releaseShadow = null
+
     const restore = ()=> {
       window.clearTimeout(shadowTimer)
       shadowTimer = 0
-      const el = document.querySelector(`[${SHADOW_MARKER}]`)
-      if (el === null) return
-      el.removeAttribute(SHADOW_MARKER)
-      const shadowed = el 
-      if (Object.prototype.hasOwnProperty.call(el, 'focus')) delete shadowed.focus
+      if (releaseShadow !== null) {
+        const release = releaseShadow
+        releaseShadow = null
+        release()
+      }
+      if (shadowedEditor !== null) {
+        shadowedEditor.removeAttribute(SHADOW_MARKER)
+        shadowedEditor = null
+      }
     }
 
     const onPointerDown = (event)=> {
@@ -370,13 +397,12 @@ function installComposerKeyboardGuard(ctx){
       // 兜底 focusin 也还在窗口内。键盘弹着时不动，连续发送照旧不收键盘。草稿与光标在宿主 keyboard 状态里。
       if (document.activeElement === editor && !composerGuardKeyboardUp()) editor.blur()
       editor.setAttribute(SHADOW_MARKER, '')
-      Object.defineProperty(editor, 'focus', {
-        configurable: true,
-        writable: true,
-        value: function swallowedFocus(){
+      shadowedEditor = editor
+      if (typeof installFocusLayer === 'function') {
+        releaseShadow = installFocusLayer(editor, function swallowedFocus() {
           /* keepFocus called; keep the dismissed keyboard dismissed */
-        },
-      })
+        })
+      }
       // 影子的存活窗口 = 700ms 固定窗口，**不能**"click 后立刻撤"。
       // 2026-09-23 真机探针的事件轨迹（点一次 `+`）：
       //   51.5 clicks:添加文件或调用指令 / shadow:ON
@@ -425,6 +451,7 @@ innerCleanup = () => {
     }
   })
   return () => {
+    stopGate();
     if (disposed) return;
     disposed = true;
     if (innerCleanup !== null) innerCleanup();
@@ -506,6 +533,8 @@ function installComposerKeyboardLift(ctx){
   let innerCleanup = null;
   let disposed = false;
   installMobileEffect(ctx, 'dsh-web-mobile: composer keyboard lift', () => {
+    disposed = false;
+    innerCleanup = null;
     if (
       !detectIosWebKit(
         navigator,
@@ -666,7 +695,9 @@ const COMPOSER_CLEARANCE_HEADER_SELECTOR = 'header:has([class*="_headerLeading"]
 function installComposerClearance(ctx){
   let innerCleanup = null;
   let disposed = false;
-  installMobileEffect(ctx, 'dsh-web-mobile: composer clearance', () => {
+  const stopGate = installMobileEffect(ctx, 'dsh-web-mobile: composer clearance', () => {
+    disposed = false;
+    innerCleanup = null;
     /** Current state of the marker (the hysteresis input). */
     let tight = false
     /** Seat height with every row visible. Refreshed only while the marker is
@@ -754,6 +785,7 @@ innerCleanup = () => {
     }
   })
   return () => {
+    stopGate();
     if (disposed) return;
     disposed = true;
     if (innerCleanup !== null) innerCleanup();
@@ -829,7 +861,9 @@ function composerPasteCreateEvent(text){
 function installComposerPasteGuard(ctx){
   let innerCleanup = null;
   let disposed = false;
-  installMobileEffect(ctx, 'dsh-web-mobile: composer paste guard', () => {
+  const stopGate = installMobileEffect(ctx, 'dsh-web-mobile: composer paste guard', () => {
+    disposed = false;
+    innerCleanup = null;
     const onBeforeInput = (event)=> {
       if (!(event instanceof InputEvent)) return
       if (!shouldRerouteInsertText(event)) return
@@ -854,6 +888,7 @@ innerCleanup = () => {
     }
   })
   return () => {
+    stopGate();
     if (disposed) return;
     disposed = true;
     if (innerCleanup !== null) innerCleanup();
@@ -973,7 +1008,9 @@ const plusToggleEscapeEditor = ()=> {
 function installComposerPlusToggle(ctx){
   let innerCleanup = null;
   let disposed = false;
-  installMobileEffect(ctx, 'dsh-web-mobile: composer plus toggle', () => {
+  const stopGate = installMobileEffect(ctx, 'dsh-web-mobile: composer plus toggle', () => {
+    disposed = false;
+    innerCleanup = null;
     /** 这一击落下之前菜单开着吗（捕获阶段读，早于宿主 onClick）。 */
     let openBeforeClick = false
     /** 菜单开着期间的兜底收键盘计时器；用户一点编辑面就全部取消。 */
@@ -1044,6 +1081,7 @@ innerCleanup = () => {
     }
   })
   return () => {
+    stopGate();
     if (disposed) return;
     disposed = true;
     if (innerCleanup !== null) innerCleanup();
@@ -1483,7 +1521,9 @@ function filePickerOpenSheet(
 function installComposerFilePicker(ctx){
   let innerCleanup = null;
   let disposed = false;
-  installMobileEffect(ctx, 'dsh-web-mobile: composer file picker', () => {
+  const stopGate = installMobileEffect(ctx, 'dsh-web-mobile: composer file picker', () => {
+    disposed = false;
+    innerCleanup = null;
     const t = composerMakeTranslator(MOBILE_EN_LOCALE) 
     // 会话身份来源：切了会话就不能再往原 input 交接 —— 宿主切会话时可能复用同一棵
     // composer DOM（元素还连着，只比元素会认错），所以会话 id 也要一起对账。
@@ -1494,6 +1534,15 @@ function installComposerFilePicker(ctx){
       if (!(target instanceof Element)) return
       const trigger = target.closest(FILE_PICKER_TRIGGER_SELECTOR)
       if (trigger === null || trigger.hasAttribute('disabled')) return
+      // Long-press on the paperclip opens the host file picker modal; swallow
+      // the trailing click so the mobile upload sheet does not also open.
+      const consumedAt = Number(trigger.dataset?.mobileHostPickerConsumed || '0')
+      if (consumedAt > 0 && Date.now() - consumedAt < 1000) {
+        delete trigger.dataset.mobileHostPickerConsumed
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
       // 入口自己不再直点宿主 input（ComposerFileButton 2026-10-06 起只渲染按钮），
       // 这里吞掉这一击，唯一的后续是弹层。
       event.preventDefault()
@@ -1516,6 +1565,7 @@ innerCleanup = () => {
     }
   }, TOUCH_QUERY)
   return () => {
+    stopGate();
     if (disposed) return;
     disposed = true;
     if (innerCleanup !== null) innerCleanup();
@@ -1736,8 +1786,10 @@ const FOCUS_TEXT_INPUT_TYPES = new Set([
 function isTextEntry(element){
   if (element === null) return false
   const tag = element.tagName
-  if (tag === 'TEXTAREA') return true
-  if (tag === 'INPUT') {
+  if (tag === 'TEXTAREA' || tag === 'INPUT') {
+    if (element.readOnly === true || element.disabled === true) return false
+    if (typeof element.hasAttribute === 'function' && (element.hasAttribute('readonly') || element.hasAttribute('disabled'))) return false
+    if (tag === 'TEXTAREA') return true
     const type = (element ).type ?? ''
     return FOCUS_TEXT_INPUT_TYPES.has(type.toLowerCase())
   }
@@ -1752,50 +1804,65 @@ function isTextEntry(element){
  * @param sinceGestureMs - 距那次手势的毫秒数。
  * @returns 需要拦截时为 true。
  */
+function isLabelForControl(gestureTarget, element) {
+  if (!(gestureTarget instanceof Element)) return false
+  const label = gestureTarget.tagName === 'LABEL'
+    ? gestureTarget
+    : (typeof gestureTarget.closest === 'function' ? gestureTarget.closest('label') : null)
+  if (label === null) return false
+  if ('control' in label && label.control === element) return true
+  const htmlFor = typeof label.getAttribute === 'function' ? label.getAttribute('for') : null
+  return typeof htmlFor === 'string' && htmlFor !== '' && element.id === htmlFor
+}
+
+const BLUR_EXEMPT_INTERACTIVE_SELECTOR =
+  'button, a[href], [role="button"], label, summary, [role="menuitem"], [role="option"], [role="tab"], [data-dsha-file-sheet]'
+
 function shouldBlockProgrammaticFocus(
   element,
   gestureTarget,
   sinceGestureMs,
+  keyboardNavRecent = false,
 ){
   if (!isTextEntry(element)) return false
+  if (keyboardNavRecent) return false
   if (gestureTarget === null) return true
   if (sinceGestureMs > FOCUS_GESTURE_WINDOW_MS) return true
-  // 手势落在输入面上、或落在这颗输入框包着的子节点里 → 放行。
-  return !(element === gestureTarget || element.contains(gestureTarget) || gestureTarget.contains(element))
+  const gestureIsDocRoot = gestureTarget === document.body || gestureTarget === document.documentElement
+  if (element === gestureTarget || element.contains(gestureTarget) || (!gestureIsDocRoot && gestureTarget.contains(element))) return false
+  if (isLabelForControl(gestureTarget, element)) return false
+  return true
 }
 
 
 function installFocusGestureGuard(ctx){
   let innerCleanup = null;
   let disposed = false;
-  installMobileEffect(ctx, 'dsh-web-mobile: focus requires a real tap', () => {
-    let gestureTarget= null
+  const stopGate = installMobileEffect(ctx, 'dsh-web-mobile: focus requires a real tap', () => {
+    disposed = false;
+    innerCleanup = null;
+    let gestureTarget = null
     let gestureAt = 0
+    let keyboardNavAt = 0
 
-    /**
-     * 点输入框以外的地方 = 收起键盘。
-     *
-     * 只拦「程序化 focus」还不够：真机 2026-11-05（返回会话时输入法自己弹起来）——
-     * 输入框在打开面板前拿过焦点，面板撤掉时 WebView 会把软键盘还给那颗**已经聚焦**
-     * 的可编辑面，这一步不经过任何 JS `focus()`，拦不到。所以按下的位置不在输入面上时
-     * 主动 blur 掉当前文本焦点：面板再关掉时就没有「已聚焦的输入框」可还原，
-     * 键盘也就不会自己冒出来。顺带得到常见行为：点空白处收键盘。
-     */
     const blurUnfocusedTap = (target)=> {
       const active = document.activeElement
       if (!(active instanceof Element) || !isTextEntry(active)) return
       if (active === target || active.contains(target) || target.contains(active)) return
-      // 输入卡内部的按钮（发送 / 停止 / 📎 / 模型）不在这里收键盘：真机 2026-11-05
-      // 「点发送，键盘退下去了但消息没发出去，要再点一次」——手指按下时收掉焦点，
-      // 这一次 tap 就被 Android 当成「关键盘」吃掉了，click 不再派发。卡内的收键盘
-      // 归宿主自己的 keepFocus 管，这里放行。
-      if (target.closest(COMPOSER_CARD_SELECTOR) !== null) return
-      if (typeof (active ).blur !== 'function') return
-      ;(active ).blur()
+      // Do not blur on pointerdown when tapping composer card controls or interactive
+      // buttons/links/menus/tabs/sheets: blurring on pointerdown causes Android WebView
+      // to swallow the subsequent click as a keyboard-dismiss tap.
+      if (typeof target.closest === 'function') {
+        if (target.closest(COMPOSER_CARD_SELECTOR) !== null) return
+        if (target.closest(BLUR_EXEMPT_INTERACTIVE_SELECTOR) !== null) return
+      }
+      if (typeof active.blur !== 'function') return
+      active.blur()
     }
 
     const record = (event)=> {
       const target = event.target
+      if (event.isTrusted === false && (target === document.body || target === document.documentElement)) return
       if (target instanceof Element) {
         gestureTarget = target
         gestureAt = performance.now()
@@ -1803,49 +1870,33 @@ function installFocusGestureGuard(ctx){
       }
     }
 
-    const isAllowed = (element)=>
-      !shouldBlockProgrammaticFocus(
+    const onKeyDown = (event)=> {
+      if (event.isTrusted === false) return
+      if (event.key === 'Tab') {
+        keyboardNavAt = performance.now()
+      }
+    }
+
+    const isAllowed = (element)=> {
+      const now = performance.now()
+      const keyboardNavRecent = keyboardNavAt > 0 && now - keyboardNavAt <= FOCUS_GESTURE_WINDOW_MS
+      return !shouldBlockProgrammaticFocus(
         element,
         gestureTarget,
-        gestureTarget === null ? Number.POSITIVE_INFINITY : performance.now() - gestureAt,
+        gestureTarget === null ? Number.POSITIVE_INFINITY : now - gestureAt,
+        keyboardNavRecent,
       )
+    }
 
-    /** 包一层 focus：只拦文本输入面的「非手势」聚焦。 */
+    /** Layers go through the shared focus stack (core.js installFocusLayer)
+     *  so this guard and the shadowFocus guards on HTMLInputElement.prototype
+     *  compose in any arm/dispose order and the original descriptor always comes back. */
     const patch = (owner)=> {
       if (owner === undefined) return () => {}
-      const original = owner.focus
-      if (typeof original !== 'function') return () => {}
-      // HTMLInputElement/HTMLTextAreaElement usually INHERIT focus from
-      // HTMLElement.prototype (no own property). When HTMLElement was patched
-      // first, `original` here is already our wrapper; writing it back on
-      // dispose would leave a stale guard installed after unmount. Only an
-      // OWN original may be written back — otherwise delete the own wrapper
-      // so inheritance (the restored HTMLElement.prototype.focus) shines through.
-      const hadOwnFocus = Object.prototype.hasOwnProperty.call(owner, 'focus')
-      const wrapper = function focus( options){
-        if (isAllowed(this)) (original ).call(this, options)
-      }
-      try {
-        Object.defineProperty(owner, 'focus', {
-          configurable: true, writable: true,
-          enumerable: Object.getOwnPropertyDescriptor(owner, 'focus')?.enumerable ?? false,
-          value: wrapper,
-        })
-      } catch {
-        return () => {}
-      }
-      return () => {
-        if (Object.getOwnPropertyDescriptor(owner, 'focus')?.value !== wrapper) return
-        try {
-          if (hadOwnFocus) {
-            Object.defineProperty(owner, 'focus', { configurable: true, writable: true, value: original })
-          } else {
-            delete owner.focus
-          }
-        } catch {
-          // 被外部改写：规则已移除，保持现状即可。
-        }
-      }
+      if (typeof installFocusLayer !== 'function') return () => {}
+      return installFocusLayer(owner, function (element, options, next) {
+        if (isAllowed(element)) return next();
+      })
     }
 
     const disposers= []
@@ -1853,29 +1904,22 @@ function installFocusGestureGuard(ctx){
     if (typeof HTMLInputElement !== 'undefined') disposers.push(patch(HTMLInputElement.prototype))
     if (typeof HTMLTextAreaElement !== 'undefined') disposers.push(patch(HTMLTextAreaElement.prototype))
 
-    /**
-     * 兜底：**任何**来源的聚焦都在 focusin 复核一次。
-     *
-     * 原型上包 focus 只能拦住 JS 主动调用；真机 2026-11-05 第二次取证（返回会话时
-     * 键盘仍自己弹起）说明还有别的入口：面板被移除时浏览器会把焦点**还原**给上一个
-     * 聚焦过的可编辑面，这条路径根本不调 focus()，是引擎自己做的。focusin 是它们
-     * 共同的出口——不管谁把焦点放上去，只要不是手指点在这颗输入面上，当场收掉。
-     * 代价是这类「还原」可能闪一帧键盘，但不会停留。
-     */
     const onFocusIn = (event)=> {
       const target = event.target
       if (!(target instanceof Element)) return
       if (isAllowed(target)) return
-      if (typeof (target ).blur) (target ).blur()
+      if (typeof target.blur === 'function') target.blur()
     }
 
     document.addEventListener('pointerdown', record, true)
     document.addEventListener('touchstart', record, true)
     document.addEventListener('mousedown', record, true)
+    document.addEventListener('keydown', onKeyDown, true)
     document.addEventListener('focusin', onFocusIn, true)
 
 innerCleanup = () => {
       document.removeEventListener('focusin', onFocusIn, true)
+      document.removeEventListener('keydown', onKeyDown, true)
       document.removeEventListener('pointerdown', record, true)
       document.removeEventListener('touchstart', record, true)
       document.removeEventListener('mousedown', record, true)
@@ -1888,6 +1932,7 @@ innerCleanup = () => {
     }
   })
   return () => {
+    stopGate();
     if (disposed) return;
     disposed = true;
     if (innerCleanup !== null) innerCleanup();
@@ -1961,7 +2006,9 @@ const MODEL_MENU_ANCHOR_SETTLE_MS = [0, 60, 200]
 function installModelMenuAnchor(ctx){
   let innerCleanup = null;
   let disposed = false;
-  installMobileEffect(ctx, 'dsh-web-mobile: model menu anchor', () => {
+  const stopGate = installMobileEffect(ctx, 'dsh-web-mobile: model menu anchor', () => {
+    disposed = false;
+    innerCleanup = null;
     let raf = 0
     /** 本帧待跑的那一份意图。后到的请求覆盖它（见 schedule()）。 */
     let pending= null
@@ -2154,6 +2201,7 @@ innerCleanup = () => {
     }
   })
   return () => {
+    stopGate();
     if (disposed) return;
     disposed = true;
     if (innerCleanup !== null) innerCleanup();
@@ -2197,16 +2245,15 @@ innerCleanup = () => {
  * Re-audit both when the host or dsh-client-ui-model-selection upgrades.
  */
 /** A host menu surface (primitive marker first, hashed class as the fallback). */
-const MODEL_MENU_GUARD_HOST_MENU = '[data-menu-material], [class*="_7KE1Ra_menu"]'
+const MODEL_MENU_GUARD_HOST_MENU = '[class*="_7KE1Ra_menu"], [data-menu-material]:has([aria-controls$="-models"])'
 
 /**
  * The field the drill-in focus must not reach on phones: the model pane's
- * search box. Scoped two ways — inside a host menu surface, or carrying the
- * model list's own `-models` control — so neither the shortcut modal's search
- * field nor a settings-page input ever matches.
+ * search box. Scoped to the model menu container or `-models` aria-controls so
+ * third-party MenuSurface searchboxes are never swallowed.
  */
 const MODEL_MENU_GUARD_SEARCHBOX =
-  '[data-menu-material] input[role="searchbox"], input[role="searchbox"][aria-controls$="-models"]'
+  '[class*="_7KE1Ra_menu"] input[role="searchbox"], [data-menu-material]:has([aria-controls$="-models"]) input[role="searchbox"], input[role="searchbox"][aria-controls$="-models"]'
 
 /** How long the shadow stays armed after the last tap while no menu is up. */
 const MODEL_MENU_GUARD_IDLE_DISARM_MS = 2_000
@@ -2219,11 +2266,9 @@ const MODEL_MENU_GUARD_IDLE_DISARM_MS = 2_000
 function installModelMenuKeyboardGuard(ctx){
   let innerCleanup = null;
   let disposed = false;
-  installMobileEffect(ctx, 'dsh-web-mobile: model menu keyboard guard', () => {
-    // The shared manager owns the single prototype patch: with the shortcut
-    // modal's guard (or any future guard) loaded at the same time, neither can
-    // wipe the other's rule or leave a stale wrapper behind (see
-    // core/prototype-focus-shadow.ts).
+  const stopGate = installMobileEffect(ctx, 'dsh-web-mobile: model menu keyboard guard', () => {
+    disposed = false;
+    innerCleanup = null;
     let release= null
     let idleTimer = 0
 
@@ -2237,10 +2282,8 @@ function installModelMenuKeyboardGuard(ctx){
       release = null
     }
 
-    const onPointerDown = ()=> {
-      // A tap is the moment before React can open the menu or drill into a
-      // pane, so arm now; the check below only decides when to give the
-      // prototype back, and a menu opened by this same gesture keeps it armed.
+    const onPointerDown = (event)=> {
+      if (event?.isTrusted === false) return
       arm()
       window.clearTimeout(idleTimer)
       idleTimer = window.setTimeout(() => {
@@ -2261,6 +2304,7 @@ innerCleanup = () => {
     }
   })
   return () => {
+    stopGate();
     if (disposed) return;
     disposed = true;
     if (innerCleanup !== null) innerCleanup();
@@ -2277,7 +2321,9 @@ const SHORTCUT_AUTOFOCUS_FIELD = '[data-shortcut-modal="shortcuts"] [data-modal-
 function installShortcutModalKeyboardGuard(ctx){
   let innerCleanup = null;
   let disposed = false;
-  installMobileEffect(ctx, 'dsh-web-mobile: shortcut modal keyboard guard', () => {
+  const stopGate = installMobileEffect(ctx, 'dsh-web-mobile: shortcut modal keyboard guard', () => {
+    disposed = false;
+    innerCleanup = null;
     const initialized = new WeakSet(document.querySelectorAll(SHORTCUT_AUTOFOCUS_FIELD))
     const pending = new WeakSet()
     const release = shadowFocus(element => {
@@ -2305,6 +2351,7 @@ innerCleanup = () => release();
     }
   })
   return () => {
+    stopGate();
     if (disposed) return;
     disposed = true;
     if (innerCleanup !== null) innerCleanup();
@@ -2419,7 +2466,9 @@ function installQuestionFullscreen(ctx, reconciler){
   let innerCleanup = null;
   let disposed = false;
   const t = composerMakeTranslator(MOBILE_EN_LOCALE)
-  installMobileEffect(ctx, 'dsh-web-mobile: question fullscreen', () => {
+  const stopGate = installMobileEffect(ctx, 'dsh-web-mobile: question fullscreen', () => {
+    disposed = false;
+    innerCleanup = null;
     /** The user's manual toggle. Set only by a tap, cleared when the card goes
      *  away — fullscreen must never re-arm itself (owner: 手动展开，不要自动全屏). */
     let requested = false
@@ -2696,6 +2745,7 @@ innerCleanup = () => {
     }
   })
   return () => {
+    stopGate();
     if (disposed) return;
     disposed = true;
     if (innerCleanup !== null) innerCleanup();

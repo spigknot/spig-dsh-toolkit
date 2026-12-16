@@ -225,7 +225,9 @@ function sessionMenuEscapeHtml(value){
 function installSessionMenuDelete(ctx){
   let innerCleanup = null;
   let disposed = false;
-  installMobileEffect(ctx, 'dsh-web-mobile: session-menu delete', () => {
+  const stopGate = installMobileEffect(ctx, 'dsh-web-mobile: session-menu delete', () => {
+    disposed = false;
+    innerCleanup = null;
     const navT = compatMakeTranslator(MOBILE_EN_LOCALE)
     // Host workspace-browser dictionary for menu-signature detection. Bound
     // lazily so a later-registered dictionary is picked up; the general
@@ -241,6 +243,12 @@ function installSessionMenuDelete(ctx){
     // 请求身份（epoch），每次确认点击自增。更晚的删除一发起，在途响应即过期 ——
     // 过期结果不得 closeDialog / 收抽屉，否则会拿旧响应改新对话框与新当前会话。
     let deleteEpoch = 0
+
+    // Generation closure: this arm's in-flight delete continuation must not
+    // act after the arm was disarmed (viewport/pointer flip or dispose) —
+    // a re-armed newer generation owns the dialog, drawer and session list
+    // by then, and the shared disposed latch has already been reset for it.
+    let armAlive = true;
 
     /**
      * The session id of one row, from the host's own stable anchors.
@@ -354,7 +362,11 @@ function installSessionMenuDelete(ctx){
         closeDialog()
       })
       const onKey = (event)=> {
-        if (event.key === 'Escape') closeDialog()
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          closeDialog()
+        }
       }
       document.addEventListener('keydown', onKey, true)
       closeDialogOnKey = onKey
@@ -373,12 +385,27 @@ function installSessionMenuDelete(ctx){
         }
         resetButtons()
       }
+      // Server warnings ride along on any outcome (failure or partial
+      // success). They are plain strings from the host contract; surface
+      // them verbatim next to the mapped copy, never as silent success.
+      const warningsOf = (payload)=> {
+        const list = payload?.warnings
+        if (!Array.isArray(list)) return []
+        return list.filter((item) => typeof item === 'string' && item !== '')
+      }
+      const withWarnings = (base, payload)=> {
+        const warnings = warningsOf(payload)
+        return warnings.length ? base + ' ' + warnings.join(' ') : base
+      }
       const mapError = (payload, reason)=> {
         const code = payload?.error?.code
-        if (code === 'session-not-found') return navT('deleteErrorNotFound')
-        if (code === 'session-busy') return navT('deleteErrorBusy')
+        if (code === 'session-not-found') return withWarnings(navT('deleteErrorNotFound'), payload)
+        if (code === 'session-busy') return withWarnings(navT('deleteErrorBusy'), payload)
+        if (code === 'session-protected') return withWarnings(navT('deleteErrorProtected'), payload)
+        if (code === 'protection-unknown') return withWarnings(navT('deleteErrorProtectionUnknown'), payload)
+        if (code === 'recovery-required') return withWarnings(navT('deleteErrorRecoveryRequired'), payload)
         const message = payload?.error?.message ?? (reason instanceof Error ? reason.message : String(reason))
-        return navT('deleteErrorGeneric', { message })
+        return withWarnings(navT('deleteErrorGeneric', { message }), payload)
       }
       yesButton?.addEventListener('click', async () => {
         yesButton.disabled = true
@@ -387,15 +414,34 @@ function installSessionMenuDelete(ctx){
         if (errorLine !== null) errorLine.hidden = true
         // 请求身份：本次点击的序号。期间又发起删除时，这次的结果就过期了。
         const epoch = ++deleteEpoch
+        const stale = () => !armAlive || epoch !== deleteEpoch
         try {
           const response = await fetch('/api/mobile-nav.session.delete', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ sessionId }),
           })
-          const payload = await response.json().catch(() => null) 
+          const payload = await response.json().catch(() => null)
+          if (stale()) return
           if (!response.ok || payload === null || payload.ok !== true) {
             fail(mapError(payload, new Error(`HTTP ${response.status}`)))
+            return
+          }
+          // Partial success: the host moved the logs but reports warnings
+          // (e.g. trash manifest unwritten, workspace still referencing the
+          // session). Never report this as unrestricted success: show the
+          // warning card, refresh the list, and do NOT toggle the drawer.
+          const warnings = warningsOf(payload)
+          if (warnings.length) {
+            if (stale()) return
+            closeDialog()
+            showDeleteWarning(warnings)
+            const sessions = ctx.sessions
+            try {
+              await sessions.refresh?.()
+            } catch (reason) {
+              console.warn('[dsh-web-mobile] session list refresh after delete failed:', reason)
+            }
             return
           }
         } catch (reason) {
@@ -419,7 +465,7 @@ function installSessionMenuDelete(ctx){
             landed = false
           }
           if (!landed) {
-            fail(mapError(null, reason))
+            if (!stale()) fail(mapError(null, reason))
             return
           }
         }
@@ -428,7 +474,9 @@ function installSessionMenuDelete(ctx){
         // （宿主 >=0.2.2 没有 sessions.clear()，旧代的「清选中态」一步已随下限删除。）
         const wasCurrent = currentSessionIdOf(ctx.sessions.list.getSnapshot()) === sessionId
         // 过期结果（期间又发起过删除）只丢弃，不关别人的对话框、也不动状态。
-        if (epoch !== deleteEpoch) return
+        // Same for a result whose arm was disarmed and re-armed meanwhile:
+        // the newer generation owns every UI/host action from here on.
+        if (stale()) return
         closeDialog()
         // Repull the baseline so the deleted row disappears; called AS A METHOD
         // on ctx.sessions because refresh() reads `this.manager`.
@@ -475,7 +523,50 @@ function installSessionMenuDelete(ctx){
         closeDialog()
       })
       const onKey = (event)=> {
-        if (event.key === 'Escape') closeDialog()
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          closeDialog()
+        }
+      }
+      document.addEventListener('keydown', onKey, true)
+      closeDialogOnKey = onKey
+      host.appendChild(backdrop)
+      backdrop.appendChild(card)
+      dialogHost = { backdrop, card }
+    }
+
+    /** Show the partial-success warning card: logs moved, but the host
+     *  reported warnings, so the outcome is NOT clean success. Same
+     *  acknowledge-only shape as the error card; lists the warnings and
+     *  points at the physical trash on the Host. */
+    const showDeleteWarning = (warnings)=> {
+      const message = navT('deletePartialWarning', { warnings: warnings.join(' ') })
+      closeDialog()
+      const host = document.body
+      const backdrop = document.createElement('div')
+      backdrop.dataset.mobileNav = 'delete-dialog-backdrop'
+      const card = document.createElement('div')
+      card.dataset.mobileNav = 'delete-warning'
+      card.setAttribute('role', 'dialog')
+      card.setAttribute('aria-modal', 'true')
+      card.innerHTML = `
+        <div data-mobile-nav="delete-confirm-title">${sessionMenuEscapeHtml(navT('deleteSession'))}</div>
+        <div data-mobile-nav="delete-error" role="alert">${sessionMenuEscapeHtml(message)}</div>
+        <div data-mobile-nav="delete-confirm-actions">
+          <button type="button" data-mobile-nav="delete-confirm-no">${sessionMenuEscapeHtml(navT('deleteConfirmNo'))}</button>
+        </div>`
+      card.querySelector('[data-mobile-nav="delete-confirm-no"]')?.addEventListener('click', closeDialog)
+      backdrop.addEventListener('click', (event) => {
+        if (event.target !== backdrop) return
+        closeDialog()
+      })
+      const onKey = (event)=> {
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          closeDialog()
+        }
       }
       document.addEventListener('keydown', onKey, true)
       closeDialogOnKey = onKey
@@ -597,6 +688,10 @@ function installSessionMenuDelete(ctx){
      */
     const menuButtonOf = (row)=> {
       const buttons = [...row.querySelectorAll('button')]
+      const menuTrigger = buttons.find((candidate) =>
+        candidate.getAttribute('aria-haspopup') === 'menu' || candidate.hasAttribute('aria-expanded'),
+      )
+      if (menuTrigger !== undefined) return menuTrigger
       const labelled = buttons.find((candidate) => {
         const label = candidate.getAttribute('aria-label') ?? ''
         return /session actions/i.test(label)
@@ -650,6 +745,7 @@ function installSessionMenuDelete(ctx){
 
     injectAll()
 innerCleanup = () => {
+      armAlive = false;
       document.removeEventListener('click', onDocumentClick, true)
       observer.disconnect()
       if (injectRaf !== 0) cancelAnimationFrame(injectRaf)
@@ -666,6 +762,7 @@ innerCleanup = () => {
     }
   }, TOUCH_QUERY)
   return () => {
+    stopGate();
     if (disposed) return;
     disposed = true;
     if (innerCleanup !== null) innerCleanup();
@@ -724,6 +821,8 @@ function installFileShare(ctx){
     })
 
     installMobileEffect(scope, 'dsh-web-mobile: file share', () => {
+    disposed = false;
+    innerCleanup = null;
       const stops = [
         scope.slots.inject('sidebar.right.tab.document.actions', () => scope.slots.register({
           name: 'sidebar.right.tab.document.actions',
@@ -830,13 +929,18 @@ function installAionuiCompat(ctx){
   let disposed = false;
   const onceCleanup = (fn) => {
     let done = false;
-    return () => {
+    const wrapped = () => {
       if (done) return;
       done = true;
       fn();
+      // Do not retain dead arm closures: every viewport re-arm pushes a new
+      // cleanup, and the array must return to its baseline on each flip.
+      const index = cleanups.indexOf(wrapped);
+      if (index >= 0) cleanups.splice(index, 1);
     };
+    return wrapped;
   };
-  installMobileEffect(ctx, 'dsh-web-mobile: aionui explorer close marker', () => {
+  const stopExplorerGate = installMobileEffect(ctx, 'dsh-web-mobile: aionui explorer close marker', () => {
     const onChevronClick = (event) => {
       const target = event.target
       if (target === null || !target.closest('.aionui-collapse-chevron')) return
@@ -848,53 +952,50 @@ function installAionuiCompat(ctx){
     return cleanup;
   })
 
-  installMobileEffect(ctx, 'dsh-web-mobile: preview sheet open marker', () => {
+  const stopPreviewGate = installMobileEffect(ctx, 'dsh-web-mobile: preview sheet open marker', () => {
     const closePreview = ()=> {
       getFrame()?.removeAttribute('data-aionui-preview-open')
       getFrame()?.removeAttribute('data-mobile-preview-full')
     }
 
-    // Temporarily spoof platform/userAgent/appVersion to Win32 desktop to
-    // bypass the suite's Android check. The spoof is global, so it must be
-    // restore-safe: one in-flight timer, re-entrancy guarded, and always
-    // restored on effect disposal (narrow→wide / plugin reload).
+    // Temporarily spoof platform/userAgent/appVersion to Win32 desktop only
+    // across the synchronous click tick, restoring immediately on the next
+    // macrotask and preserving any foreign descriptors written in between.
     const DESKTOP_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
     const DESKTOP_APPVERSION = '5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
     let restoreTimer= null
-    let spoofed = false
-    // Restore what was actually there: an own descriptor if the page had one,
-    // otherwise REMOVE the own property we added so the prototype's getter shows
-    // through again. Writing the old VALUE back as an own property leaves a
-    // permanent own-property shadow behind (issue #86), which changes
-    // `Object.keys(navigator)` / descriptor probes for the rest of the session.
-    const NAV_KEYS = ['platform', 'userAgent', 'appVersion'] 
+    const NAV_KEYS = ['platform', 'userAgent', 'appVersion']
     const savedNavigator = new Map()
     const restoreNavigator = ()=> {
       if (restoreTimer !== null) {
         window.clearTimeout(restoreTimer)
         restoreTimer = null
       }
-      if (!spoofed) return
-      spoofed = false
-      for (const key of NAV_KEYS) {
-        const descriptor = savedNavigator.get(key) ?? null
-        if (descriptor === null) delete (navigator  )[key]
-        else Object.defineProperty(navigator, key, descriptor)
+      for (const [key, entry] of savedNavigator) {
+        try {
+          const current = Object.getOwnPropertyDescriptor(navigator, key)
+          if (!current || current.value !== entry.spoofed) continue
+          if (entry.previous === undefined) delete navigator[key]
+          else Object.defineProperty(navigator, key, entry.previous)
+        } catch { /* A locked property must not prevent restoring the others. */ }
       }
       savedNavigator.clear()
     }
     const spoofDesktop = ()=> {
-      if (!spoofed) {
-        for (const key of NAV_KEYS) {
-          savedNavigator.set(key, Object.getOwnPropertyDescriptor(navigator, key) ?? null)
+      try {
+        if (!savedNavigator.size) {
+          const values = { platform: 'Win32', userAgent: DESKTOP_UA, appVersion: DESKTOP_APPVERSION }
+          for (const key of NAV_KEYS) {
+            const previous = Object.getOwnPropertyDescriptor(navigator, key)
+            Object.defineProperty(navigator, key, { value: values[key], configurable: true })
+            savedNavigator.set(key, { previous, spoofed: values[key] })
+          }
         }
-        Object.defineProperty(navigator, 'platform', { value: 'Win32', configurable: true })
-        Object.defineProperty(navigator, 'userAgent', { value: DESKTOP_UA, configurable: true })
-        Object.defineProperty(navigator, 'appVersion', { value: DESKTOP_APPVERSION, configurable: true })
-        spoofed = true
+        if (restoreTimer !== null) window.clearTimeout(restoreTimer)
+        restoreTimer = window.setTimeout(restoreNavigator, 0)
+      } catch {
+        restoreNavigator()
       }
-      if (restoreTimer !== null) window.clearTimeout(restoreTimer)
-      restoreTimer = window.setTimeout(restoreNavigator, 1000)
     }
 
     const onTap = (event) => {
@@ -925,9 +1026,11 @@ function installAionuiCompat(ctx){
     return cleanup;
   })
   return () => {
+    stopExplorerGate();
+    stopPreviewGate();
     if (disposed) return;
     disposed = true;
-    for (const cleanup of cleanups) cleanup();
+    for (const cleanup of [...cleanups]) cleanup();
   };
 }
 
@@ -1325,7 +1428,9 @@ function createStatsLineTask(){
     const located = locateRing(stats)
     if (located === null) return null
     const { dock, ring } = located
-    const row = document.querySelector('[data-composer-card] [class*="_row"] [class*="_trailing"]')
+    const stack = stats.closest('[class*="_composerStack"]')
+    const row = stack?.querySelector('[data-composer-card] [class*="_row"] [class*="_trailing"]')
+      ?? document.querySelector('[data-composer-card] [class*="_row"] [class*="_trailing"]')
     if (row === null) return null
     let reserve = row.querySelector(':scope > [data-mobile-nav="stats-ring-reserve"]')
     const primary = row.querySelector(':scope > [class*="_primary"]')
@@ -1556,41 +1661,22 @@ function createStatsLineTask(){
     // still skipped by the containment test below.
     const stack = document.querySelector('[class*="_composerStack"]')
     if (stack === null) return
-    // 候选集分两档，**先旧代后新代**：0.1.5–0.2.0 的统计条是 `bOPqQW_root`，`_root` 档命中，
-    // 标记落在统计条自身（历代验收过的几何）。0.2.1 把 StatsPills 拆成 activity/usage 两个
-    // slot 条目，渲染进同一个 slot 包装（`[data-slot]`，无 class），composerStack 内再没有共同
-    // 的 `_root`——只认 `_root` 时四个候选（输入卡 / Full access / 模型名 / 环）全被下面的判据
-    // 筛掉，标记永远打不上，整条 stats 与环的 CSS 集体哑火。
-    // 两档分开查而不是合成一条选择器：`querySelectorAll` 按文档序返回，而 slot 包装在旧代里是
-    // 统计条的**祖先**，合成一条会让标记从 `bOPqQW_root` 挪到外层包装，改掉旧代几何。
+    // Prefer the official host stats container marker first so third-party
+    // dock widgets mentioning "steps" or "LLM" are never misclassified.
+    const officialStats = stack.querySelector('[data-composer-stats]')
+    if (officialStats !== null && officialStats.querySelector('textarea, [data-composer-input]') === null) {
+      officialStats.setAttribute('data-mobile-nav', 'stats')
+      moveTps(officialStats)
+      moveRing(officialStats)
+      return
+    }
     for (const selector of ['[class*="_root"]', '[data-slot]']) {
       for (const root of stack.querySelectorAll(selector)) {
-        // The status row lives inside the composer stack. The query is already
-        // scoped to the stack, so every candidate is inside it by construction —
-        // message-area blocks that mention turns/steps never enter this loop. (A
-        // `stack.contains(root)` guard stood here and its comment claimed to skip
-        // those blocks; it was unreachable.)
-        // The todo plan strip also lives in the composer stack and its root
-        // ends in _root. Its items may legitimately contain "步"/"steps" in
-        // their text, so never mistake it (or any interactive dock panel)
-        // for the stats strip.
-        if (root.matches('[data-testid="todo-panel"]')) continue
-        // Dock panels are skipped by never marking a candidate whose buttons are
-        // actionable controls. 0.1.5 renders the status row ITSELF as two
-        // popover buttons (bOPqQW_pill, aria-haspopup="dialog"), so an
-        // "any button" guard excluded the one row this task exists to mark
-        // (measured: bOPqQW_root rejected solely by hasButton, marker count 0).
-        // Every popover button counts as a status widget: the composer's real
-        // controls (model bar, context meter) carry no metrics text and are
-        // filtered by the text test above, and a panel with an actionable button
-        // still fails here.
+        if (root.matches('[data-testid="todo-panel"], [data-queue-strip]')) continue
         const buttons = root.querySelectorAll('button')
         if (buttons.length > 0 && ![...buttons].every((button) => button.getAttribute('aria-haspopup') !== null)) continue
         const text = root.textContent ?? ''
-        if (!/(turns|steps|\bLLM\b|轮|步)/.test(text)) continue
-        // Composer card must never be mistaken for the status strip; exclude
-        // its input region across both composer DOMs (textarea / Lexical
-        // contentEditable marked data-composer-input).
+        if (!/\b\d+\s*(turns?|steps?)\b|\d+\s*[\u8f6e\u6b65]/i.test(text)) continue
         if (root.querySelector('textarea, [data-composer-input]') !== null) continue
         root.setAttribute('data-mobile-nav', 'stats')
         moveTps(root)
@@ -1683,7 +1769,7 @@ const PLUGIN_CARD_OPEN_SELECTOR = 'button[class*="_cardOpen"], button[class*="_r
  * 条目内其它交互件：一律不抢。
  * `[role="switch"]` 是宿主 Switch 的既有半区；其余是防御（后代可能新增控件）。
  */
-const PLUGIN_CARD_INTERACTIVE_SELECTOR = 'button, a, input, select, textarea, [role="switch"], [role="button"], [role="tab"], [contenteditable="true"]'
+const PLUGIN_CARD_INTERACTIVE_SELECTOR = 'button, a, input, select, textarea, label, summary, [role="switch"], [role="button"], [role="tab"], [role="checkbox"], [role="menuitem"], [role="radio"], [contenteditable="true"]'
 
 /**
  * Install the capture-phase click forwarder for plugin-manager entries.
@@ -1692,26 +1778,27 @@ const PLUGIN_CARD_INTERACTIVE_SELECTOR = 'button, a, input, select, textarea, [r
 function installPluginCardTap(ctx){
   let innerCleanup = null;
   let disposed = false;
-  installMobileEffect(ctx, 'dsh-web-mobile: plugin card tap', () => {
+  const stopGate = installMobileEffect(ctx, 'dsh-web-mobile: plugin card tap', () => {
+    disposed = false;
+    innerCleanup = null;
     const onClick = (event)=> {
+      if (event.defaultPrevented) return
       const target = event.target
       if (!(target instanceof Element)) return
       const card = target.closest(PLUGIN_CARD_SELECTOR)
       if (card === null) return
       const open = card.querySelector(PLUGIN_CARD_OPEN_SELECTOR)
       if (!(open instanceof HTMLButtonElement)) return
+      if (open.disabled || open.getAttribute('aria-disabled') === 'true') return
       const decision = decidePluginCardTap({
         insideOpen: open.contains(target),
         onInteractive: target.closest(PLUGIN_CARD_INTERACTIVE_SELECTOR) !== null,
       })
       if (decision === 'ignore') return
-      // 只有描述/图标/留白会走到这里：别让这次点击再做别的事（选中文本、聚焦），
-      // 然后替用户点一次宿主那颗按钮。转发出来的 click 会再次经过本监听器，
-      // 但那时 target 就在 open 内部 ⇒ insideOpen ⇒ 直接放过，不会递归。
       event.preventDefault()
+      event.stopPropagation()
       open.click()
     }
-    // 捕获期：宿主的 outside-click 之类监听器都在冒泡，先一步拿到事件。
     document.addEventListener('click', onClick, true)
 innerCleanup = () => document.removeEventListener('click', onClick, true);
     return () => {
@@ -1721,6 +1808,7 @@ innerCleanup = () => document.removeEventListener('click', onClick, true);
     }
   })
   return () => {
+    stopGate();
     if (disposed) return;
     disposed = true;
     if (innerCleanup !== null) innerCleanup();
@@ -1751,25 +1839,30 @@ function installInstalledListRows(ctx){
   let disposed = false;
   ctx.effect(() => {
     const mq = window.matchMedia(MOBILE_QUERY)
-    const rowSelector = '[class*="irow"]:not([class*="irowActions"]):not([class*="irowTrailing"])'
-    // 行内目标的**单一描述**：pick 取目标元素（取不到就跳过这一条），props 是 apply 要写的
-    // 属性。数组顺序 = 写入顺序 = 释放顺序，别重排；三个选择器字符串在本 effect 里各自只出现
-    // 这一次，改结构只改这张表。
-    // 解析与写入交替进行（旧形态是「先把 spec/nm 都查出来再一起写」）；写入动的是内联 style，
-    // class 子串查询不受其影响，所以这点顺序差别不改变结果。
+    const rowSelector = '[class*="_irow"]:not([class*="_irowActions"]):not([class*="_irowTrailing"])'
     const TEXT= { 'white-space': 'nowrap', 'overflow': 'hidden', 'text-overflow': 'ellipsis', 'max-width': '100%' }
-        const rowTargets= [
+    const firstVisibleChild = (row) => {
+      for (const child of row.children) {
+        const tag = child.tagName
+        if (tag === 'STYLE' || tag === 'SCRIPT' || tag === 'TEMPLATE') continue
+        return child
+      }
+      return null
+    }
+    const rowTargets= [
       { pick: (row) => row, props: { 'flex-wrap': 'wrap', 'align-items': 'center', 'gap': '4px 10px' } },
-      { pick: (row) => (row.children[0] ) ?? null, props: { 'flex': '1 1 100%', 'max-width': '100%', 'min-width': '0' } },
-      { pick: (row) => row.querySelector('[class*="spec"]'), props: TEXT },
-      { pick: (row) => row.querySelector('[class*="nm"]'), props: TEXT },
+      { pick: firstVisibleChild, props: { 'flex': '1 1 100%', 'max-width': '100%', 'min-width': '0' } },
+      { pick: (row) => row.querySelector('[class*="_spec"]'), props: TEXT },
+      { pick: (row) => row.querySelector('[class*="_nm"]'), props: TEXT },
     ]
-    // 所有权账本：元素 → 属性 → 写下的值/优先级 + 写入前的原值/优先级；释放只回收「当前
-    // inline 值（含优先级）仍等于本效果写下的那个值」的属性，别处改过或没写过的一律不动。
-        const owned = new WeakMap()
+    const owned = new WeakMap()
+    const ownedEls = new Set()
     const write = (el, props)=> {
       let account = owned.get(el)
-      if (account === undefined) owned.set(el, account = new Map())
+      if (account === undefined) {
+        owned.set(el, account = new Map())
+        ownedEls.add(el)
+      }
       for (const [key, value] of Object.entries(props)) {
         const priority = 'important'
         const current = el.style.getPropertyValue(key)
@@ -1795,70 +1888,32 @@ function installInstalledListRows(ctx){
         if (held.before === '') el.style.removeProperty(key)
         else el.style.setProperty(key, held.before, held.beforePriority)
       }
-      if (account.size === 0) owned.delete(el)
+      if (account.size === 0) {
+        owned.delete(el)
+        ownedEls.delete(el)
+      }
     }
     const clear = ()=> {
-      document.querySelectorAll(rowSelector).forEach((row) => {
-        for (const target of rowTargets) {
-          const el = target.pick(row)
-          if (el) release(el)
-        }
-      })
+      for (const el of [...ownedEls]) release(el)
     }
-    // 市场容器的缓存（2026-10-13）。apply() 原来每趟都做两件**全文档**的事：① 用
-    // `[data-dsh-market-root], [role="dialog"]` 判存在性；② 全文档扫 irow 行。市场根一挂上
-    // 就不会自己搬家，两件事都没必要每帧重来 —— 尤其②：任意 dialog 在场（会话删除确认、
-    // 快捷键弹层、设置面板）都会触发一次 18k 节点的 class 子串全扫。现在缓存容器：根还挂在
-    // 文档上就零查询，行扫描收窄到容器内。
-    // clear() 刻意**不**收窄：它要负责把本效果写过的样式全部还回去，容器可能是旧的/已断开的，
-    // 收窄会漏掉写入点、把 !important 内联样式永久留在宿主行上。
     let marketRoot= null
-    /** 存在性判定用的选择器：与旧版逐字相同，语义不变。 */
-    const MARKET_GATE = '[data-dsh-market-root], [role="dialog"]'
-    /** 市场根自己的标记（dshmarket 1.20.x）。 */
+    const MARKET_GATE = '[data-dsh-market-root], [data-shortcut-modal="settings"]'
     const MARKET_ROOT = '[data-dsh-market-root]'
-    /**
-     * 拿到该扫的容器。缓存命中（仍挂在文档上）⇒ 零查询。
-     *
-     * 缓存失效时先跑那条与旧版逐字相同的存在性查询：两个标记都不在 ⇒ null ⇒ 早退
-     * ——「不在场即早退」的语义、查询条数都与旧版一致。
-     *
-     * 命中的不是市场根时**再补一条查询**把根找出来。收窄之后「命中谁」变成语义了：旧版
-     * 反正随后全文档扫，命中哪个都无所谓；现在若按文档序拿到别的弹层（会话删除确认、快捷键），
-     * 市场行会被漏掉。所以优先市场根、退而用弹层兜底。
-     *
-     * 兜底本身不足以兑现「降级为成本，不是静默死掉」（2026-10-13 独立验证 V5）：容器不是
-     * 市场根时，市场行可能长在它**外面**（标记换代、只命中设置弹层）——收窄扫一条都拿不到，
-     * 却也不报错。这一档由 apply 的 fail-open 补上（见下）。
-     */
     const resolveRoot = ()=> {
       const cached = marketRoot
-      if (cached !== null && cached.isConnected) return cached
-      const gate = document.querySelector(MARKET_GATE)
-      if (gate === null) {
-        marketRoot = null
-        return null
+      if (cached !== null && cached.isConnected && cached.matches(MARKET_ROOT)) return cached
+      const explicit = document.querySelector(MARKET_ROOT)
+      if (explicit !== null) {
+        marketRoot = explicit
+        return explicit
       }
-      marketRoot = gate.matches(MARKET_ROOT) ? gate : document.querySelector(MARKET_ROOT) ?? gate
-      return marketRoot
+      marketRoot = null
+      return document.querySelector(MARKET_GATE)
     }
     const apply = ()=> {
-      // The market rows only exist while the market UI is mounted (inside a
-      // settings dialog). Skip the scan on every streamed mutation frame with
-      // no market open; dshmarket keeps the data-dsh-market-root marker
-      // (1.20.x), [role="dialog"] covers the settings dialog generically so a
-      // marker change degrades to cost, not to a silently dead effect.
       const root = resolveRoot()
       if (root === null) return
-      let rows = root.querySelectorAll(rowSelector)
-      // fail-open（2026-10-13 独立验证 V5）：容器**不是市场根本身**时，它不代表市场 ——
-      // 收窄扫一条行都没拿到就说明「市场行长在这个容器外面」（市场根标记换代、或只命中了
-      // 设置/会话删除确认弹层），旧行为是静默漏写。同一趟（同一个 apply 调用里）退回全文档
-      // 扫，把这一档的成本补回来。
-      // 两个前提都不能少：① 有行存在的信号 —— 收窄扫非空就说明容器是对的，不必也不能兜底；
-      // ② 容器不是市场根本身 —— 根上的空结果语义是「市场当前没有行」，不是「找错容器」。
-      // 正常一代（容器就是市场根）因此永远走不到这里：零查询缓存与收窄扫描都不变。
-      if (rows.length === 0 && !root.matches(MARKET_ROOT)) rows = document.querySelectorAll(rowSelector)
+      const rows = root.querySelectorAll(rowSelector)
       rows.forEach((row) => {
         for (const target of rowTargets) {
           const el = target.pick(row)

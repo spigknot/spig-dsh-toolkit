@@ -1,138 +1,138 @@
-/**
- * Mobile component host runtime.
- * Installs:
- *  1. Async gzip/brotli compression for large JSON responses (no port filter).
- *  2. Public AgentHandle lifecycle capture for safe live-session deletion.
- *  3. POST /api/mobile-nav.session.delete (same-origin, no host auth gate).
- *  4. /api/dsha/files/{prepare,resolve,content,release} native file transfer.
- */
-import { installResponseCompression } from './compress.js';
+/** Mobile host: lifecycle capture, authenticated deletion and native transfers. */
+import { dshHomePath } from '@deepseek-ai/dsh-home-paths';
 import { deleteSession, installSessionDeletionLifecycle } from './delete-session.js';
 import { installFileTransfers } from './file-transfer.js';
+import { installHostFilePickerRoute } from './host-file-picker.js';
 
 const MAX_BODY_BYTES = 1_048_576;
 
 class PayloadTooLargeError extends Error {}
+class BodyTimeoutError extends Error {}
 
-function readBody(req) {
-  return new Promise((resolve, reject) => {
-    let data = '';
-    let bytes = 0;
-    let tooLarge = false;
-    req.setEncoding('utf8');
-    req.on('data', (chunk) => {
-      bytes += Buffer.byteLength(chunk);
+async function readBody(request) {
+  const decoder = new TextDecoder();
+  let data = '';
+  let bytes = 0;
+  if (!request.body) return data;
+  const reader = request.body.getReader();
+  let timer, expired = false;
+  const deadline = Promise.withResolvers();
+  function expire() {
+    expired = true;
+    deadline.reject(new BodyTimeoutError());
+    try { Promise.resolve(reader.cancel()).catch(() => {}); } catch {}
+  }
+  async function consume() {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (expired || done) break;
+      if (bytes > MAX_BODY_BYTES) continue;
+      bytes += value.byteLength;
       if (bytes > MAX_BODY_BYTES) {
-        tooLarge = true;
+        // Cancelling mid-upload can reset the proxy connection before it sees 413.
+        // Drop the buffered prefix and bound the time spent discarding the tail.
         data = '';
-        return;
+        clearTimeout(timer);
+        timer = setTimeout(expire, 5000);
+        continue;
       }
-      if (!tooLarge) data += chunk;
-    });
-    req.on('end', () => {
-      if (tooLarge) reject(new PayloadTooLargeError());
-      else resolve(data);
-    });
-    req.on('error', reject);
-  });
+      data += decoder.decode(value, { stream: true });
+    }
+  }
+  try {
+    timer = setTimeout(expire, 15000);
+    await Promise.race([consume(), deadline.promise]);
+  } catch (error) {
+    if (bytes <= MAX_BODY_BYTES) throw error;
+    // A failed tail cannot undo an already observed overflow.
+  } finally {
+    clearTimeout(timer);
+    reader.releaseLock();
+  }
+  if (bytes > MAX_BODY_BYTES) throw new PayloadTooLargeError();
+  return data + decoder.decode();
 }
 
-function sameOrigin(req) {
-  const origin = req.headers.origin;
-  if (origin === undefined || origin === '') return true;
+function failure(status, code, message) {
+  return Response.json({ error: { code, message } }, { status });
+}
+
+function admittedBrowserOwner(connection, request) {
+  if (typeof connection?.admit !== 'function' || connection?.browserPeer === undefined) return true;
   try {
-    return new URL(origin).host === req.headers.host;
+    const admission = connection.admit(request);
+    return admission?.peer === connection.browserPeer
+      && admission?.peer?.principal?.kind === 'owner';
   } catch {
     return false;
   }
 }
 
-function respond(res, status, body) {
-  const payload = JSON.stringify(body);
-  res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Content-Length': Buffer.byteLength(payload),
-  });
-  res.end(payload);
+async function deleteRequest(ctx, request) {
+  // Browser admission is owned by Connection, not the raw Web server.
+  if (!admittedBrowserOwner(ctx.get('connection'), request)) {
+    return failure(403, 'forbidden', 'Browser owner session required');
+  }
+  const origin = request.headers.get('origin');
+  if (origin) {
+    try {
+      const host = request.headers.get('host') ?? new URL(request.url).host;
+      if (new URL(origin).host !== host) return failure(403, 'cross-origin', 'Origin host mismatch');
+    } catch {
+      return failure(403, 'cross-origin', 'Invalid Origin');
+    }
+  }
+  let body;
+  try {
+    body = JSON.parse(await readBody(request));
+  } catch (error) {
+    if (error instanceof BodyTimeoutError) return failure(408, 'request-timeout', 'request body timed out');
+    if (error instanceof PayloadTooLargeError) {
+      return failure(413, 'payload-too-large', `request body exceeds the ${MAX_BODY_BYTES}-byte limit`);
+    }
+    return failure(400, 'invalid-body', 'expected a JSON body of the form { "sessionId": string }');
+  }
+  if (typeof body?.sessionId !== 'string' || !body.sessionId) {
+    return failure(400, 'invalid-session-id', 'sessionId must be a non-empty string');
+  }
+  const persistence = ctx.get('sessionPersistence');
+  if (!persistence) return failure(503, 'persistence-unavailable', 'session persistence is not configured');
+  try {
+    const { status, ...payload } = await deleteSession({
+      dshHomePath,
+      persistence,
+      sessions: ctx.get('sessions'),
+      agents: ctx.get('agents'),
+      workspaceRegistry: ctx.get('workspaceRegistry'),
+      spillStore: ctx.get('spillStore'),
+      sessionProjectionCache: ctx.get('sessionProjectionCache'),
+      emitRemoved: (id) => ctx.emit?.('api-session/removed', id),
+      logger: ctx.logger,
+    }, body.sessionId);
+    return Response.json(payload, { status });
+  } catch {
+    ctx.logger?.warn?.('spig-dsh-toolkit:mobile delete-session failed unexpectedly');
+    return failure(500, 'delete-failed', 'Session deletion failed');
+  }
 }
 
 export function installMobileHost(ctx) {
-  ctx.effect(() => installResponseCompression(), 'spig-dsh-toolkit:mobile: response compression');
-
   ctx.inject(['agents'], (agentCtx) => {
     agentCtx.effect(
       () => installSessionDeletionLifecycle(agentCtx.agents),
       'spig-dsh-toolkit:mobile: session deletion lifecycle',
     );
   });
-
-  ctx.inject(['webServer'], (webCtx) => {
-    webCtx.effect(
-      () => webCtx.webServer.register({
-        kind: 'exact',
-        path: '/api/mobile-nav.session.delete',
-        handler: async (req, res) => {
-          if (req.method !== 'POST') {
-            respond(res, 405, { error: { code: 'method-not-allowed', message: 'POST required' } });
-            return;
-          }
-          if (!sameOrigin(req)) {
-            respond(res, 403, {
-              error: { code: 'cross-origin', message: 'cross-origin request rejected: Origin host does not match the request host' },
-            });
-            return;
-          }
-          let body;
-          try {
-            body = JSON.parse(await readBody(req));
-          } catch (error) {
-            if (error instanceof PayloadTooLargeError) {
-              respond(res, 413, {
-                error: { code: 'payload-too-large', message: `request body exceeds the ${MAX_BODY_BYTES}-byte limit` },
-              });
-              return;
-            }
-            respond(res, 400, {
-              error: { code: 'invalid-body', message: 'expected a JSON body of the form { "sessionId": string }' },
-            });
-            return;
-          }
-          const sessionId = body && typeof body === 'object' ? body.sessionId : undefined;
-          if (typeof sessionId !== 'string' || sessionId === '') {
-            respond(res, 400, {
-              error: { code: 'invalid-session-id', message: 'sessionId must be a non-empty string' },
-            });
-            return;
-          }
-          const persistence = ctx.get('sessionPersistence');
-          if (persistence === undefined) {
-            respond(res, 503, {
-              error: { code: 'persistence-unavailable', message: 'session persistence is not configured' },
-            });
-            return;
-          }
-          let result;
-          try {
-            result = await deleteSession({
-              persistence,
-              sessions: ctx.get('sessions'),
-              agents: ctx.get('agents'),
-              workspaceRegistry: ctx.get('workspaceRegistry'),
-              logger: ctx.logger,
-            }, sessionId);
-          } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            ctx.logger?.warn?.(`spig-dsh-toolkit:mobile delete-session failed unexpectedly: ${message}`);
-            respond(res, 500, { error: { code: 'delete-failed', message } });
-            return;
-          }
-          const { status, ...payload } = result;
-          respond(res, status, payload);
-        },
-      }),
-      'spig-dsh-toolkit:mobile: delete-session route',
-    );
+  ctx.inject(['connection'], (scope) => {
+    const connection = scope.get('connection');
+    if (typeof connection?.fetch?.register !== 'function') return;
+    scope.effect(() => connection.fetch.register({
+      path: '/api/mobile-nav.session.delete',
+      methods: ['POST'],
+      requestBody: 'streaming',
+      fetch: (request) => deleteRequest(scope, request),
+    }), 'spig-dsh-toolkit:mobile: delete-session route');
   });
-
+  installHostFilePickerRoute(ctx);
   installFileTransfers(ctx);
 }

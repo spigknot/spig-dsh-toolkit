@@ -328,8 +328,8 @@ const MOBILE_STYLE_MISC = `@media (max-width: 1023px) and (pointer: coarse) {
      sheet has a higher-specificity full-width rule above, so repeat its
      selector here to win; the generic export/other-modal rule is covered by
      the second selector. */
-  [aria-modal="true"]:has(> :first-child > :last-child > button):not(:has([role="navigation"])):not(:has([class*="ZuhsRW"])),
-  [aria-modal="true"]:not(:has(> :first-child > :last-child > button)) {
+  [aria-modal="true"]:not([class*="_sidebarCol"] *):has(> :first-child > :last-child > button):not(:has([role="navigation"])):not(:has([class*="ZuhsRW"])),
+  [aria-modal="true"]:not([class*="_sidebarCol"] *):not(:has(> :first-child > :last-child > button)) {
     left: 0 !important;
     right: 0 !important;
     margin-left: auto !important;
@@ -376,7 +376,6 @@ const MOBILE_STYLE_MISC = `@media (max-width: 1023px) and (pointer: coarse) {
 @media (min-width: 1024px), (pointer: fine), (pointer: none) {
   [data-mobile-nav="toggle"],
   [data-mobile-nav="files"],
-  [data-mobile-nav="file-upload"],
   [data-mobile-nav="fab"],
   [data-mobile-nav="hit"],
   [data-mobile-nav="session-log"],
@@ -391,10 +390,21 @@ const MOBILE_STYLE_MISC = `@media (max-width: 1023px) and (pointer: coarse) {
    width. No width term — the injection is armed on touch at every width, so
    a width arm here would hide the item on wide touch (the device class the
    injection exists for). */
+@media (pointer: coarse) {
+  [data-mobile-nav="delete-dialog-backdrop"] {
+    z-index: 1400 !important;
+  }
+  [data-mobile-nav="delete-dialog"],
+  [data-mobile-nav="delete-warning"] {
+    z-index: 1401 !important;
+  }
+}
+
 @media (pointer: fine), (pointer: none) {
   [data-mobile-nav="session-delete"],
   [data-mobile-nav="delete-dialog-backdrop"],
-  [data-mobile-nav="delete-dialog"] {
+  [data-mobile-nav="delete-dialog"],
+  [data-mobile-nav="delete-warning"] {
     display: none !important;
   }
 }
@@ -451,18 +461,10 @@ const MOBILE_STYLE_MISC = `@media (max-width: 1023px) and (pointer: coarse) {
      所以只藏按钮与锚点。**手机档相反、不能藏**：宿主按宽度折页签，⋯ 是放不下的第三方
      conversation.view 的唯一入口（手机档那条隐藏规则 2026-11-07 已删，页签行单行排，
      见 layout.css 手机档）。 */
-  header [class*="viewsMore"],
-  header [class*="viewsMoreAnchor"] {
-    display: none !important;
-  }
-
-  /* ② 设置弹层改成手机档的「顶边贴齐、整宽、内容高」sheet（owner 2026-10-29：
-     「手机端和设置界面是分开的，平板还是原生，也改造成手机一样」）。
-     原生的 800×800 居中模态在平板上离拇指太远；手机档的几何在 layout.css 的
-     移动块里（同一条家族谓词），这里只按粗指针补同样的几何与横向页签导航，
-     不动内容列。谓词与手机档完全一致：首孩子末孩子里有 button、且不是导航树 /
-     目录选择器 / 快捷键弹层。 */
-  [aria-modal="true"]:has(> :first-child > :last-child > button):not(:has([role="navigation"])):not(:has([class*="ZuhsRW"])):not([data-shortcut-modal="shortcuts"]) {
+  /* Settings modal sheet geometry — scoped to [data-shortcut-modal="settings"]
+     or modals containing the settings _navList so third-party dialogs with a
+     header button are never hijacked or have their title hidden. */
+  [aria-modal="true"]:is([data-shortcut-modal="settings"], :has([class*="_navList"])) {
     position: absolute !important;
     left: 8px !important;
     top: calc(var(--dsha-safe-area-inset-top, env(safe-area-inset-top, 0px)) + 12px) !important;
@@ -473,28 +475,21 @@ const MOBILE_STYLE_MISC = `@media (max-width: 1023px) and (pointer: coarse) {
     flex-direction: column !important;
     border-radius: 14px !important;
   }
-  /* ②″ 内容列可收缩（#259 ①，横屏设置拖不动、下半截被裁）：上面把 panel 改成纵向 flex 后，
-     内容列这个 flex item 的 min-height 默认 auto，不会缩到 panel 的 max-height 以下，
-     于是宿主内层 options（flex:1; min-height:0; overflow-y:auto）永远拿不到受限高度，
-     超出部分被 panel 的 overflow:hidden 裁掉。与手机档（layout.css 设置 sheet 内容列）同形。
-     max-height 仍用 100dvh：平板档不跑 syncStableViewportHeight，没有 --dsh-web-mobile-vh 可用；
-     sheet 顶边贴齐，键盘弹起时 dvh 变矮只是让内容区多滚一截，不会把 sheet 推走。 */
-  [aria-modal="true"]:has(> :first-child > :last-child > button):not(:has([role="navigation"])):not(:has([class*="ZuhsRW"])):not([data-shortcut-modal="shortcuts"]) > :last-child {
+  [aria-modal="true"]:is([data-shortcut-modal="settings"], :has([class*="_navList"])) > :last-child {
     flex: 1 1 auto;
     min-height: 0;
   }
-  [aria-modal="true"]:has(> :first-child > :last-child > button):not(:has([role="navigation"])):not(:has([class*="ZuhsRW"])):not([data-shortcut-modal="shortcuts"]) > :first-child {
+  [aria-modal="true"]:is([data-shortcut-modal="settings"], :has([class*="_navList"])) > :first-child {
     width: 100%;
     flex-direction: row !important;
     align-items: center;
     gap: 6px;
     padding: 10px 12px 8px;
   }
-  /* 手机档隐藏的是导航标题（整宽 sheet 上冗余）；横排后页签独占一行。 */
-  [aria-modal="true"]:has(> :first-child > :last-child > button):not(:has([role="navigation"])):not(:has([class*="ZuhsRW"])):not([data-shortcut-modal="shortcuts"]) > :first-child > :first-child {
+  [aria-modal="true"]:is([data-shortcut-modal="settings"], :has([class*="_navList"])) > :first-child > :first-child {
     display: none !important;
   }
-  [aria-modal="true"]:has(> :first-child > :last-child > button):not(:has([role="navigation"])):not(:has([class*="ZuhsRW"])):not([data-shortcut-modal="shortcuts"]) > :first-child [class*="_navList"] {
+  [aria-modal="true"]:is([data-shortcut-modal="settings"], :has([class*="_navList"])) > :first-child [class*="_navList"] {
     flex: 1 1 auto;
     min-width: 0;
     flex-direction: row !important;
@@ -503,7 +498,7 @@ const MOBILE_STYLE_MISC = `@media (max-width: 1023px) and (pointer: coarse) {
     gap: 6px;
     margin-right: 42px;
   }
-  [aria-modal="true"]:has(> :first-child > :last-child > button):not(:has([role="navigation"])):not(:has([class*="ZuhsRW"])):not([data-shortcut-modal="shortcuts"]) > :first-child [class*="_navCell"] {
+  [aria-modal="true"]:is([data-shortcut-modal="settings"], :has([class*="_navList"])) > :first-child [class*="_navCell"] {
     flex: 0 0 auto !important;
     white-space: nowrap !important;
     padding: 6px 8px !important;

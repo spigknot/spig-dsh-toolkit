@@ -28,14 +28,18 @@ const MOBILE_EN_LOCALE = {
   questionCollapse: 'Collapse answer',
   deleteSession: 'Delete session',
   deleteConfirmTitle: 'Delete session?',
-  deleteConfirmDesc: 'The complete log of “{title}” will be permanently removed. This cannot be undone.',
+  deleteConfirmDesc: 'The session “{title}” will be closed first. Its logs move to the physical trash (.sessions-trash) on the Host. They cannot be restored through the Archive interface and need manual recovery on the Host. This cannot be undone.',
   deleteConfirmYes: 'Delete',
   deleteConfirmNo: 'Cancel',
   deletePending: 'Deleting…',
   deleteErrorBusy: 'This session is running and could not be stopped. Try again later.',
   deleteErrorNotFound: 'The session does not exist or was already deleted.',
   deleteErrorResolve: 'Could not identify the session to delete. Please try again.',
+  deleteErrorProtected: 'This session is protected in the Safe and cannot be deleted. Unprotect it first, then try again.',
+  deleteErrorProtectionUnknown: 'Protection could not be verified, so nothing was deleted and the original logs are retained. Try again later.',
+  deleteErrorRecoveryRequired: 'Delete did not finish cleanly and the logs need manual recovery on the Host. Open the Host trash and recover them manually.',
   deleteErrorGeneric: 'Delete failed: {message}',
+  deletePartialWarning: 'Delete completed, but attention is required: {warnings} The logs are in the physical trash (.sessions-trash); verify them on the Host.',
 };
 
 const FILE_SHARE_NS = 'spigToolkit.mobile.fileShare';
@@ -78,6 +82,29 @@ const NATIVE_FILE_COPY = Object.freeze({
   saving: 'Preparing Save as. Choose a destination when ready.',
   shareLimit: 'System sharing is limited to 32 MiB. Use Download or Save as for larger files.',
   failed: 'File action failed: ',
+});
+
+const HOST_FILE_PICKER_COPY = Object.freeze({
+  title: 'Host files',
+  project: 'Project',
+  close: 'Close',
+  loading: 'Loading…',
+  empty: 'Nothing here.',
+  insert: 'Insert',
+  placeholder: 'File (insert) or absolute folder (navigate)…',
+  directoriesOnlyNote: 'On this host, listing outside the workspace shows folders only. Open a folder and use the field below for the filename.',
+  volumeRootHint: 'This is the volume root; there is no parent folder.',
+  projectVolumeRootHint: 'The project root is the volume root; there is no parent folder.',
+  fallbackHomeHint: 'Could not determine the project parent folder; opened the host home directory.',
+  unavailableEditor: 'Editor is unavailable in this session.',
+  copiedHint: 'Could not insert directly; copied path: ',
+  listFailedPrefix: 'Could not list ',
+  hostHomeLabel: 'the host home directory',
+  workspaceUnavailable: 'workspaceFiles service is unavailable on this host.',
+  queryFailed: 'Failed to query the host.',
+  datesPrefix: 'dates ',
+  buttonHint: 'Add files (hold for host files)',
+  desktopButtonHint: 'Browse host files',
 });
 
 /**

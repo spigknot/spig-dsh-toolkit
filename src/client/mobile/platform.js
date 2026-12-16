@@ -47,20 +47,45 @@ const TABLET_TOUCH_QUERY = '(min-width: 1024px) and (pointer: coarse)';
  */
 function installMobileEffect(ctx, label, install, query) {
   const q = query === undefined ? MOBILE_QUERY : query;
-  ctx.effect(() => {
+  let stopInner;
+  const stopEffect = ctx.effect(() => {
     const narrow = window.matchMedia(q);
     let cleanup;
+    let disposed = false;
+    // Capture-and-clear before running: a cleanup that throws (or re-enters
+    // via a flip) must never strand the opposite arm or run twice.
+    const runCleanup = () => {
+      if (typeof cleanup !== 'function') { cleanup = undefined; return; }
+      const run = cleanup;
+      cleanup = undefined;
+      try { run(); } catch (e) { /* best-effort teardown; re-arm/dispose continues */ }
+    };
     const arm = () => {
-      if (cleanup) cleanup();
-      cleanup = narrow.matches ? install(narrow) : undefined;
+      if (disposed) return;
+      runCleanup();
+      if (disposed) return;
+      if (!narrow.matches) return;
+      const next = install(narrow);
+      cleanup = typeof next === 'function' ? next : undefined;
     };
     arm();
     narrow.addEventListener('change', arm);
-    return () => {
+    const dispose = () => {
+      if (disposed) return;
+      disposed = true;
       narrow.removeEventListener('change', arm);
-      if (cleanup) cleanup();
+      runCleanup();
     };
+    stopInner = dispose;
+    return dispose;
   }, label);
+  return () => {
+    if (typeof stopEffect === 'function') {
+      stopEffect();
+    } else if (typeof stopInner === 'function') {
+      stopInner();
+    }
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -248,6 +273,11 @@ function openDrawerAfterKeyboard(open) {
   drawerOpenState.cancelPending = cancel;
   if (window.visualViewport) window.visualViewport.addEventListener('resize', onResize);
   window.addEventListener('resize', onResize);
+}
+
+/** Cancel any pending post-keyboard drawer open (timers and resize listeners). */
+function cancelPendingDrawerOpen() {
+  drawerOpenState.cancelPending?.();
 }
 
 // ---------------------------------------------------------------------------

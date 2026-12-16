@@ -151,11 +151,13 @@ const MOBILE_STYLE_LAYOUT = `
     white-space: nowrap !important;
   }
 
-  [data-phase] [role="tooltip"] {
-    display: none !important;
-    visibility: hidden !important;
-    opacity: 0 !important;
-    pointer-events: none !important;
+  @media (hover: none) {
+    [data-phase] [role="tooltip"]:not([data-open-on-click]):not(:has(a, button, input)) {
+      display: none !important;
+      visibility: hidden !important;
+      opacity: 0 !important;
+      pointer-events: none !important;
+    }
   }
 
   [data-phase]
@@ -187,11 +189,9 @@ const MOBILE_STYLE_LAYOUT = `
     min-width: 0;
   }
 
-  [data-phase] [class*="_scroll"]:not([class*="_scrollBody"]) img {
-    width: auto !important;
+  [data-phase] [class*="_scroll"]:not([class*="_scrollBody"]) img:not([data-tool-view] img):not([data-slot] img) {
     max-width: 100% !important;
-    height: auto !important;
-
+    height: auto;
     max-height: 220px !important;
     max-height: min(40dvh, 220px) !important;
   }
@@ -414,7 +414,7 @@ const MOBILE_STYLE_LAYOUT = `
     margin-left: 0;
   }
 
-  [class*="_trailing"] > [class*="_primary"] {
+  [data-composer-card] [class*="_trailing"] > [class*="_primary"] {
     box-sizing: border-box !important;
     width: 28px !important;
     min-width: 28px !important;
@@ -423,7 +423,7 @@ const MOBILE_STYLE_LAYOUT = `
     padding: 0 !important;
     border-radius: 50% !important;
   }
-  [class*="_trailing"] > [class*="_primary"] svg {
+  [data-composer-card] [class*="_trailing"] > [class*="_primary"] svg {
     width: 16px !important;
     height: 16px !important;
   }
@@ -611,18 +611,34 @@ const MOBILE_STYLE_LAYOUT = `
     padding: 0 !important;
     gap: 0 !important;
   }
-  [data-mobile-nav="frame"] [data-phase] header:has([class*="_headerLeading"]) [data-slot="conversation.header.leading"] {
+  [data-mobile-nav="frame"] [data-phase] header:has([class*="_headerLeading"]) [data-slot="conversation.header.leading"] button[aria-label*="sidebar" i] {
     display: none !important;
   }
 
   [data-mobile-nav="frame"] [data-phase] header:has([class*="_headerLeading"]) [class*="_titleRow"] {
     box-sizing: border-box !important;
     padding-left: max(0px, calc(var(--dsh-frame-leading-clearance, 42px) - 20px)) !important;
+    padding-right: 48px !important;
   }
 
-  [data-mobile-nav="frame"] [data-phase] header:has([class*="_headerLeading"]) [class*="_titleRow"] > [class*="_headerCorner"],
+  /* Header utilities stay reachable generically: host search/menu and
+     third-party actions may live here, so never hide the area wholesale.
+     Compact flex row that shrinks/scrolls instead of wrapping. */
+  [data-mobile-nav="frame"] [data-phase] header:has([class*="_headerLeading"]) [class*="_titleRow"] > [class*="_headerCorner"] {
+    display: flex !important;
+    align-items: center;
+    flex: 0 0 auto;
+    min-width: 0;
+  }
   [data-mobile-nav="frame"] [data-phase] header:has([class*="_headerLeading"]) [class*="_headerUtilities"] {
-    display: none !important;
+    display: flex !important;
+    align-items: center;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    margin-left: auto;
+    gap: 4px;
+    overflow-x: auto;
   }
 
   [data-mobile-nav="frame"] [data-phase] header:has([class*="_headerLeading"]) [data-mobile-nav="toggle"] {
@@ -655,7 +671,7 @@ const MOBILE_STYLE_LAYOUT = `
     min-width: 0 !important;
     min-height: 40px !important;
     padding-right: 0 !important;
-    margin-right: 46px !important;
+    margin-right: 0 !important;
     gap: 0 4px !important;
     justify-content: flex-start !important;
     align-items: center !important;
@@ -802,7 +818,7 @@ const MOBILE_STYLE_LAYOUT = `
     scroll-snap-align: start;
   }
 
-  [data-mobile-nav="frame"] [data-phase] header:has(> *) {
+  [data-mobile-nav="frame"] [data-phase] header:has([class*="_headerLeading"]):has(> *) {
     min-height: 0 !important;
     grid-template-rows: minmax(36px, auto) minmax(32px, auto) !important;
   }
@@ -959,10 +975,10 @@ const MOBILE_STYLE_LAYOUT = `
       left: 3px !important;
     }
 
-    [data-mobile-nav="frame"] [data-phase] header:has([class*="_headerLeading"]) [class*="_headerActions"] div:has(> button[class*="_trigger"] > [class*="_count"]) {
+    [data-mobile-nav="frame"] [data-phase] header:has([class*="_headerLeading"]) [class*="_headerActions"] div:has(> :is(button[class*="_trigger"][aria-haspopup="tree"], [data-team-action] > button[class*="_trigger"]) > [class*="_count"]) {
       order: 9 !important;
     }
-    [data-mobile-nav="frame"] [data-phase] header:has([class*="_headerLeading"]) [class*="_headerActions"] button[class*="_trigger"] > [class*="_count"] {
+    [data-mobile-nav="frame"] [data-phase] header:has([class*="_headerLeading"]) [class*="_headerActions"] :is(button[class*="_trigger"][aria-haspopup="tree"], [data-team-action] > button[class*="_trigger"]) > [class*="_count"] {
       display: none !important;
     }
 
@@ -1006,7 +1022,7 @@ const MOBILE_STYLE_LAYOUT = `
       padding-top: 0 !important;
       align-self: flex-end !important;
     }
-    [data-mobile-nav="frame"] [data-phase] header:has(> *) {
+    [data-mobile-nav="frame"] [data-phase] header:has([class*="_headerLeading"]):has(> *) {
       grid-template-rows: minmax(36px, auto) minmax(26px, auto) !important;
     }
     [data-mobile-nav="frame"] [data-phase] header:has([class*="_headerLeading"]) [role="tab"] {
@@ -1015,7 +1031,7 @@ const MOBILE_STYLE_LAYOUT = `
   }
 
   @media (max-height: 480px) and (orientation: landscape) {
-    [data-mobile-nav="frame"] [data-phase] header:has(> *) {
+    [data-mobile-nav="frame"] [data-phase] header:has([class*="_headerLeading"]):has(> *) {
       grid-template-rows: minmax(36px, auto) minmax(24px, auto) !important;
     }
     [data-mobile-nav="frame"] [data-phase] header:has([class*="_headerLeading"]) [role="tab"] {
@@ -1034,7 +1050,7 @@ const MOBILE_STYLE_LAYOUT = `
   }
 
   @media (orientation: landscape) {
-    [data-mobile-nav="frame"][data-mobile-nav-composer-tight] [class*="_composerSeat"] [data-composer-dock] {
+    [data-mobile-nav="frame"][data-mobile-nav-composer-tight] [class*="_composerSeat"] [data-composer-dock] [data-mobile-nav="stats"] {
       display: none !important;
     }
   }
@@ -1070,22 +1086,22 @@ const MOBILE_STYLE_LAYOUT = `
   [data-mobile-nav="frame"] [data-phase] [data-composer-dock] [data-composer-stat] [class*="_pill"] {
     padding-left: 0 !important;
   }
-  [data-mobile-nav="frame"] [data-phase] [data-composer-dock] > :not([data-mobile-nav]):not(:has([data-composer-stat])):has(circle[stroke-dasharray]) {
+  [data-mobile-nav="frame"] [data-phase] [data-composer-dock] > [data-mobile-nav="stats-ring"] {
     flex: 0 0 auto !important;
     margin-left: auto !important;
   }
-  [data-mobile-nav="frame"] [data-phase] [data-composer-dock] > :not([data-mobile-nav]):not(:has([data-composer-stat])):has(circle[stroke-dasharray]) button {
+  [data-mobile-nav="frame"] [data-phase] [data-composer-dock] > [data-mobile-nav="stats-ring"] button {
     padding: 0 !important;
     gap: 0 !important;
     position: relative !important;
   }
 
-  [data-mobile-nav="frame"] [data-phase] [data-composer-dock] > :not([data-mobile-nav]):not(:has([data-composer-stat])):has(circle[stroke-dasharray]) button::after {
+  [data-mobile-nav="frame"] [data-phase] [data-composer-dock] > [data-mobile-nav="stats-ring"] button::after {
     content: "";
     position: absolute;
     inset: -8px -6px;
   }
-  [data-mobile-nav="frame"] [data-phase] [data-composer-dock] > :not([data-mobile-nav]):not(:has([data-composer-stat])):has(circle[stroke-dasharray]) button > span {
+  [data-mobile-nav="frame"] [data-phase] [data-composer-dock] > [data-mobile-nav="stats-ring"] button > span {
     display: none !important;
   }
 
@@ -1111,7 +1127,7 @@ const MOBILE_STYLE_LAYOUT = `
   }
 
   @media (min-width: 768px) {
-    [aria-modal="true"]:is([data-shortcut-modal="settings"], :has(> :first-child > :last-child > button + button)):not(:has([role="navigation"])):not(:has([class*="ZuhsRW"])):not([data-shortcut-modal="shortcuts"]) {
+    [aria-modal="true"]:is([data-shortcut-modal="settings"], :has([class*="_navList"])):not([data-shortcut-modal="shortcuts"]) {
       position: absolute !important;
       left: 8px !important;
 
@@ -1157,7 +1173,7 @@ const MOBILE_STYLE_LAYOUT = `
     animation: dsh-web-mobile-fade .18s var(--ds-ease-out, ease-in-out);
   }
   @media (prefers-reduced-motion: reduce) {
-    [aria-modal="true"]:is([data-shortcut-modal="settings"], :has(> :first-child > :last-child > button + button)):not(:has([role="navigation"])):not(:has([class*="ZuhsRW"])):not([data-shortcut-modal="shortcuts"]),
+    [aria-modal="true"]:is([data-shortcut-modal="settings"], :has([class*="_navList"])):not([data-shortcut-modal="shortcuts"]),
     :has(> [aria-modal="true"][data-shortcut-modal="settings"]) > [class*="_mask"] {
       animation: none !important;
     }
@@ -1167,7 +1183,7 @@ const MOBILE_STYLE_LAYOUT = `
     max-width: calc(100vw - 32px);
   }
 
-  div[role="dialog"][aria-modal="true"]:has(> :first-child > img) {
+  div[role="dialog"][aria-modal="true"][data-mobile-nav="image-lightbox"] {
     left: 0 !important;
     right: 0 !important;
     width: auto !important;
@@ -1178,19 +1194,19 @@ const MOBILE_STYLE_LAYOUT = `
   }
   @media (min-width: 768px) {
 
-    [aria-modal="true"]:is([data-shortcut-modal="settings"], :has(> :first-child > :last-child > button + button)):not(:has([role="navigation"])):not(:has([class*="ZuhsRW"])):not([data-shortcut-modal="shortcuts"]) > :first-child {
+    [aria-modal="true"]:is([data-shortcut-modal="settings"], :has([class*="_navList"])):not([data-shortcut-modal="shortcuts"]) > :first-child {
       width: 100%;
       flex-direction: row !important;
       align-items: center;
       gap: 6px;
       padding: 10px 12px 8px;
     }
-    [aria-modal="true"]:is([data-shortcut-modal="settings"], :has(> :first-child > :last-child > button + button)):not(:has([role="navigation"])):not(:has([class*="ZuhsRW"])):not([data-shortcut-modal="shortcuts"]) > :first-child > :first-child {
+    [aria-modal="true"]:is([data-shortcut-modal="settings"], :has([class*="_navList"])):not([data-shortcut-modal="shortcuts"]) > :first-child > :first-child {
       display: none !important;
     }
   }
 
-  [aria-modal="true"]:is([data-shortcut-modal="settings"], :has(> :first-child > :last-child > button + button)):not(:has([role="navigation"])):not(:has([class*="ZuhsRW"])):not([data-shortcut-modal="shortcuts"]) > :first-child [class*="_navList"] {
+  [aria-modal="true"]:is([data-shortcut-modal="settings"], :has([class*="_navList"])):not([data-shortcut-modal="shortcuts"]) > :first-child [class*="_navList"] {
     flex: 1 1 auto;
     min-width: 0;
     flex-direction: row !important;
@@ -1203,18 +1219,18 @@ const MOBILE_STYLE_LAYOUT = `
     -webkit-overflow-scrolling: touch;
   }
 
-  [aria-modal="true"]:is([data-shortcut-modal="settings"], :has(> :first-child > :last-child > button + button)):not(:has([role="navigation"])):not(:has([class*="ZuhsRW"])):not([data-shortcut-modal="shortcuts"]) > :first-child [class*="_navList"]::-webkit-scrollbar {
+  [aria-modal="true"]:is([data-shortcut-modal="settings"], :has([class*="_navList"])):not([data-shortcut-modal="shortcuts"]) > :first-child [class*="_navList"]::-webkit-scrollbar {
     height: 2px !important;
   }
-  [aria-modal="true"]:is([data-shortcut-modal="settings"], :has(> :first-child > :last-child > button + button)):not(:has([role="navigation"])):not(:has([class*="ZuhsRW"])):not([data-shortcut-modal="shortcuts"]) > :first-child [class*="_navList"]::-webkit-scrollbar-thumb {
+  [aria-modal="true"]:is([data-shortcut-modal="settings"], :has([class*="_navList"])):not([data-shortcut-modal="shortcuts"]) > :first-child [class*="_navList"]::-webkit-scrollbar-thumb {
     background: var(--dsw-alias-border-l2, rgba(0, 0, 0, .22)) !important;
     border-radius: 1px !important;
   }
-  [aria-modal="true"]:is([data-shortcut-modal="settings"], :has(> :first-child > :last-child > button + button)):not(:has([role="navigation"])):not(:has([class*="ZuhsRW"])):not([data-shortcut-modal="shortcuts"]) > :first-child [class*="_navList"]::-webkit-scrollbar-track {
+  [aria-modal="true"]:is([data-shortcut-modal="settings"], :has([class*="_navList"])):not([data-shortcut-modal="shortcuts"]) > :first-child [class*="_navList"]::-webkit-scrollbar-track {
     background: transparent !important;
   }
 
-  [aria-modal="true"]:is([data-shortcut-modal="settings"], :has(> :first-child > :last-child > button + button)):not(:has([role="navigation"])):not(:has([class*="ZuhsRW"])):not([data-shortcut-modal="shortcuts"]) > :first-child [class*="_navCell"] {
+  [aria-modal="true"]:is([data-shortcut-modal="settings"], :has([class*="_navList"])):not([data-shortcut-modal="shortcuts"]) > :first-child [class*="_navCell"] {
     flex: 0 0 auto !important;
     white-space: nowrap !important;
     padding: 6px 8px !important;
@@ -1222,13 +1238,13 @@ const MOBILE_STYLE_LAYOUT = `
     font-size: 13px !important;
     justify-content: flex-start !important;
   }
-  [aria-modal="true"]:is([data-shortcut-modal="settings"], :has(> :first-child > :last-child > button + button)):not(:has([role="navigation"])):not(:has([class*="ZuhsRW"])):not([data-shortcut-modal="shortcuts"]) > :first-child [class*="_navCell"] svg {
+  [aria-modal="true"]:is([data-shortcut-modal="settings"], :has([class*="_navList"])):not([data-shortcut-modal="shortcuts"]) > :first-child [class*="_navCell"] svg {
     width: 14px !important;
     height: 14px !important;
     flex: none !important;
   }
 
-  [aria-modal="true"][data-shortcut-modal="settings"] [data-slot="settings.action"] {
+  [aria-modal="true"][data-shortcut-modal="settings"] [data-slot="settings.action"] button:is([aria-label*="config" i], [aria-label*="file" i]) {
     display: none !important;
   }
 
@@ -1255,11 +1271,11 @@ const MOBILE_STYLE_LAYOUT = `
     min-height: 0;
   }
 
-  [aria-modal="true"]:is([data-shortcut-modal="settings"], :has(> :first-child > :last-child > button + button)):not(:has([role="navigation"])):not(:has([class*="ZuhsRW"])):not([data-shortcut-modal="shortcuts"]) > :last-child {
+  [aria-modal="true"]:is([data-shortcut-modal="settings"], :has([class*="_navList"])):not([data-shortcut-modal="shortcuts"]) > :last-child {
     flex: 1 1 auto;
     min-height: 0;
   }
-  [aria-modal="true"]:is([data-shortcut-modal="settings"], :has(> :first-child > :last-child > button + button)):not(:has([role="navigation"])):not(:has([class*="ZuhsRW"])):not([data-shortcut-modal="shortcuts"]) > :last-child > :last-child {
+  [aria-modal="true"]:is([data-shortcut-modal="settings"], :has([class*="_navList"])):not([data-shortcut-modal="shortcuts"]) > :last-child > :last-child {
     padding: 0 12px 24px;
   }
 
@@ -1278,11 +1294,6 @@ const MOBILE_STYLE_LAYOUT = `
     animation: none !important;
   }
 
-  @media (max-width: 767px) {
-    [aria-modal="true"][data-shortcut-modal="shortcuts"] [class*="_searchRow"] {
-      display: none !important;
-    }
-  }
 
   :has(> [aria-modal="true"][data-shortcut-modal="shortcuts"]) > [class*="_mask"]::after {
     animation: none !important;
@@ -1305,9 +1316,9 @@ const MOBILE_STYLE_LAYOUT = `
 
     z-index: 1;
   }
-  li[data-plugin-package] :is(button:not([class*="_cardOpen"]), a, input),
-  li[data-plugin-row] :is(button:not([class*="_rowOpen"]), a, input),
-  li[data-plugin-item] :is(button:not([class*="_cardOpen"]), a, input) {
+  li[data-plugin-package] :is(button:not([class*="_cardOpen"]), a, input, select, textarea, label, summary, [role="switch"], [role="button"], [role="tab"], [role="checkbox"]),
+  li[data-plugin-row] :is(button:not([class*="_rowOpen"]), a, input, select, textarea, label, summary, [role="switch"], [role="button"], [role="tab"], [role="checkbox"]),
+  li[data-plugin-item] :is(button:not([class*="_cardOpen"]), a, input, select, textarea, label, summary, [role="switch"], [role="button"], [role="tab"], [role="checkbox"]) {
     position: relative;
 
     z-index: 2;
@@ -1345,7 +1356,7 @@ const MOBILE_STYLE_LAYOUT = `
     to { opacity: .72; transform: translateX(100%); }
   }
 
-  [data-mobile-nav="frame"] [class*="scrollBody"] [class*="_scroll"]:not([class*="scrollBody"]) > * {
+  [data-mobile-nav="frame"] [class*="scrollBody"] [class*="_scroll"]:not([class*="scrollBody"]) > :not([data-chat-flow-kind="turn-tail"]):not(:has([aria-expanded="true"], [role="menu"], [role="dialog"])) {
     content-visibility: auto;
     contain-intrinsic-size: auto 320px;
   }
@@ -1631,7 +1642,7 @@ const MOBILE_STYLE_LAYOUT = `
       min-height: 30px !important;
     }
     [data-phase] [class*="_card"]:has(textarea, [data-composer-input]) [class*="_row"]:has([class*="_trailing"]) > [class*="_trailing"] > [class*="_primary"],
-    [class*="_trailing"] > [class*="_primary"] {
+    [data-composer-card] [class*="_trailing"] > [class*="_primary"] {
       width: 30px !important;
       min-width: 30px !important;
       height: 30px !important;
@@ -1650,7 +1661,7 @@ const MOBILE_STYLE_LAYOUT = `
 
     [data-phase] [class*="_card"]:has(textarea, [data-composer-input]) [class*="_row"]:has([class*="_trailing"]) [class*="_add"] svg,
     [data-phase] [class*="_card"]:has(textarea, [data-composer-input]) [class*="_row"]:has([class*="_trailing"]) > [class*="_trailing"] > [class*="_primary"] svg,
-    [class*="_trailing"] > [class*="_primary"] svg,
+    [data-composer-card] [class*="_trailing"] > [class*="_primary"] svg,
     [data-mobile-nav="frame"] [data-phase] [data-composer-card] [data-mobile-nav="file-upload"] svg {
       width: 18px !important;
       height: 18px !important;

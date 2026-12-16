@@ -76,11 +76,10 @@ describe('Mobile component — self-sufficiency & modularity', () => {
     }
   });
 
-  it('enforces Exclusion (a): no host auth gate on delete-session and no webServer.port filter on compression', () => {
+  it('delegates deletion to authenticated Fetch without an HTTP prototype patch', () => {
     const runtimeSrc = readFileSync(join(ROOT, 'src', 'components', 'mobile', 'runtime.js'), 'utf8');
-    const compressSrc = readFileSync(join(ROOT, 'src', 'components', 'mobile', 'compress.js'), 'utf8');
     assert.equal(runtimeSrc.includes('requestRejection'), false, 'runtime.js must not call connection.requestRejection');
-    assert.equal(compressSrc.includes('webServer.port'), false, 'compress.js must not filter by webServer.port');
+    assert.match(runtimeSrc, /connection\.fetch\.register/);
   });
 
   it('enforces Exclusion (b): zero footer gear / quick-settings code or CSS anywhere in Mobile', () => {
@@ -165,6 +164,9 @@ describe('Mobile component — self-sufficiency & modularity', () => {
 
       const aloneRegistry = createComponentRegistry([mobileComponent]);
       const ctx2 = new Context();
+      // Confirmed-empty inventory: Mobile is exclusive (legacy dsh-web-mobile),
+      // so it mounts only on a confirmed inventory.
+      ctx2.reflect.provide('pluginManager', { listPlugins: async () => [] });
       const store2 = new ComponentStateStore({
         filePath: join(dir, 'alone.json'),
         defaults: aloneRegistry.defaults(),

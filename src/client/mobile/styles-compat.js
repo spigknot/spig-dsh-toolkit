@@ -576,9 +576,9 @@ const MOBILE_STYLE_COMPAT = `@media (max-width: 1023px) and (pointer: coarse) {
      until: 宠物插件提供「背景 inert 时自行收起」的接缝，或稳定暴露一个语义标记——届时合并本块
      test: tests/pet-overlay.test.ts
   */
-  body:has([aria-modal="true"]) .dsh-pet-root,
+  body:has([aria-modal="true"]:not([class*="_sidebarCol"] *)) .dsh-pet-root,
   body:has([data-sidebar-right-open][data-sidebar-right-panel="fullscreen"]) .dsh-pet-root,
-  body:has([aria-modal="true"]) > [class*="_float"]:has([class*="_sprite"][role="button"]),
+  body:has([aria-modal="true"]:not([class*="_sidebarCol"] *)) > [class*="_float"]:has([class*="_sprite"][role="button"]),
   body:has([data-sidebar-right-open][data-sidebar-right-panel="fullscreen"])
     > [class*="_float"]:has([class*="_sprite"][role="button"]) {
     display: none !important;
@@ -635,27 +635,23 @@ const MOBILE_STYLE_COMPAT = `@media (max-width: 1023px) and (pointer: coarse) {
     width: 0 !important;
     height: 0 !important;
   }
-  [data-mobile-nav="stats"] > * {
+  [data-mobile-nav="stats"] > :not(style):not(script):not(template):not(link):not(noscript):not(dialog):not([data-mobile-nav="stats-tps-reserve"]) {
     display: flex !important;
     flex-flow: row nowrap !important;
     align-items: center !important;
     white-space: nowrap !important;
     padding: 0 !important;
   }
-  /* 第一组（轮次·步数·tok/s）保持完整。 */
-  [data-mobile-nav="stats"] > *:first-child {
+  /* Keep the first visible metric group intact; shrink subsequent visible groups
+     (never relying on :last-child, which breaks when plugins portal a 3rd pill
+     or stats-tps-reserve is appended). */
+  [data-mobile-nav="stats"] > :first-child:not(style):not(script):not(template):not(link):not(noscript):not(dialog):not([data-mobile-nav="stats-tps-reserve"]) {
     flex: 0 0 auto !important;
     width: max-content !important;
     min-width: max-content !important;
     max-width: none !important;
   }
-  /* 最后一组（tok 总量·缓存命中）吃掉剩余宽度，末尾省略号。
-     2026-09-23 第二版修正：第一版把整组改成 display:block + 子元素 inline，
-     结果药丸里的图标变成 inline、基线对齐错位（店主："图标都出现位移"）。
-     这版保持 flex 对齐，只让药丸**内部的文字 span** 收缩 + 出省略号；
-     图标 svg 固定不缩。另外把两组药丸的左右内边距压到 6px、组间距压到 4px，
-     抠出来的宽度全部让给第二组（实测它原本只分到 76px 而需要 156px）。 */
-  [data-mobile-nav="stats"] > *:last-child {
+  [data-mobile-nav="stats"] > :not(:first-child):not(style):not(script):not(template):not(link):not(noscript):not(dialog):not([data-mobile-nav="stats-tps-reserve"]) {
     display: flex !important;
     align-items: center !important;
     flex: 0 1 auto !important;
@@ -663,19 +659,23 @@ const MOBILE_STYLE_COMPAT = `@media (max-width: 1023px) and (pointer: coarse) {
     min-width: 0 !important;
     max-width: none !important;
     overflow: hidden !important;
-    margin-right: 0 !important;
   }
-  [data-mobile-nav="stats"] > *:last-child > * {
+  [data-mobile-nav="stats"] > :not(:first-child):not(style):not(script):not(template):not(link):not(noscript):not(dialog):not([data-mobile-nav="stats-tps-reserve"]) > :not(style):not(script):not(template):not(link):not(noscript):not(dialog) {
     display: flex !important;
     align-items: center !important;
     min-width: 0 !important;
     max-width: 100% !important;
     overflow: hidden !important;
   }
-  [data-mobile-nav="stats"] > *:last-child svg {
+  [data-mobile-nav="stats"] style,
+  [data-mobile-nav="stats"] script,
+  [data-mobile-nav="stats"] template {
+    display: none !important;
+  }
+  [data-mobile-nav="stats"] > :not(:first-child):not([data-mobile-nav="stats-tps-reserve"]) svg {
     flex: 0 0 auto !important;
   }
-  [data-mobile-nav="stats"] > *:last-child span {
+  [data-mobile-nav="stats"] > :not(:first-child):not([data-mobile-nav="stats-tps-reserve"]) span {
     flex: 0 1 auto !important;
     min-width: 0 !important;
     overflow: hidden !important;
@@ -990,47 +990,46 @@ const MOBILE_STYLE_COMPAT = `@media (max-width: 1023px) and (pointer: coarse) {
   padding: 2px 4px 16px !important;
   }
 
-  /* ===== 已安装列表：路径单行截断 ===== */
-  [class*="irow"]:not([class*="irowActions"]):not([class*="irowTrailing"]) > div > [class*="spec"] {
+  /* ===== Installed list: scoped to market / settings modal ===== */
+  :is([data-dsh-market-root], [data-shortcut-modal="settings"]) [class*="_irow"]:not([class*="_irowActions"]):not([class*="_irowTrailing"]) > div > [class*="_spec"] {
   white-space: nowrap !important;
   overflow: hidden !important;
   text-overflow: ellipsis !important;
   max-width: 100% !important;
   font-size: 12px !important;
   }
-  [class*="irow"]:not([class*="irowActions"]):not([class*="irowTrailing"]) > div > [class*="nm"] {
+  :is([data-dsh-market-root], [data-shortcut-modal="settings"]) [class*="_irow"]:not([class*="_irowActions"]):not([class*="_irowTrailing"]) > div > [class*="_nm"] {
   white-space: nowrap !important;
   overflow: hidden !important;
   text-overflow: ellipsis !important;
   max-width: 100% !important;
   }
-  /* ===== 已安装列表：手机端纵向重排 ===== */
-  [class*="irow"]:not([class*="irowActions"]):not([class*="irowTrailing"]) {
+  :is([data-dsh-market-root], [data-shortcut-modal="settings"]) [class*="_irow"]:not([class*="_irowActions"]):not([class*="_irowTrailing"]) {
     flex-wrap: wrap !important;
     align-items: center !important;
     gap: 4px 10px !important;
   }
-  [class*="irow"]:not([class*="irowActions"]):not([class*="irowTrailing"]) > div:first-child {
+  :is([data-dsh-market-root], [data-shortcut-modal="settings"]) [class*="_irow"]:not([class*="_irowActions"]):not([class*="_irowTrailing"]) > div:first-child {
     flex: 1 1 100% !important;
     max-width: 100% !important;
     min-width: 0 !important;
   }
-  [class*="irow"]:not([class*="irowActions"]):not([class*="irowTrailing"]) > [class*="grow"] {
+  :is([data-dsh-market-root], [data-shortcut-modal="settings"]) [class*="_irow"]:not([class*="_irowActions"]):not([class*="_irowTrailing"]) > [class*="grow"] {
     flex: 1 1 auto !important;
   }
-  [class*="irow"]:not([class*="irowActions"]):not([class*="irowTrailing"]) > button {
+  :is([data-dsh-market-root], [data-shortcut-modal="settings"]) [class*="_irow"]:not([class*="_irowActions"]):not([class*="_irowTrailing"]) > button {
     flex: 0 0 auto !important;
   }
-  [class*="irow"]:not([class*="irowActions"]):not([class*="irowTrailing"]) > button[class*="switch"] {
+  :is([data-dsh-market-root], [data-shortcut-modal="settings"]) [class*="_irow"]:not([class*="_irowActions"]):not([class*="_irowTrailing"]) > button[class*="switch"] {
     order: 3 !important;
   }
-  [class*="irow"]:not([class*="irowActions"]):not([class*="irowTrailing"]) > button:not([class*="switch"]) {
+  :is([data-dsh-market-root], [data-shortcut-modal="settings"]) [class*="_irow"]:not([class*="_irowActions"]):not([class*="_irowTrailing"]) > button:not([class*="switch"]) {
     order: 2 !important;
   }
-  [class*="irow"]:not([class*="irowActions"]):not([class*="irowTrailing"]) > [class*="owner"] {
+  :is([data-dsh-market-root], [data-shortcut-modal="settings"]) [class*="_irow"]:not([class*="_irowActions"]):not([class*="_irowTrailing"]) > [class*="owner"] {
     order: 1 !important;
   }
-  [class*="irow"]:not([class*="irowActions"]):not([class*="irowTrailing"]) > [class*="grow"] {
+  :is([data-dsh-market-root], [data-shortcut-modal="settings"]) [class*="_irow"]:not([class*="_irowActions"]):not([class*="_irowTrailing"]) > [class*="grow"] {
     order: 0 !important;
   }
   /* ===== 市场卡片图片容器：横向滚动 ===== */
@@ -1179,7 +1178,8 @@ const MOBILE_STYLE_COMPAT = `@media (max-width: 1023px) and (pointer: coarse) {
     display: flex;
     align-items: center;
   }
-  [data-files-body] li[data-files-entry="file"]:has(> [data-mobile-nav="file-share-row"]) > button:first-child {
+  [data-files-body] li[data-files-entry="file"]:has(> [data-mobile-nav="file-share-row"]) > button:first-child,
+  [data-files-body] li[data-files-entry="file"]:has(> [data-mobile-nav="file-share-row"]) > div:first-child {
     flex: 1 1 auto;
     min-width: 0;
   }

@@ -46,7 +46,7 @@
  * @returns {Function} disposer
  */
 function gestureGateMobileEffect(start, query) {
-  const q = query || (typeof MOBILE_QUERY !== 'undefined' ? MOBILE_QUERY : '(max-width: 1023px)');
+  const q = query || (typeof MOBILE_QUERY !== 'undefined' ? MOBILE_QUERY : '(max-width: 1023px) and (pointer: coarse)');
   let cleanup = null;
   let mq = null;
   let disposed = false;
@@ -54,7 +54,7 @@ function gestureGateMobileEffect(start, query) {
     if (cleanup !== null) {
       const run = cleanup;
       cleanup = null;
-      run();
+      try { run(); } catch (e) { /* a throwing cleanup must not strand the flip */ }
     }
     if (disposed) return;
     if (mq !== null && !mq.matches) return;
@@ -69,12 +69,13 @@ function gestureGateMobileEffect(start, query) {
     arm();
   }
   return () => {
+    if (disposed) return;
     disposed = true;
     if (mq !== null) mq.removeEventListener('change', arm);
     if (cleanup !== null) {
       const run = cleanup;
       cleanup = null;
-      run();
+      try { run(); } catch (e) { /* best-effort teardown */ }
     }
   };
 }
@@ -510,12 +511,42 @@ function createSidebarSwipeCore(opts) {
   const floatingWidgetYields = (event) =>
     event.target instanceof Element && findFloatingWidget(event.target) !== null;
 
+  const savedDrawerStyles = new WeakMap();
+  const captureDrawerProp = (el, prop) => {
+    let map = savedDrawerStyles.get(el);
+    if (!map) {
+      map = new Map();
+      savedDrawerStyles.set(el, map);
+    }
+    if (!map.has(prop)) {
+      map.set(prop, {
+        value: el.style.getPropertyValue(prop),
+        priority: el.style.getPropertyPriority(prop),
+      });
+    }
+  };
+  const restoreDrawerProp = (el, prop) => {
+    const map = savedDrawerStyles.get(el);
+    const prev = map?.get(prop);
+    if (prev === undefined) return;
+    map.delete(prop);
+    if (prev.value !== '') {
+      el.style.setProperty(prop, prev.value, prev.priority);
+    } else {
+      el.style.removeProperty(prop);
+    }
+  };
+  const setDrawerProp = (el, prop, value, priority) => {
+    captureDrawerProp(el, prop);
+    el.style.setProperty(prop, value, priority);
+  };
+
   const revealDrawerContent = () => {
     if (!cvDeferred) return;
     cvDeferred = false;
-    if (followDrawer !== null) followDrawer.style.removeProperty('content-visibility');
+    if (followDrawer !== null) restoreDrawerProp(followDrawer, 'content-visibility');
     const el = findDrawer();
-    if (el !== null && el !== followDrawer) el.style.removeProperty('content-visibility');
+    if (el !== null && el !== followDrawer) restoreDrawerProp(el, 'content-visibility');
   };
 
   const startFollow = () => {
@@ -541,14 +572,15 @@ function createSidebarSwipeCore(opts) {
     }
     followDrawer = drawer;
     followEngaged = true;
-    drawer.style.setProperty('transition', 'none', 'important');
+    setDrawerProp(drawer, 'transition', 'none', 'important');
     const pinned = followOpenTransform(0.0001, strokeRtl);
-    drawer.style.setProperty(
+    setDrawerProp(
+      drawer,
       'transform',
       pinned !== null ? pinned : 'translateX(-' + SIDEBAR_SWIPE_CLOSED_SLOT_PCT + '%)',
       'important',
     );
-    drawer.style.setProperty('content-visibility', 'hidden', 'important');
+    setDrawerProp(drawer, 'content-visibility', 'hidden', 'important');
     cvDeferred = true;
     openFollowArmed = true;
     releaseTextFocus();
@@ -574,7 +606,8 @@ function createSidebarSwipeCore(opts) {
       const value = followOpenTransform(dx, strokeRtl);
       if (value === null) {
         if (followDrawer !== null) {
-          followDrawer.style.setProperty(
+          setDrawerProp(
+            followDrawer,
             'transform',
             'translateX(-' + SIDEBAR_SWIPE_CLOSED_SLOT_PCT + '%)',
             'important',
@@ -582,28 +615,28 @@ function createSidebarSwipeCore(opts) {
         }
         return;
       }
-      if (followDrawer !== null) followDrawer.style.setProperty('transform', value, 'important');
+      if (followDrawer !== null) setDrawerProp(followDrawer, 'transform', value, 'important');
       return;
     }
     if (followDrawer === null) return;
     const tx = followTranslate(strokeClosedTx, dx, strokeRtl, lockDrawerOpen);
     if (tx === null) {
       followEngaged = true;
-      followDrawer.style.setProperty('transition', 'none', 'important');
-      followDrawer.style.setProperty('transform', 'translateX(0px)', 'important');
+      setDrawerProp(followDrawer, 'transition', 'none', 'important');
+      setDrawerProp(followDrawer, 'transform', 'translateX(0px)', 'important');
       return;
     }
     followEngaged = true;
-    followDrawer.style.setProperty('transition', 'none', 'important');
-    followDrawer.style.setProperty('transform', 'translateX(' + tx + 'px)', 'important');
+    setDrawerProp(followDrawer, 'transition', 'none', 'important');
+    setDrawerProp(followDrawer, 'transform', 'translateX(' + tx + 'px)', 'important');
   };
 
   const releaseFollowStyles = () => {
     const el = followDrawer;
     if (!followEngaged || el === null) return;
     followEngaged = false;
-    el.style.removeProperty('transition');
-    el.style.removeProperty('transform');
+    restoreDrawerProp(el, 'transition');
+    restoreDrawerProp(el, 'transform');
   };
 
   function finishPendingCommit() {
@@ -611,8 +644,8 @@ function createSidebarSwipeCore(opts) {
     if (pending === null) return;
     pendingCommit = null;
     if (pending.timer) window.clearTimeout(pending.timer);
-    pending.el.style.removeProperty('transition');
-    pending.el.style.removeProperty('transform');
+    restoreDrawerProp(pending.el, 'transition');
+    restoreDrawerProp(pending.el, 'transform');
     const frame = getFrame();
     if (frame !== null && !frame.hasAttribute('data-sidebar-collapsed')) {
       gestureCtxToggleSidebar(pending.ctx);
@@ -630,9 +663,9 @@ function createSidebarSwipeCore(opts) {
       finishPendingCommit();
       return;
     }
-    el.style.setProperty('transition', 'transform ' + SIDEBAR_SWIPE_COMMIT_ANIM_MS + 'ms ease-in-out', 'important');
+    setDrawerProp(el, 'transition', 'transform ' + SIDEBAR_SWIPE_COMMIT_ANIM_MS + 'ms ease-in-out', 'important');
     if (el.style.getPropertyValue('transform') !== '') void el.getBoundingClientRect();
-    el.style.setProperty('transform', targetTx, 'important');
+    setDrawerProp(el, 'transform', targetTx, 'important');
     fadeDimOut();
     cooldownUntil = performance.now() + SIDEBAR_SWIPE_COOLDOWN_MS;
     pendingCommit = {
@@ -702,6 +735,25 @@ function createSidebarSwipeCore(opts) {
     }
   }
 
+  const SWIPE_EXCLUDED_TARGET_SELECTOR =
+    'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="slider"], [role="menu"], [role="listbox"], [data-seat-panel], [data-team-panel], [data-trigger-menu], canvas, [draggable="true"]';
+
+  const targetOwnsHorizontalGesture = (target) => {
+    if (typeof target.closest === 'function') {
+      if (target.closest(SWIPE_EXCLUDED_TARGET_SELECTOR) !== null) return true;
+      const dialog = target.closest('[role="dialog"]');
+      if (dialog !== null && dialog.closest('[class*="_sidebarCol"]') === null) return true;
+    }
+    const frame = getFrame();
+    let el = target;
+    while (el !== null && el !== frame && el !== document.body && el !== document.documentElement) {
+      const ta = getComputedStyle(el).touchAction;
+      if (ta === 'none' || (typeof ta === 'string' && /\bpan-x\b/.test(ta))) return true;
+      el = el.parentElement;
+    }
+    return false;
+  };
+
   function beginStroke(event) {
     if (onCooldown()) return false;
     if (modalOpenNow()) return false;
@@ -710,6 +762,7 @@ function createSidebarSwipeCore(opts) {
     if (dragMarkYields(event)) return false;
     if (floatingWidgetYields(event)) return false;
     if (!(event.target instanceof Element)) return false;
+    if (targetOwnsHorizontalGesture(event.target)) return false;
     if (findHorizontalScroller(chainFrom(event.target)) !== null) return false;
     const open = drawerOpenNow();
     const panelOpen = filesPanelOpen();
@@ -770,10 +823,7 @@ function createSidebarSwipeCore(opts) {
   }
 
   function markStrokeConsumedLocal(target) {
-    const drawer = findDrawer();
-    const frame = getFrame();
-    const upTo = drawer !== null && drawer.contains(target) ? drawer : frame;
-    guard.markGestureConsumed(target, SIDEBAR_SWIPE_CONSUME_WINDOW_MS, upTo);
+    guard.markGestureConsumed(target, SIDEBAR_SWIPE_CONSUME_WINDOW_MS, target);
     consumedEl = target;
   }
 
@@ -1042,11 +1092,15 @@ function installSubagentChipTouch(ctx) {
     };
     let toggledTrigger = null;
     let toggledUntil = 0;
+    const isSubagentScopeTarget = (target) =>
+      target instanceof Element &&
+      (target.closest(SUBAGENT_CHIP_TRIGGER_SELECTOR) !== null ||
+        target.closest(SUBAGENT_CHIP_HOVER_SUBTREE_SELECTOR) !== null);
     const onPointerUp = (event) => {
       if (event.pointerType !== 'touch' && event.pointerType !== 'pen') return;
-      armSwallowWindow();
       const target = event.target;
-      if (!(target instanceof Element)) return;
+      if (!isSubagentScopeTarget(target)) return;
+      armSwallowWindow();
       const trigger = target.closest(SUBAGENT_CHIP_TRIGGER_SELECTOR);
       if (trigger === null) return;
       const open = trigger.getAttribute('aria-expanded') === 'true';
@@ -1074,6 +1128,7 @@ function installSubagentChipTouch(ctx) {
     };
     const onAnyPointerActivity = (event) => {
       if (event.pointerType !== 'touch' && event.pointerType !== 'pen') return;
+      if (!isSubagentScopeTarget(event.target)) return;
       armSwallowWindow();
     };
     const swallowSyntheticHover = (event) => {
@@ -1170,7 +1225,13 @@ function installTeamChipToggle(ctx) {
       const trigger = armed;
       armed = null;
       if (trigger === null || triggerFrom(event.target) !== trigger) return;
-      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+      const panel = document.querySelector(TEAM_CHIP_PANEL_SELECTOR);
+      if (panel !== null && typeof KeyboardEvent !== 'undefined') {
+        panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      }
+      if (document.querySelector(TEAM_CHIP_PANEL_SELECTOR) !== null && typeof PointerEvent !== 'undefined') {
+        document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+      }
       event.stopPropagation();
     };
     document.addEventListener('pointerdown', onPointerDownCapture, true);
@@ -1203,11 +1264,15 @@ function createImageLightboxZoomTask() {
     width: window.innerWidth,
     height: window.innerHeight,
   });
+  let savedRootAttr = null;
+  let savedImageStyles = null;
   const findLightbox = () => {
     if (!document.body) return null;
     const candidates = document.body.querySelectorAll(':scope > [role="dialog"][aria-modal="true"]');
     for (const candidate of candidates) {
       if (!(candidate instanceof HTMLElement)) continue;
+      if (candidate.querySelector('form, input, textarea, select') !== null) continue;
+      if (candidate.querySelectorAll('button, a[href]').length > 2) continue;
       const found = candidate.querySelector(':scope > :first-child > img');
       if (found instanceof HTMLImageElement) return { root: candidate, image: found };
     }
@@ -1215,9 +1280,16 @@ function createImageLightboxZoomTask() {
   };
   const clearImage = () => {
     if (image === null) return;
-    image.style.transform = '';
-    image.style.transformOrigin = '';
-    image.style.willChange = '';
+    if (savedImageStyles !== null) {
+      image.style.transform = savedImageStyles.transform;
+      image.style.transformOrigin = savedImageStyles.transformOrigin;
+      image.style.willChange = savedImageStyles.willChange;
+      savedImageStyles = null;
+    } else {
+      image.style.transform = '';
+      image.style.transformOrigin = '';
+      image.style.willChange = '';
+    }
     image = null;
   };
   const detach = () => {
@@ -1229,8 +1301,13 @@ function createImageLightboxZoomTask() {
       root.removeEventListener('gesturestart', onGestureStart);
       root.removeEventListener('touchmove', onTouchMove);
       if (root.getAttribute('data-mobile-nav') === 'image-lightbox') {
-        root.removeAttribute('data-mobile-nav');
+        if (savedRootAttr !== null) {
+          root.setAttribute('data-mobile-nav', savedRootAttr);
+        } else {
+          root.removeAttribute('data-mobile-nav');
+        }
       }
+      savedRootAttr = null;
     }
     clearImage();
     pointers.clear();
@@ -1377,6 +1454,12 @@ function createImageLightboxZoomTask() {
     pan = null;
     pinch = null;
     lastTap = null;
+    savedRootAttr = root.getAttribute('data-mobile-nav');
+    savedImageStyles = {
+      transform: image.style.transform,
+      transformOrigin: image.style.transformOrigin,
+      willChange: image.style.willChange,
+    };
     root.setAttribute('data-mobile-nav', 'image-lightbox');
     image.style.transformOrigin = '50% 50%';
     image.style.willChange = 'transform';

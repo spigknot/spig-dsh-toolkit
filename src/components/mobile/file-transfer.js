@@ -166,17 +166,17 @@ export function byteRange(range, ifRange, bytes, etag) {
   let start;
   let end;
   if (!match[1]) {
-    const suffix = Number(match[2]);
+    // Decimal suffixes larger than the representation select the whole file.
+    const suffix = Math.min(Number(match[2]), bytes);
     if (!Number.isSafeInteger(suffix) || suffix <= 0) fail(416, 'invalid-range', 'invalid suffix range');
     start = Math.max(0, bytes - suffix);
     end = bytes - 1;
   } else {
     start = Number(match[1]);
-    end = match[2] ? Number(match[2]) : bytes - 1;
+    end = match[2] ? Math.min(Number(match[2]), bytes - 1) : bytes - 1;
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= bytes || end < start) {
       fail(416, 'invalid-range', 'byte range is outside the file');
     }
-    end = Math.min(end, bytes - 1);
   }
   return { start, end, partial: true };
 }
@@ -185,6 +185,7 @@ export class FileTransfers {
   constructor(ctx) {
     this.ctx = ctx;
     this.active = new Set();
+    this.downloads = new Map();
     this.inUse = new Map();
     this.closed = false;
     this.saving = Promise.resolve();
@@ -338,6 +339,9 @@ export class FileTransfers {
       if (!await this.isClosed(body.id, dir)) {
         await this.mark(body.id, dir, '.closed', 'closed\n');
       }
+      for (const [controller, id] of this.downloads) {
+        if (id === body.id) controller.abort(new Error('download released'));
+      }
       return { ok: true };
     });
   }
@@ -403,8 +407,76 @@ export class FileTransfers {
     return hash.digest('hex');
   }
 
+  async resolveActionUrl(actionUrl, expectedSessionId, signal) {
+    text(actionUrl, 'actionUrl');
+    let url;
+    try {
+      url = new URL(actionUrl, 'http://dsha.invalid/');
+    } catch {
+      fail(400, 'invalid-request', 'invalid actionUrl');
+    }
+    const pathname = url.pathname.replace(/^\/+/, '');
+    const sessionId = text(url.searchParams.get('sessionId'), 'sessionId', 512);
+    if (expectedSessionId !== undefined && expectedSessionId !== sessionId) {
+      fail(400, 'invalid-request', 'sessionId does not match actionUrl');
+    }
+    const seqRaw = url.searchParams.get('seq');
+    const indexRaw = url.searchParams.get('index');
+    if (!/^\d+$/.test(seqRaw || '') || !/^\d+$/.test(indexRaw || '')) {
+      fail(400, 'invalid-request', 'invalid file coordinates in actionUrl');
+    }
+    const seq = Number(seqRaw);
+    const index = Number(indexRaw);
+    if (!Number.isSafeInteger(seq) || !Number.isSafeInteger(index)) {
+      fail(400, 'invalid-request', 'file coordinates out of range');
+    }
+    if (pathname === 'api/present.open') {
+      const sessionQuery = this.ctx.get?.('sessionQuery');
+      if (!sessionQuery || typeof sessionQuery.readEvent !== 'function') {
+        fail(404, 'source-not-found', 'session query service is unavailable');
+      }
+      let read;
+      try {
+        read = await sessionQuery.readEvent({ sessionId, seq, before: 0, after: 0 }, signal);
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        fail(404, 'source-not-found', 'presented file event is unavailable');
+      }
+      const target = read?.target;
+      const file = target?.type === 'deliverables/presented' && Array.isArray(target?.data?.files)
+        ? target.data.files[index]
+        : undefined;
+      if (!file || typeof file.path !== 'string' || !file.path.trim()) {
+        fail(404, 'source-not-found', 'presented file not found in session event');
+      }
+      return { sessionId, path: file.path };
+    }
+    if (pathname === 'api/changes.open') {
+      const workspaceChanges = this.ctx.get?.('workspaceChanges');
+      if (!workspaceChanges || typeof workspaceChanges.summary !== 'function') {
+        fail(404, 'source-not-found', 'workspace changes service is unavailable');
+      }
+      let changes;
+      try {
+        changes = await workspaceChanges.summary(sessionId, seq);
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        fail(404, 'source-not-found', 'changed file summary is unavailable');
+      }
+      const file = Array.isArray(changes?.files) ? changes.files[index] : undefined;
+      if (!file || typeof file.path !== 'string' || !file.path.trim()) {
+        fail(404, 'source-not-found', 'changed file not found in summary');
+      }
+      return { sessionId, path: file.path };
+    }
+    fail(400, 'invalid-request', 'unsupported actionUrl route');
+  }
+
   async prepare(body, signal) {
-    const { sessionId, path } = body;
+    const resolved = typeof body.actionUrl === 'string'
+      ? await this.resolveActionUrl(body.actionUrl, body.sessionId, signal)
+      : { sessionId: body.sessionId, path: body.path };
+    const { sessionId, path } = resolved;
     const source = await this.locate(sessionId, path, signal);
     const record = {
       schema: 1,
@@ -424,7 +496,12 @@ export class FileTransfers {
     await this.save(requireManifest(record, record.id), signal);
     if (signal.aborted) {
       const dir = await this.storeRoot();
-      await unlink(join(dir, record.id + '.json'));
+      try {
+        await unlink(join(dir, record.id + '.json'));
+      } catch (error) {
+        // A locked manifest must not remain an open, non-evictable source.
+        if (error.code !== 'ENOENT') await this.mark(record.id, dir, '.closed', 'closed\n');
+      }
       signal.throwIfAborted();
     }
     return publicManifest(record);
@@ -493,10 +570,13 @@ export class FileTransfers {
     if (req.method === 'HEAD') { res.end(); return; }
     const hash = partial ? undefined : createHash('sha256');
     for await (const data of this.chunks(target, record, start, end, signal)) {
+      signal.throwIfAborted();
       hash?.update(data);
       if (!res.write(data)) {
         await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => done(new Error('download stalled')), 30_000);
           const done = (error) => {
+            clearTimeout(timer);
             res.off('drain', drain);
             signal.removeEventListener('abort', abort);
             if (error) reject(error); else resolve();
@@ -514,11 +594,25 @@ export class FileTransfers {
   }
 
   async handle(kind, req, res) {
-    const rejection = this.ctx.connection?.requestRejection?.(req);
+    let rejection;
+    try {
+      rejection = this.ctx.connection.requestRejection(req);
+    } catch {
+      rejection = 503;
+    }
     if (rejection !== undefined) {
-      json(req, res, rejection, { error: { code: 'access-denied', message: 'authentication required' } });
+      const status = rejection === 401 || rejection === 403 ? rejection : 503;
+      json(req, res, status, { error: { code: 'access-denied', message: 'authentication required' } });
       return;
     }
+    if (typeof this.ctx.waterfall === 'function') {
+      await this.ctx.waterfall('connection/request', req, res, () => this.dispatch(kind, req, res));
+      return;
+    }
+    await this.dispatch(kind, req, res);
+  }
+
+  async dispatch(kind, req, res) {
     if (!sameOrigin(req)) {
       json(req, res, 403, { error: { code: 'cross-origin', message: 'cross-origin request rejected' } });
       return;
@@ -528,7 +622,10 @@ export class FileTransfers {
       json(req, res, 405, { error: { code: 'method-not-allowed', message: methods.join(' or ') + ' required' } }, { Allow: methods.join(', ') });
       return;
     }
-    if (this.closed || this.active.size >= 2) {
+    // One extra control request can stop a saturated pair of downloads.
+    // Keep ordinary capacity unchanged and never admit unbounded releases.
+    const limit = kind === 'release' && this.downloads.size === 2 ? 3 : 2;
+    if (this.closed || this.active.size >= limit) {
       json(req, res, 503, { error: { code: 'transfer-busy', message: 'download service is busy; retry later' } });
       return;
     }
@@ -543,6 +640,7 @@ export class FileTransfers {
     try {
       if (kind === 'content') {
         const id = new URL(req.url, 'http://dsha.invalid').searchParams.get('id');
+        this.downloads.set(controller, id);
         await this.withSource(id, () => this.content(req, res, id, signal));
       } else {
         json(req, res, 200, await this[kind](await readBody(req, signal), signal));
@@ -566,6 +664,7 @@ export class FileTransfers {
         },
       }, error.headers);
     } finally {
+      this.downloads.delete(controller);
       this.active.delete(controller);
       req.off('aborted', abort);
       res.off('close', abort);
@@ -576,17 +675,28 @@ export class FileTransfers {
 
 export function installFileTransfers(ctx) {
   ctx.inject(['webServer', 'connection', 'fs', 'sandboxPolicy', 'sessions'], (scope) => {
-    const transfers = new FileTransfers(scope);
-    scope.effect(() => () => transfers.close(), 'spig-dsh-toolkit:mobile: download cancellation');
-    for (const kind of ['prepare', 'resolve', 'content', 'release']) {
-      scope.effect(
-        () => scope.webServer.register({
-          kind: 'exact',
-          path: BASE + kind,
-          handler: (req, res) => transfers.handle(kind, req, res),
-        }),
-        'spig-dsh-toolkit:mobile: download ' + kind,
-      );
-    }
+    scope.effect(() => {
+      const transfers = new FileTransfers(scope);
+      const releases = [];
+      const withdraw = () => {
+        transfers.close();
+        for (const release of releases.splice(0).reverse()) {
+          try { release(); } catch { scope.logger?.warn?.('Mobile transfer route cleanup failed'); }
+        }
+      };
+      try {
+        for (const kind of ['prepare', 'resolve', 'content', 'release']) {
+          releases.push(scope.webServer.register({
+            kind: 'exact',
+            path: BASE + kind,
+            handler: (req, res) => transfers.handle(kind, req, res),
+          }));
+        }
+      } catch (error) {
+        withdraw();
+        throw error;
+      }
+      return withdraw;
+    }, 'spig-dsh-toolkit:mobile: native transfer routes');
   });
 }
