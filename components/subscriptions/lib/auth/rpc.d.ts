@@ -25,7 +25,7 @@ export declare const SUBSCRIPTIONS_AUTH_PREFIX = "subscriptions-auth.";
  * Every endpoint {@link dispatch} answers; each gets one exact Fetch route.
  * Kept in one place so the route table and the switch cannot drift apart.
  */
-export declare const SUBSCRIPTIONS_AUTH_ENDPOINTS: readonly ["providerSettings", "setProviderSettings", "setAgyTransport", "setAgyFix", "setAgyPromptGuard", "setAgyToolBridge", "setCodexRotation", "setCodexFast", "setAccountRotation", "status", "statusAccounts", "login", "loginApiKey", "manual", "cancel", "logout", "setDefault", "usage", "image", "video", "prepareReset", "consumeReset", "speed", "setSpeed", "proxyGet", "proxySet", "proxyTest", "modelDefaults", "setModelDefault"];
+export declare const SUBSCRIPTIONS_AUTH_ENDPOINTS: readonly ["providerSettings", "setProviderSettings", "setAgyTransport", "setAgyFix", "setAgyPromptGuard", "setAgyToolBridge", "setCodexRotation", "setCodexFast", "setAccountRotation", "status", "statusAccounts", "servingAccount", "login", "loginApiKey", "manual", "cancel", "logout", "setDefault", "usage", "image", "video", "prepareReset", "consumeReset", "speed", "setSpeed", "proxyGet", "proxySet", "proxyTest", "modelDefaults", "setModelDefault"];
 /** Decoded image bytes returned by the `image` endpoint. */
 export interface ImageBytesResult {
     mediaType: string;
@@ -54,6 +54,7 @@ export interface SpeedController {
 }
 /** One logged-in account, as rendered by the Settings page. */
 export interface AccountStatus {
+    modelsRoute?: string;
     /** Stable account key (store identity). */
     key: string;
     /** Display identity (email / login), when known. */
@@ -129,6 +130,7 @@ export interface ProviderAccountCatalog {
 }
 /** Provider and account preference operations behind providerSettings/setProviderSettings. */
 export interface ProviderSettingsController {
+    servingAccount?(provider: ProviderId, sessionId: string, model: string): string | undefined;
     /** Local preferences only: status must not fetch a model catalog. */
     displayName?(provider: ProviderId): string | undefined;
     /** Local picker selection, without triggering model discovery. */
@@ -159,7 +161,7 @@ export interface AuthController {
      * @throws when an attempt is already running for this provider.
      */
     login(provider: ProviderId, method?: LoginMethod): Promise<{
-        authorizeUrl: string;
+        authorizeUrl?: string;
         userCode?: string;
     }>;
     /**

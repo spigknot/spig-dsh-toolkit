@@ -1,7 +1,7 @@
 import type { ComponentType } from 'react';
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
 import type { ConnectionHandle } from '@deepseek-ai/dsh-api-remotes/client';
-import type { ProviderUsage, SubscriptionProvider, UsageWindow } from './SubscriptionsSection.js';
+import type { AccountStatus, ProviderUsage, SubscriptionProvider, UsageWindow } from './SubscriptionsSection.js';
 import type { ModelDirectoriesLike } from './SpeedSelect.js';
 import type { SubscriptionsKey } from './locales.js';
 import { type QuotaDisplayMode } from './usage-badge-preferences.js';
@@ -15,7 +15,8 @@ export interface SubscriptionUsageBadgeInjected {
     /** Connection RPC caller to reach the `subscriptions-auth` endpoints. */
     rpc: ConnectionHandle['rpc'];
     /** Resolve the session's effective provider and model together. */
-    currentModel: () => Promise<{
+    currentModel: (status?: { providers: Record<string, { accounts: AccountStatus[] }> }) => Promise<{
+        servingAccount?: string;
         provider: string;
         model: string;
     } | undefined>;
@@ -49,7 +50,7 @@ export declare function CodexExhaustionNotice({ display, translate }: {
     translate: (key: SubscriptionsKey) => string;
 }): import("react").JSX.Element | null;
 /** The account the collapsed pill reads: the default one, else the first listed. */
-export declare function pillAccountOf(d: ProviderUsageDisplay): AccountUsageDisplay;
+export declare function pillAccountOf(d: ProviderUsageDisplay, model?: string, servingAccount?: string): AccountUsageDisplay | undefined;
 /**
  * The `currentModel` half of the inject face: the session's effective
  * model selection through ui-model-selection's `modelDirectories` service,
@@ -58,7 +59,7 @@ export declare function pillAccountOf(d: ProviderUsageDisplay): AccountUsageDisp
  * subscription this view already showed, while a model that is known and is
  * not a subscription hides the badge).
  */
-export declare function createCurrentModelReader(models: () => ModelDirectoriesLike | undefined, sessionId: string): SubscriptionUsageBadgeInjected['currentModel'];
+export declare function createCurrentModelReader(models: () => ModelDirectoriesLike | undefined, sessionId: string, rpc?: SubscriptionUsageBadgeInjected['rpc']): SubscriptionUsageBadgeInjected['currentModel'];
 /**
  * Compact time-remaining label derived from the window's `resetsAt` timestamp:
  * "6d 18h" (days+hours), "1h 58m" (hours+minutes), or "42m" (minutes only).
@@ -92,7 +93,7 @@ export declare function previewWindows(windows: readonly UsageWindow[], model?: 
  * the default/listed source, the window labels, the freshness note and the
  * remaining windows are all one click away in the dialog.
  */
-export declare function compactSegment(d: ProviderUsageDisplay, model?: string, t?: Translate, mode?: QuotaDisplayMode): string;
+export declare function compactSegment(d: ProviderUsageDisplay, model?: string, t?: Translate, mode?: QuotaDisplayMode, servingAccount?: string): string;
 type ModelSelection = {
     provider: string;
     model: string;

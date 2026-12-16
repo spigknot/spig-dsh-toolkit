@@ -349,9 +349,13 @@ return { PoolAdapter };`,
 		['bundled', bundled.PoolAdapter],
 	]) {
 		const pool = new PoolClass({ adapters: {}, tiers: {}, families: async () => new Map(), onWarn: () => {} });
-		pool.sticky.set('s1|gpt-6.3-astra', 'codex/acc-plus/gpt-6.3-astra');
-		pool.sticky.set('s1|claude-opus', 'claude/acc-claude/claude-opus');
+		pool.remember('gpt-6.3-astra', 's1', { provider: 'codex', account: 'acc/plus', model: 'gpt-6.3-astra' });
+		pool.remember('claude-opus', 's1', { provider: 'claude', account: 'acc-claude', model: 'claude-opus' });
+		assert.equal(pool.servingAccount('codex', 's1', 'gpt-6.3-astra'), 'acc/plus');
+		assert.equal(pool.servingAccount('codex', 's2', 'gpt-6.3-astra'), undefined);
+		assert.equal(pool.servingAccount('claude', 's1', 'gpt-6.3-astra'), undefined);
 		pool.clearSticky('codex');
+		assert.equal(pool.servingAccount('codex', 's1', 'gpt-6.3-astra'), undefined);
 		assert.equal(pool.sticky.has('s1|gpt-6.3-astra'), false, `${label}: codex sticky must be cleared`);
 		assert.equal(pool.sticky.has('s1|claude-opus'), true, `${label}: other provider sticky must stay`);
 	}

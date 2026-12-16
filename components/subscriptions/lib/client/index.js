@@ -100,7 +100,7 @@ export function apply(ctx) {
         locale: NS,
         inject: (sessionId) => ({
             rpc: connection.rpc,
-            currentModel: createCurrentModelReader(models, sessionId),
+            currentModel: createCurrentModelReader(models, sessionId, connection.rpc),
         }),
     }, SubscriptionUsageBadge));
     // The /fast slash command offers the same Standard/Fast choice as a popup.

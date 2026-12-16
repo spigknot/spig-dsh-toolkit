@@ -1,5 +1,5 @@
 // Browser-only fixture. Real React + real Subscriptions slots, fake offline RPC.
-// No network, profile, install or mock DOM: exercises Direct (6) + Providers (2),
+// No network, profile, install or mock DOM: exercises Direct (6) + Providers (3),
 // order/labels + real clicks, new key + go/zen (fail-closed explicit), rotation
 // toggle via RPC, tab switch without leaking drafts, quotas in Settings + composer
 // for spig-* routes, external bare routes hide the Toolkit badge.
@@ -60,6 +60,7 @@
     if (!endpoint) { unexpected.push(method); throw Error('unexpected method ' + method); }
     let value;
     switch (endpoint) {
+      case 'servingAccount': value = { account: null }; break;
       case 'statusAccounts':
       case 'status':
         value = { providers: structuredClone(statuses) };
@@ -195,7 +196,7 @@
   await wait(() => providerTablistLabel() === 'Providers', 'Providers tablist after category click');
   tabs = providerTabs();
   const providerLabels = tabs.map((b) => b.textContent.replace(/●|○/g, '').trim());
-  assert(JSON.stringify(providerLabels) === JSON.stringify(['CommandCode', 'OpenCode']), 'Providers order/labels, got ' + JSON.stringify(providerLabels));
+  assert(JSON.stringify(providerLabels) === JSON.stringify(['CommandCode', 'OpenCode', 'OpenGateway']), 'Providers order/labels, got ' + JSON.stringify(providerLabels));
   assert(tabs[0].getAttribute('aria-selected') === 'true', 'Providers defaults to CommandCode');
   assert(visiblePanel('commandcode'), 'CommandCode panel visible after category click');
   tabs[1].click();
@@ -299,7 +300,7 @@
   ['s-spig-opencode', 's-spig-commandcode', 's-bare-commandcode', 's-external-go'].forEach(mountBadge);
   const pillFor = (sid) => document.querySelector(`[data-badge-session="${sid}"] button.dsh-subscription-usage-pill`);
   await wait(() => pillFor('s-spig-opencode') && /OpenCode/.test(pillFor('s-spig-opencode').textContent), 'spig-opencode badge pill');
-  assert(/3 signed-in accounts/.test(pillFor('s-spig-opencode').textContent), 'spig-opencode pill shows Toolkit multi-account count after two new keys, got ' + pillFor('s-spig-opencode').textContent);
+  assert(/30% used \/ 60% used/.test(pillFor('s-spig-opencode').textContent), 'spig-opencode pill shows default account quota after two new keys, got ' + pillFor('s-spig-opencode').textContent);
   await wait(() => pillFor('s-spig-commandcode') && /CommandCode/.test(pillFor('s-spig-commandcode').textContent), 'spig-commandcode badge pill');
   assert(/25% used/.test(pillFor('s-spig-commandcode').textContent), 'spig-commandcode pill quota');
   await new Promise((r) => setTimeout(r, 1200));

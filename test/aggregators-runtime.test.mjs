@@ -56,6 +56,12 @@ if (executable) {
       const url = String(typeof input === 'string' ? input : input.url);
       const auth = init.headers?.Authorization ?? init.headers?.authorization ?? '';
       const key = String(auth).replace(/^Bearer\s+/u, '');
+      if (url.startsWith('https://apis.opengateway.ai/v1/')) {
+        assert.ok(['fixture-og', 'fixture-og-manual'].includes(key));
+        if (url.endsWith('/credits')) return Response.json({ object: 'credits', currency: 'USD', available_balance: 2.35, model_credits: [], key: { status: 'active', spending_limit: null } });
+        if (url.endsWith('/models')) return Response.json({ data: [{ id: 'deepseek/demo', status: 'active', endpoints: ['chat_completions'], modalities: { input: ['text'], output: ['text'] }, context_window: 64000 }] });
+        if (url.endsWith('/chat/completions')) return sse([delta(key === 'fixture-og' ? 'linked' : 'manual'), done()]);
+      }
       if (url === 'https://auth.meta.com/oidc/device/authorization/') {
         return Response.json({ device_code: 'fixture-device', user_code: 'TEST-CODE', verification_uri: 'https://auth.meta.com/device', interval: 0.01, expires_in: 60 });
       }
@@ -64,7 +70,7 @@ if (executable) {
       }
       if (url === 'https://api.meta.ai/muse-code/key') {
         assert.equal(key, 'dca:fixture-muse-device');
-        return Response.json({ api_key: 'LLM|fixture-muse-oauth', is_subs_active: true, subs_usage: { weekly: { used_percent: 12 } } });
+        return Response.json({ api_key: 'LLM|fixture-muse-oauth', is_subs_active: true, subs_tier_name: 'Muse Pro', subs_usage: null });
       }
       if (url === 'https://api.meta.ai/v1/models') {
         assert.match(key, /^LLM\|fixture-muse-(?:oauth|api)$/u);
@@ -78,6 +84,9 @@ if (executable) {
         return sse([
           JSON.stringify({ type: 'response.output_text.delta', item_id: 'muse-item', delta: 'hello muse' }),
           JSON.stringify({ type: 'response.completed', response: { output: [], usage: { input_tokens: 2, output_tokens: 2 } } }),
+          JSON.stringify({ type: 'response.subscription_usage', subscription: { tier: 'pro',
+            window: { used_percent: 0, window_duration_mins: 300, resets_at: Math.floor(Date.now() / 1000) + 18000 },
+            weekly: { used_percent: 70, resets_at: Math.floor(Date.now() / 1000) + 604800 } } }),
         ]);
       }
       if (url === 'https://api.commandcode.ai/provider/v1/models?view=client') {
@@ -123,6 +132,14 @@ if (executable) {
     const ctx = new Context();
     const fibers = [];
     t.after(async () => { for (const f of fibers.reverse()) { try { await f.dispose(); } catch {} } });
+    const records = new Map();
+    ctx.reflect.provide('settings', { describe: () => [{ ns: 'llm-pi-ai', value: { providers: { gateway: { baseURL: 'https://apis.opengateway.ai/v1', apiKeyEnv: 'OG_FIXTURE' } } } }] });
+    ctx.reflect.provide('credentials', {
+      async resolve(ref) { assert.equal(ref, 'OG_FIXTURE'); return { value: 'fixture-og' }; },
+      async readRecord(id) { return records.get(id); },
+      async modifyRecord(id, fn) { records.set(id, await fn(records.get(id))); },
+      async deleteRecord(id) { records.delete(id); },
+    });
     const routes = new Map();
     ctx.reflect.provide('connection', { fetch: { register(r) { routes.set(r.path, r); return () => routes.delete(r.path); } } });
     for (const name of packages.filter((n) => !['agent-loop', 'compaction-basic'].includes(n))) {
@@ -257,6 +274,27 @@ if (executable) {
       return { text, finish };
     };
 
+    await t.test('OpenGateway links Models or saves a manual key, exposes usage and serves the chosen account', async () => {
+      assert.ok(ids.includes('spig-opengateway') && !ids.includes('opengateway'));
+      const rpc = (name, payload) => call(`/api/subscriptions-auth.${name}`, `subscriptions-auth.${name}`, { provider: 'opengateway', ...payload });
+      await rpc('login');
+      await rpc('loginApiKey', { apiKey: 'fixture-og-manual', label: 'extra' });
+      const { accounts } = (await rpc('statusAccounts')).providers.opengateway;
+      assert.equal(accounts.length, 2);
+      assert.ok(!JSON.stringify(accounts).includes('fixture-og'));
+      assert.equal(accounts[0].modelsRoute, 'gateway');
+      assert.equal(accounts[1].modelsRoute, undefined);
+      assert.equal((await rpc('usage', { account: accounts[0].key })).credits.balance, '2.35');
+      assert.equal((await streamFull('spig-opengateway', 'deepseek/demo')).text, 'linked');
+      await rpc('setDefault', { account: accounts[1].key });
+      assert.equal((await streamFull('spig-opengateway', 'deepseek/demo')).text, 'manual');
+      await rpc('setAccountRotation', { value: true });
+      assert.equal((await rpc('status')).providers.opengateway.rotationAllowed, true);
+      await rpc('logout', { account: accounts[1].key });
+      assert.equal(records.size, 0);
+      await rpc('logout', { account: accounts[0].key });
+    });
+
     const museLogin = await call('/api/subscriptions-auth.login', 'subscriptions-auth.login', { provider: 'muse' });
     assert.equal(museLogin.userCode, 'TEST-CODE');
     let museStatus;
@@ -268,9 +306,12 @@ if (executable) {
     const museAccounts = museStatus.accounts;
     assert.equal(museAccounts.length, 1, `Muse saves its own OAuth account: ${museStatus.detail ?? 'no error reported'}`);
     const museQuota = await call('/api/subscriptions-auth.usage', 'subscriptions-auth.usage', { provider: 'muse', account: museAccounts[0].key });
-    assert.equal(museQuota.windows.find((w) => w.kind === 'weekly')?.usedPercent, 12);
+    assert.equal(museQuota.usageIdle, true);
+    assert.equal(museQuota.plan, 'Muse Pro');
     assert.ok((await ctx.llm.listModels('muse')).some((m) => m.id === 'muse-spark-1.3-contributor' && m.provider === 'muse'));
     assert.deepEqual(await streamFull('muse', 'muse-spark-1.3-contributor'), { text: 'hello muse', finish: { kind: 'stop' } });
+    const resumed = await call('/api/subscriptions-auth.usage', 'subscriptions-auth.usage', { provider: 'muse', account: museAccounts[0].key });
+    assert.deepEqual(resumed.windows.map(w => [w.kind, w.usedPercent]), [['session', 0], ['weekly', 70]]);
     assert.deepEqual(inferences.pop(), { route: 'muse', key: redact('LLM|fixture-muse-oauth'), url: 'https://api.meta.ai/v1/responses' });
     await call('/api/subscriptions-auth.loginApiKey', 'subscriptions-auth.loginApiKey', { provider: 'muse', apiKey: 'LLM|fixture-muse-api', label: 'Fixture API key' });
     const keyedMuse = (await call('/api/subscriptions-auth.statusAccounts', 'subscriptions-auth.statusAccounts')).providers.muse.accounts.find((a) => a.account === 'Fixture API key');
@@ -294,6 +335,8 @@ if (executable) {
     inferences.length = 0;
     const on = await streamFull('spig-commandcode', 'cmd-model');
     assert.equal(on.text, 'hello world');
+    const serving = await call('/api/subscriptions-auth.servingAccount', 'subscriptions-auth.servingAccount', { provider: 'commandcode', model: 'cmd-model', sessionId: 'fixture' });
+    assert.equal(serving.account, cmdKeys.bob, 'the badge follows the successful retry, not the default account');
     assert.equal(on.finish?.kind, 'stop');
     assert.deepEqual(inferences, [
       { route: 'spig-commandcode', key: redact('cmd-key-one'), url: 'https://api.commandcode.ai/provider/v1/chat/completions' },

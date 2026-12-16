@@ -39,6 +39,7 @@ export declare class PoolUsageTracker {
     private readonly ttlMs;
     private readonly entries;
     private readonly inflight;
+    expireIdle(provider: ProviderId, account: string): void;
     constructor(fetcherFor: (provider: ProviderId, account: string) => (() => Promise<ProviderUsage>) | undefined, ttlMs?: number);
     /**
      * The quota view of one member. A cold cache awaits the first fetch; a

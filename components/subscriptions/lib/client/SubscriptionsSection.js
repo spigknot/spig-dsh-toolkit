@@ -45,12 +45,15 @@ const CLIENT_VERSION_SOURCES = {
 };
 /** Card display metadata, in page order (names are brand names, not translated). */
 const PROVIDERS = [
-    { id: 'codex', name: 'Codex' },
-    { id: 'claude', name: 'Claude' },
-    { id: 'antigravity', name: 'Google' },
-    { id: 'muse', name: 'Muse' },
-    { id: 'grok', name: 'Grok' },
-    { id: 'copilot', name: 'Copilot' },
+    { id: 'codex', name: 'Codex', category: 'direct' },
+    { id: 'claude', name: 'Claude', category: 'direct' },
+    { id: 'antigravity', name: 'Google', category: 'direct' },
+    { id: 'muse', name: 'Muse', category: 'direct' },
+    { id: 'grok', name: 'Grok', category: 'direct' },
+    { id: 'copilot', name: 'Copilot', category: 'direct' },
+    { id: 'commandcode', name: 'CommandCode', category: 'providers' },
+    { id: 'opencode', name: 'OpenCode', category: 'providers' },
+    { id: 'opengateway', name: 'OpenGateway', category: 'providers' },
 ];
 /** Return the visible providers in fixed tab order. */
 export function sortedSubscriptionProviders() {

@@ -79,33 +79,116 @@ export function CodexExhaustionNotice({ display, translate }) {
         : 'usageBadgeAllCodexExhausted';
     return _jsx("p", { role: "status", children: translate(key) });
 }
-/** The account the collapsed pill reads: the default one, else the first listed. */
-export function pillAccountOf(d) {
-    return d.accounts.find(a => a.isDefault) ?? d.accounts[0];
+/** A pinned route overrides pool affinity. Never attribute another account's quota to a missing pin. */
+export function pillAccountOf(d, model, servingAccount) {
+    const key = parseBadgeRoute(model)?.account ?? servingAccount;
+    if (key) return d.accounts.find(a => a.key === key);
+    return d.accounts.find((a) => a.isDefault) ?? d.accounts[0];
 }
 /** Brand display names (short form for the compact badge). */
 const PROVIDER_NAMES = {
-    codex: 'Codex',
-    claude: 'Claude',
-    grok: 'Grok',
-    copilot: 'Copilot',
-    antigravity: 'Antigravity',
+    codex: "Codex",
+    claude: "Claude",
+    grok: "Grok",
+    copilot: "Copilot",
+    antigravity: "Antigravity",
+    muse: "Muse",
+    commandcode: "CommandCode",
+    opencode: "OpenCode",
+    opengateway: "OpenGateway"
 };
 /**
- * The `currentModel` half of the inject face: the session's effective
- * model selection through ui-model-selection's `modelDirectories` service,
- * resolved lazily per call (the service may register after this plugin, and
- * a shell without it reports "unknown"; an unknown model keeps whatever
- * subscription this view already showed, while a model that is known and is
- * not a subscription hides the badge).
+ * Exclusive LLM route ids mapped back to account/RPC provider ids.
+ * Store/RPC stay `commandcode`/`opencode`/`opengateway`; the LLM routes are
+ * isolated as `spig-commandcode`/`spig-opencode`/`spig-opengateway` to avoid
+ * collisions with installed refs (`commandcode`, `dsh-opencode-go`, and the
+ * Models-owned bare `opengateway` route). Bare `commandcode` / `opencode` /
+ * `opengateway` LLM routes never map here: only `spig-*` resolves to the
+ * Toolkit store.
  */
-export function createCurrentModelReader(models, sessionId) {
-    return async () => {
+export const PROVIDER_ROUTE_ALIASES = {
+    codex: "codex",
+    claude: "claude",
+    grok: "grok",
+    copilot: "copilot",
+    antigravity: "antigravity",
+    muse: "muse",
+    "spig-commandcode": "commandcode",
+    "spig-opencode": "opencode",
+    "spig-opengateway": "opengateway"
+};
+/** Bare LLM route ids owned by external plugins; never Toolkit quota. */
+const EXTERNAL_BARE_ROUTES = new Set(["commandcode", "opencode", "opengateway"]);
+const ACCOUNT_ROUTE_PREFIX = "~account:";
+/** Unwrap an independent `~account:account:model` model id to its underlying model. */
+export function accountRouteModel(model) {
+    return parseBadgeRoute(model)?.model ?? model;
+}
+function parseBadgeRoute(model) {
+    if (typeof model !== "string" || !model.startsWith(ACCOUNT_ROUTE_PREFIX)) return;
+    const rest = model.slice(ACCOUNT_ROUTE_PREFIX.length);
+    const sep = rest.indexOf(":");
+    if (sep === -1) return;
+    try {
+        const account = decodeURIComponent(rest.slice(0, sep));
+        const inner = decodeURIComponent(rest.slice(sep + 1));
+        if (!account || !inner) return;
+        return { account, model: inner };
+    } catch {
+        return;
+    }
+}
+/**
+ * Normalize any LLM route provider to its account/RPC provider id.
+ * Handles exclusive `spig-*` routes and `~account:` suffixes; returns
+ * undefined for non-subscription providers so the badge hides instead of
+ * naming a stale subscription.
+ */
+export function normalizeSubscriptionProvider(provider) {
+    if (typeof provider !== "string" || provider === "") return void 0;
+    if (EXTERNAL_BARE_ROUTES.has(provider)) return void 0;
+    const direct = PROVIDER_ROUTE_ALIASES[provider];
+    if (direct !== void 0) return direct;
+    if (Object.hasOwn(PROVIDER_NAMES, provider) && !EXTERNAL_BARE_ROUTES.has(provider)) return provider;
+    const tilde = provider.indexOf("~");
+    const base = tilde === -1 ? provider : provider.slice(0, tilde);
+    if (base !== provider) {
+        if (EXTERNAL_BARE_ROUTES.has(base)) return void 0;
+        const aliased = PROVIDER_ROUTE_ALIASES[base];
+        if (aliased !== void 0) return aliased;
+        if (Object.hasOwn(PROVIDER_NAMES, base)) return base;
+    }
+    const slash = provider.split(/[/:#]/, 1)[0];
+    if (slash !== provider) {
+        if (EXTERNAL_BARE_ROUTES.has(slash)) return void 0;
+        const aliasedSlash = PROVIDER_ROUTE_ALIASES[slash];
+        if (aliasedSlash !== void 0) return aliasedSlash;
+        if (Object.hasOwn(PROVIDER_NAMES, slash)) return slash;
+    }
+    return void 0;
+}
+/**
+* The `currentModel` half of the inject face: the session's effective
+* model selection through ui-model-selection's `modelDirectories` service,
+* resolved lazily per call (the service may register after this plugin, and
+* a shell without it reports "unknown"; an unknown model keeps whatever
+* subscription this view already showed, while a model that is known and is
+* not a subscription hides the badge).
+*/
+export function createCurrentModelReader(models, sessionId, rpc) {
+    return async (status) => {
         const directories = models();
-        if (directories === undefined)
-            return undefined;
+        if (directories === void 0) return void 0;
         const { current } = await directories.directoryFor(sessionId).load();
-        return current ?? undefined;
+        const linked = current?.provider && status?.providers?.opengateway?.accounts.find(a => a.modelsRoute === current.provider);
+        if (linked) return { ...current, provider: "spig-opengateway", servingAccount: linked.key };
+        const provider = normalizeSubscriptionProvider(current?.provider);
+        const multiple = provider && status?.providers?.[provider]?.accounts?.length > 1;
+        if (rpc && multiple && current.model && !parseBadgeRoute(current.model)) {
+            const affinity = await callSubscriptionsAuth(rpc, "servingAccount", { provider, sessionId, model: current.model }).catch(() => undefined);
+            if (affinity?.account) return { ...current, servingAccount: affinity.account };
+        }
+        return current ?? void 0;
     };
 }
 /**
@@ -170,13 +253,12 @@ function compactPercentages(windows, t, mode) {
  * the default/listed source, the window labels, the freshness note and the
  * remaining windows are all one click away in the dialog.
  */
-export function compactSegment(d, model, t = fallbackTranslate, mode = 'used') {
-    if (d.accounts.length > 1)
-        return `${d.name} · ${t('quotaSignedIn', { count: d.accounts.length })}`;
-    const account = pillAccountOf(d);
+export function compactSegment(d, model, t = fallbackTranslate, mode = 'used', servingAccount) {
+    const account = pillAccountOf(d, model, servingAccount);
     if (!account)
         return `${d.name} · ${t('quotaUnknown')}`;
     const windows = account.windows;
+    if (d.provider === "muse" && account.usage?.usageIdle && !windows.length && !account.loadFailed) return [d.name, account.usage.plan, t("museQuotaIdle")].filter(Boolean).join(" · ");
     if (windows.length === 0)
         return `${d.name} · ${quotaUnavailableText(account.usage, account.loadFailed === true, t) ?? t('usageNoVisibleModels')}`;
     if (d.provider === 'antigravity') {
@@ -200,7 +282,8 @@ export function compactSegment(d, model, t = fallbackTranslate, mode = 'used') {
 export function retainSubscriptionSelection(previous, current) {
     if (current === undefined)
         return previous;
-    return Object.hasOwn(PROVIDER_NAMES, current.provider) ? current : undefined;
+    const provider = normalizeSubscriptionProvider(current.provider);
+    return provider ? { ...current, provider } : undefined;
 }
 /** At most one provider; no known selection or no usage means no badge. */
 export function collapsedDisplays(displays, current) {
@@ -425,7 +508,7 @@ export function SubscriptionUsageBadge({ rpc, currentModel, t }) {
             if (read === undefined || inflight)
                 return;
             inflight = true;
-            void read().then((model) => {
+            void read(statusRef.current).then((model) => {
                 if (cancelled)
                     return;
                 setLastSubscription(previous => retainSubscriptionSelection(previous, model));
@@ -481,7 +564,7 @@ export function SubscriptionUsageBadge({ rpc, currentModel, t }) {
     }, [visible]);
     if (!visible)
         return seat;
-    const label = compactSegment(collapsed[0], badgeSelection?.model, translate, quotaMode);
+    const label = compactSegment(collapsed[0], badgeSelection?.model, translate, quotaMode, badgeSelection?.servingAccount);
     // The dialog opens from the badge, so it follows the provider and model the
     // badge shows (the subscription this view retained while the shell reports no
     // current model at all).

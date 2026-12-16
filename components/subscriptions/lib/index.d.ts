@@ -63,6 +63,7 @@ export interface Config {
         muse?: ModelEntry[];
         commandcode?: ModelEntry[];
         opencode?: ModelEntry[];
+        opengateway?: ModelEntry[];
     };
     /** Antigravity-specific OAuth and endpoint configuration. */
     antigravity?: AntigravityRuntimeConfig & {

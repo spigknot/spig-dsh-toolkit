@@ -47,15 +47,19 @@ export class PoolAdapter extends LlmAdapter {
         this.poolsCache = undefined;
         this.poolsInflight = undefined;
     }
+    /** Last member that actually produced output. This lookup never triggers selection. */
+    servingAccount(provider, sessionId, model) {
+        const member = this.sticky.get(stickyKey(model, sessionId));
+        return member?.provider === provider ? member.account : undefined;
+    }
     /** Drop sticky session affinity for one provider (or all) after default/auth changes. */
     clearSticky(provider) {
         if (provider === undefined) {
             this.sticky.clear();
             return;
         }
-        const prefix = `${provider}/`;
         for (const [key, value] of this.sticky) {
-            if (value.startsWith(prefix))
+            if (value.provider === provider)
                 this.sticky.delete(key);
         }
     }
@@ -342,7 +346,7 @@ export class PoolAdapter extends LlmAdapter {
         const creditFunded = eligible.filter(member => quotas.get(member)?.creditFunded === true);
         const stickyMember = sessionId === undefined
             ? undefined
-            : eligible.find(member => memberKey(member.provider, member.account, member.model) === this.sticky.get(stickyKey(poolId, sessionId)));
+            : eligible.find(member => memberKey(member.provider, member.account, member.model) === this.sticky.get(stickyKey(poolId, sessionId))?.key);
         const stickySpendsCredits = stickyMember !== undefined && quotas.get(stickyMember)?.creditFunded === true && included.length > 0;
         if (this.options.strategy === 'priority') {
             const ordered = [...included, ...creditFunded];
@@ -383,7 +387,7 @@ export class PoolAdapter extends LlmAdapter {
             if (oldest.done !== true)
                 this.sticky.delete(oldest.value);
         }
-        this.sticky.set(key, memberKey(member.provider, member.account, member.model));
+        this.sticky.set(key, { provider: member.provider, account: member.account, key: memberKey(member.provider, member.account, member.model) });
     }
     /**
      * The error for an exhausted pool. It says WHY (issue #139): the last

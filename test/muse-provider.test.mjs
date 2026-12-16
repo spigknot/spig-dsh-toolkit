@@ -23,10 +23,28 @@ import {
 	isMusePermanentRefreshError,
 	mintMuseKey,
 	museDeviceFlow,
+	museUsageStream,
 	parseMuseUsage,
 	prettifyMuseModelName,
 	refreshMuse,
 } from '../components/subscriptions/lib/muse-provider.js';
+
+it('Muse reads the late usage event even on incomplete responses and keeps the terminal frame intact', async () => {
+	const events = [{ type: 'response.incomplete' }, { type: 'response.subscription_usage', subscription: {
+		window: { used_percent: 0, window_duration_mins: 300, resets_at: 1800000000 },
+		weekly: { used_percent: 70, resets_at: 1800200000 },
+	} }];
+	const snapshots = [];
+	const text = await new Response(museUsageStream(sseResponse(events).body, data => snapshots.push(data))).text();
+	assert.equal(text, 'data: {"type":"response.incomplete"}\n\n');
+	assert.deepEqual(snapshots[0].windows.map(w => w.usedPercent), [0, 70]);
+});
+
+it('Muse never hangs on an open connection with a missing trailer', { timeout: 1500 }, async () => {
+	const source = new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('data: {"type":"response.completed"}\n\n')); } });
+	const text = await new Response(museUsageStream(source, assert.fail, undefined, 20)).text();
+	assert.match(text, /response.completed/);
+});
 
 function jsonResponse(body, status = 200) {
 	return new Response(JSON.stringify(body), {
@@ -217,12 +235,36 @@ describe('muse-provider: OAuth key mint, API key validation, usage windows and c
 			resetsAt: 1_800_500_000 * 1000,
 		});
 
-		const idle = parseMuseUsage({ is_subs_active: true, subs_usage: null });
+		const idle = parseMuseUsage({
+			is_subs_active: true,
+			subs_tier_name: 'Muse Code Everyday Usage',
+			subs_usage: null,
+		});
 		assert.equal(idle.supported, true);
+		assert.equal(idle.usageIdle, true);
+		assert.equal(idle.plan, 'Muse Code Everyday Usage');
 		assert.deepEqual(idle.windows, []);
+
+		const omitted = parseMuseUsage({ is_subs_active: true });
+		assert.equal(omitted.usageIdle, true);
+		const present = parseMuseUsage({ is_subs_active: true, subs_usage: {} });
+		assert.equal(present.usageIdle, undefined);
 
 		assert.throws(() => parseMuseUsage({ require_payment: true }), /payment method/i);
 		assert.throws(() => parseMuseUsage({ is_subs_active: false }), /No active Meta Muse subscription/i);
+	});
+
+	it('uses the minted subscription tier name as the real plan', () => {
+		const usage = parseMuseUsage({
+			is_subs_active: true,
+			subs_tier_name: 'Muse Code Everyday Usage',
+			subs_usage: {
+				window: { window_duration_mins: 300, used_percent: 0, resets_at: 1_800_000_000 },
+				weekly: { used_percent: 17, resets_at: 1_800_500_000 },
+			},
+		});
+		assert.equal(usage.plan, 'Muse Code Everyday Usage');
+		assert.equal(usage.windows.length, 2);
 	});
 
 	it('validates API keys against /v1/models, skips refresh, and reports usage unsupported', async () => {
@@ -355,6 +397,95 @@ describe('muse-provider: OAuth key mint, API key validation, usage windows and c
 		assert.equal(doneEvent.item.arguments, '{"x":1}');
 	});
 
+	it('reports OAuth usage activity only after a 2xx response with a body', async () => {
+		class FakeLlmAdapter {}
+		class FakeLlmError extends Error {
+			constructor(message, code, extra) {
+				super(message);
+				this.code = code;
+				Object.assign(this, extra);
+			}
+		}
+		const makeAdapter = ({ session, response, onUsageActivity }) => {
+			const MuseAdapter = createMuseAdapterClass({
+				LlmAdapter: FakeLlmAdapter,
+				LlmError: FakeLlmError,
+				EMPTY_RESPONSE_CODE: 'EMPTY_RESPONSE',
+				ModelCatalogCache: class { invalidate() {} },
+				ReasoningEffortId: (v) => v,
+				attributionHeaders: () => ({}),
+				discoverAcrossAccounts: async () => undefined,
+				discoverOrRetryAuth: async () => [],
+				errorChain: (e) => String(e),
+				httpLlmError: async (res) => new FakeLlmError(`HTTP ${res.status}`, 'HTTP_ERROR'),
+				idleWatchdog: () => ({ signal: new AbortController().signal, pulse() {}, stop() {} }),
+				isDiscoveryAborted: () => false,
+				isMissingOrInvalidCredential: () => false,
+				jsonBody: () => undefined,
+				mapFetchFailure: (_label, err) => err,
+				mergeReasoning: (_pref, base) => base,
+				proxiedFetch: async () => response,
+				resetFromFields: () => undefined,
+				resolveImages: async (msgs) => msgs,
+				streamResponses: async function* (body) {
+					await new Response(body).text();
+				},
+				subscriptionRetryPolicy: () => ({}),
+				toResponsesInput: (msgs) => ({ input: msgs }),
+				toResponsesTools: (tools) => tools.map((t) => ({ type: 'function', name: t.name })),
+				unionAccountCatalogs: async () => [],
+				DEFAULT_RETRY: {},
+				DEFAULT_RATE_LIMIT_WAIT: {},
+				DISCOVERY_TIMEOUT_MS: 5000,
+			});
+			return new MuseAdapter({
+				models: [],
+				streamIdleTimeoutMs: 10000,
+				tokens: { session: async () => session },
+				onUsageActivity,
+			});
+		};
+		const consume = async (adapter) => {
+			for await (const _ of adapter.streamAccount({ provider: 'muse', model: 'muse-spark-1.3', messages: [] }, 'acct-1')) {}
+		};
+		const oauth = { accessToken: 'LLM|test-oauth', authMode: 'oauth' };
+		const apiKey = { accessToken: 'LLM|test-api-key', authMode: 'api_key' };
+
+		const seen = [];
+		await consume(makeAdapter({
+			session: oauth,
+			response: sseResponse([]),
+			onUsageActivity: (account) => seen.push(account),
+		}));
+		assert.deepEqual(seen, ['acct-1']);
+
+		const seenApiKey = [];
+		await consume(makeAdapter({
+			session: apiKey,
+			response: sseResponse([]),
+			onUsageActivity: (account) => seenApiKey.push(account),
+		}));
+		assert.deepEqual(seenApiKey, []);
+
+		const seenEmpty = [];
+		const emptyAdapter = makeAdapter({
+			session: oauth,
+			response: new Response(null, { status: 204 }),
+			onUsageActivity: (account) => seenEmpty.push(account),
+		});
+		await assert.rejects(() => consume(emptyAdapter), (err) => err.code === 'EMPTY_RESPONSE');
+		assert.deepEqual(seenEmpty, []);
+
+		const seenError = [];
+		const errorAdapter = makeAdapter({
+			session: oauth,
+			response: jsonResponse({ error: 'boom' }, 500),
+			onUsageActivity: (account) => seenError.push(account),
+		});
+		await assert.rejects(() => consume(errorAdapter));
+		assert.deepEqual(seenError, []);
+	});
+
 	it('surfaces MUSE_CODE_CLIENT_RESTRICTED when Meta still returns 403 after full aliasing', async () => {
 		class FakeLlmAdapter {}
 		class FakeLlmError extends Error {
@@ -402,4 +533,27 @@ describe('muse-provider: OAuth key mint, API key validation, usage windows and c
 			for await (const _ of adapter.stream({ provider: 'muse', model: 'muse-spark-1.3', messages: [], tools: [{ name: 'bash' }] })) {}
 		}, (err) => err.code === MUSE_CLIENT_RESTRICTED_CODE && err.status === 403);
 	});
+});
+
+it('Muse persists only numeric quota data, isolated by account, and drops expired windows', async t => {
+  const { mkdtemp, rm, readdir, readFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { createMuseUsageCache } = await import('../components/subscriptions/lib/muse-provider.js');
+  const dir = await mkdtemp(join(tmpdir(), 'muse-windows-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const start = Date.now();
+  const account = 'private@example.com';
+  await createMuseUsageCache(dir).record(account, { secret: 'DO_NOT_SAVE', windows: [
+    { kind: 'session', usedPercent: 0, resetsAt: start + 60000, extra: 'DO_NOT_SAVE' },
+    { kind: 'weekly', usedPercent: 70, resetsAt: start + 120000 },
+  ] }, start);
+  const [file] = await readdir(dir);
+  assert.ok(!file.includes(account));
+  assert.doesNotMatch(await readFile(join(dir, file), 'utf8'), /private|DO_NOT_SAVE/);
+  const cache = createMuseUsageCache(dir);
+  assert.equal(await cache.read('other'), undefined);
+  assert.equal((await cache.read(account, start)).measuredAt, start);
+  assert.deepEqual((await cache.read(account, start + 60000)).windows.map(w => w.usedPercent), [70]);
+  assert.equal(await cache.read(account, start + 120000), undefined);
 });

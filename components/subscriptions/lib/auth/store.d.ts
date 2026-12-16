@@ -13,7 +13,7 @@
  * survive the upgrade untouched.
  */
 /** Provider routes this plugin can serve. */
-export type ProviderId = 'codex' | 'claude' | 'grok' | 'copilot' | 'antigravity' | 'muse' | 'commandcode' | 'opencode';
+export type ProviderId = 'codex' | 'claude' | 'grok' | 'copilot' | 'antigravity' | 'muse' | 'commandcode' | 'opencode' | 'opengateway';
 /** Every provider route, in display order. */
 export declare const PROVIDER_IDS: readonly ProviderId[];
 /**
@@ -149,6 +149,15 @@ export interface OpenCodeSession {
     /** Display account, for the status display. */
     account?: string;
 }
+/** OpenGateway stores an opaque account reference, not a bearer token. */
+export interface OpenGatewaySession {
+    accessToken: string;
+    refreshToken: 'opengateway-api-key';
+    expiresAt: number;
+    authMode: 'api_key';
+    account: string;
+    modelsRoute?: string;
+}
 /** The durable store shape: per provider, its accounts. */
 export interface SessionMap {
     codex?: ProviderAccounts<CodexSession>;
@@ -159,9 +168,10 @@ export interface SessionMap {
     muse?: ProviderAccounts<MuseSession>;
     commandcode?: ProviderAccounts<CommandCodeSession>;
     opencode?: ProviderAccounts<OpenCodeSession>;
+    opengateway?: ProviderAccounts<OpenGatewaySession>;
 }
 /** Any stored session, for provider-agnostic plumbing. */
-export type StoredSession = CodexSession | ClaudeSession | GrokSession | CopilotSession | AntigravitySession | MuseSession | CommandCodeSession | OpenCodeSession;
+export type StoredSession = CodexSession | ClaudeSession | GrokSession | CopilotSession | AntigravitySession | MuseSession | CommandCodeSession | OpenCodeSession | OpenGatewaySession;
 /** The session type one provider stores. */
 export type SessionOf<K extends ProviderId> = NonNullable<SessionMap[K]>['accounts'][string];
 /** One account entry as returned by {@link listAccounts} (default first). */

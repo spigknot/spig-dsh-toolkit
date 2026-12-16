@@ -154,14 +154,24 @@ export class PoolUsageTracker {
         const entry = this.entries.get(`${provider}/${account}`);
         if (!entry)
             return snapshot;
-        const fetchedAt = entry.snapshot !== undefined ? (entry.fetchedAt ?? entry.at) : entry.lastSnapshotAt;
+        // An idle Meta response may omit a still-valid weekly window. Retain it only for display.
+        if (snapshot.usageIdle && entry.lastMeasured) {
+            const { windows, fetchedAt } = entry.lastMeasured;
+            const valid = windows.filter(w => w.resetsAt > Date.now());
+            if (valid.length) return { ...snapshot, windows: valid, fetchedAt, stale: true };
+        }
+        const fetchedAt = snapshot.measuredAt ?? (entry.snapshot !== undefined ? (entry.fetchedAt ?? entry.at) : entry.lastSnapshotAt);
         return {
             ...snapshot,
             ...(fetchedAt === undefined || !Number.isFinite(fetchedAt) ? {} : { fetchedAt, staleAt: fetchedAt + this.ttlMs }),
-            stale: entry.snapshot === undefined || Date.now() - entry.at >= this.ttlMs,
+            stale: entry.snapshot === undefined || Date.now() - fetchedAt >= this.ttlMs,
             refreshFailed: entry.snapshot === undefined,
             ...(entry.snapshot === undefined ? { retryAt: entry.at + entry.cooldownMs } : {}),
         };
+    }
+    /** A first paid-by-subscription request can start a previously idle window. */
+    expireIdle(provider, account) {
+        if (this.entries.get(`${provider}/${account}`)?.snapshot?.usageIdle) this.expire(provider, account);
     }
     /** Recheck after an inference quota failure without erasing another model lane's exhaustion. */
     expire(provider, account) {
@@ -203,7 +213,10 @@ export class PoolUsageTracker {
             const lastSnapshotAt = prior?.snapshot !== undefined ? (prior.fetchedAt ?? prior.at) : prior?.lastSnapshotAt;
             pending = fetcher().then((snapshot) => {
                 const fetchedAt = Date.now();
-                this.entries.set(key, { snapshot, at: fetchedAt, fetchedAt });
+                const lastMeasured = snapshot.usageIdle
+                    ? lastSnapshot?.windows?.length ? { windows: lastSnapshot.windows, fetchedAt: lastSnapshotAt } : prior?.lastMeasured
+                    : undefined;
+                this.entries.set(key, { snapshot, at: fetchedAt, fetchedAt, lastMeasured });
                 return snapshot;
             }, (error) => {
                 if (!isMissingOrInvalidCredential(error)) {
@@ -225,7 +238,8 @@ export class PoolUsageTracker {
     }
     /** Score one member against a snapshot's windows. */
     score(member, entry, normalized = false) {
-        const windows = (entry.snapshot.windows ?? []).filter(window => windowApplies(window, member.model, member.provider));
+        if (entry.snapshot.suspended === true) return { available: false, exhausted: true, urgency: 0, fetchedAt: entry.at };
+        const windows = (entry.snapshot.windows ?? []).filter(window => window.enforcement !== 'soft' && window.enforcement !== 'none' && windowApplies(window, member.model, member.provider));
         let available = true;
         let urgency = 0;
         for (const window of windows) {

@@ -3,9 +3,11 @@ import { createAcpTransport } from "./antigravity-acp-transport.js";
 import { installAdapterRecovery } from "./antigravity-cli-recovery.js";
 import { agyBudgetLog, registerAdapterWithJournal } from "./lifecycle-journal.js";
 import { agyPromptGuard, agyRouteFix, agyToolBridge, setAgyToolBridge, agyTransport, debugLog, listAgyModels, readAgyUsage, readAgyVersion, onAgyTransportChange, setAgyPromptGuard, setAgyRouteFix, setAgyTransport } from "./antigravity-cli-local.js";
-import { MUSE_DEFAULT_MODELS, MUSE_PREEMPT_MS, completeMuseLogin, createMuseAdapterClass, createMuseApiKeySession, fetchMuseUsage, isMusePermanentRefreshError, museDeviceFlow, refreshMuse } from "./muse-provider.js";
+import { MUSE_DEFAULT_MODELS, MUSE_PREEMPT_MS, completeMuseLogin, createMuseUsageCache, createMuseAdapterClass, createMuseApiKeySession, fetchMuseUsage, isMusePermanentRefreshError, museDeviceFlow, refreshMuse } from "./muse-provider.js";
 import { CommandCodeLoginListener } from "./commandcode-login.js";
 import { COMMANDCODE_DISPLAY_NAME, COMMANDCODE_PREEMPT_MS, createCommandCodeAdapterClass, createCommandCodeApiKeySession, createCommandCodeSubscriptionSession, fetchCommandCodeModels, fetchCommandCodeUsage, isCommandCodeApiKey, isCommandCodePermanentAuthError, parseLoginCallback, refreshCommandCode } from "./commandcode-provider.js";
+import { fetchOpenGatewayUsage, openGatewayAccounts } from "./opengateway-account.js";
+import { createOpenGatewayAdapterClass } from "./opengateway-provider.js";
 import { OPENCODE_DISPLAY_NAME, OPENCODE_PREEMPT_MS, createOpenCodeAdapterClass, createOpenCodeApiKeySession, fetchOpenCodeModels, fetchOpenCodeUsage } from "./opencode-provider.js";
 import z from "@deepseek-ai/schemastery";
 import * as llm from "@deepseek-ai/dsh-llm";
@@ -1114,7 +1116,8 @@ const PROVIDER_IDS = [
 	"antigravity",
 	"muse",
 	"commandcode",
-	"opencode"
+	"opencode",
+	"opengateway"
 ];
 /**
 * Isolated LLM route for one internal provider id. New providers never reuse
@@ -1124,7 +1127,8 @@ const PROVIDER_IDS = [
 */
 const LLM_ROUTE_FOR = {
 	commandcode: "spig-commandcode",
-	opencode: "spig-opencode"
+	opencode: "spig-opencode",
+	opengateway: "spig-opengateway"
 };
 /** Internal provider id for one LLM route (inverse of `LLM_ROUTE_FOR`). */
 function internalProviderForRoute(route) {
@@ -1202,6 +1206,7 @@ function accountKeyOf(provider, session) {
 			if (fingerprint !== void 0) return `cc-${fingerprint}`;
 			return session.account ?? tokenHash(session.refreshToken);
 		}
+		case "opengateway": return session.accessToken; // opaque reference
 		case "opencode": {
 			// One Console key may serve Go, Zen, or be saved twice with a lane
 			// each: the lane is part of the identity (SHA256 of lane + key) so
@@ -1726,6 +1731,7 @@ const SUBSCRIPTIONS_AUTH_ENDPOINTS = [
 	"setAccountRotation",
 	"status",
 	"statusAccounts",
+	"servingAccount",
 	"login",
 	"loginApiKey",
 	"manual",
@@ -1969,7 +1975,7 @@ function readToggleValue(payload, field) {
 function readAccountRotationProvider(payload) {
 	if (typeof payload !== "object" || payload === null) throw new BadRequest("payload must be an object");
 	const provider = payload.provider;
-	if (provider !== "commandcode" && provider !== "opencode") throw new BadRequest("payload.provider must be \"commandcode\" or \"opencode\" (codex rotation stays on setCodexRotation)");
+	if (provider !== "commandcode" && provider !== "opencode" && provider !== "opengateway") throw new BadRequest("payload.provider must be commandcode, opencode or opengateway (codex rotation stays on setCodexRotation)");
 	return provider;
 }
 /**
@@ -1990,7 +1996,7 @@ function readLoginApiKeyMode(payload, provider) {
 		if (mode === "api-key" || mode === "subscription") return mode;
 		throw new BadRequest("payload.mode must be \"api-key\" or \"subscription\" for commandcode");
 	}
-	if (mode !== void 0) throw new BadRequest("payload.mode is not supported for muse");
+	if (mode !== void 0) throw new BadRequest(`payload.mode is not supported for ${provider}`);
 	return void 0;
 }
 /** Validate a `proxySet` payload into a shape `ProxyInput` accepts. */
@@ -2134,12 +2140,18 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
 						fastAllowed: providerSettings?.codexFastAllowed?.() === true,
 						rotationAllowed: providerSettings?.codexRotationAllowed?.() === true
 					} : {},
-					...provider === "commandcode" || provider === "opencode" ? {
+					...provider === "commandcode" || provider === "opencode" || provider === "opengateway" ? {
 						rotationAllowed: providerSettings?.rotationAllowedFor?.(provider) === true
 					} : {},
 					...provider === "antigravity" ? { agyTransport: agyTransport(), agyPromptGuard: agyPromptGuard(), agyToolBridge: agyToolBridge() } : {}
 				}];
 			})) });
+		}
+		case "servingAccount": {
+			const provider = readProvider(payload);
+			const sessionId = readSessionId(payload);
+			const model = readString(payload, "model");
+			return ok({ account: providerSettings?.servingAccount?.(provider, sessionId, model) ?? null });
 		}
 		case "statusAccounts": {
 			// Fast lane for the progressive first paint: account identities and
@@ -2164,7 +2176,7 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
 		}
 		case "loginApiKey": {
 			const provider = readProvider(payload);
-			if (provider !== "muse" && provider !== "commandcode" && provider !== "opencode") throw new BadRequest("API key login is only supported for muse, commandcode and opencode");
+			if (provider !== "muse" && provider !== "commandcode" && provider !== "opencode" && provider !== "opengateway") throw new BadRequest("API key login is only supported for muse, commandcode, opencode and opengateway");
 			const apiKey = readString(payload, "apiKey");
 			let label;
 			if (payload.label !== void 0) {
@@ -7881,15 +7893,19 @@ var PoolAdapter = class extends LlmAdapter {
 		this.poolsCache = void 0;
 		this.poolsInflight = void 0;
 	}
+	/** Last member that actually produced output. This lookup never triggers selection. */
+	servingAccount(provider, sessionId, model) {
+		const member = this.sticky.get(stickyKey(model, sessionId));
+		return member?.provider === provider ? member.account : undefined;
+	}
 	/** Drop sticky session affinity for one provider (or all) after default/auth changes. */
 	clearSticky(provider) {
 		if (provider === void 0) {
 			this.sticky.clear();
 			return;
 		}
-		const prefix = `${provider}/`;
 		for (const [key, value] of this.sticky) {
-			if (value.startsWith(prefix)) this.sticky.delete(key);
+			if (value.provider === provider) this.sticky.delete(key);
 		}
 	}
 	/** Warn once per distinct message (pools() runs on every request). */
@@ -8135,7 +8151,7 @@ var PoolAdapter = class extends LlmAdapter {
 		}
 		const included = eligible.filter((member) => quotas.get(member)?.creditFunded !== true);
 		const creditFunded = eligible.filter((member) => quotas.get(member)?.creditFunded === true);
-		const stickyMember = sessionId === void 0 ? void 0 : eligible.find((member) => memberKey(member.provider, member.account, member.model) === this.sticky.get(stickyKey(poolId, sessionId)));
+		const stickyMember = sessionId === void 0 ? void 0 : eligible.find((member) => memberKey(member.provider, member.account, member.model) === this.sticky.get(stickyKey(poolId, sessionId))?.key);
 		const stickySpendsCredits = stickyMember !== void 0 && quotas.get(stickyMember)?.creditFunded === true && included.length > 0;
 		if (this.options.strategy === "priority") {
 			const ordered = [...included, ...creditFunded];
@@ -8169,7 +8185,7 @@ var PoolAdapter = class extends LlmAdapter {
 			const oldest = this.sticky.keys().next();
 			if (oldest.done !== true) this.sticky.delete(oldest.value);
 		}
-		this.sticky.set(key, memberKey(member.provider, member.account, member.model));
+		this.sticky.set(key, { provider: member.provider, account: member.account, key: memberKey(member.provider, member.account, member.model) });
 	}
 	/**
 	* The error for an exhausted pool. It says WHY (issue #139): the last
@@ -8748,17 +8764,27 @@ var PoolUsageTracker = class {
 		const snapshot = await this.snapshotFor(provider, account, force);
 		const entry = this.entries.get(`${provider}/${account}`);
 		if (!entry) return snapshot;
-		const fetchedAt = entry.snapshot !== void 0 ? entry.fetchedAt ?? entry.at : entry.lastSnapshotAt;
+		// An idle Meta response may omit a still-valid weekly window. Retain it only for display.
+		if (snapshot.usageIdle && entry.lastMeasured) {
+			const { windows, fetchedAt } = entry.lastMeasured;
+			const valid = windows.filter(w => w.resetsAt > Date.now());
+			if (valid.length) return { ...snapshot, windows: valid, fetchedAt, stale: true };
+		}
+		const fetchedAt = snapshot.measuredAt ?? (entry.snapshot !== void 0 ? entry.fetchedAt ?? entry.at : entry.lastSnapshotAt);
 		return {
 			...snapshot,
 			...fetchedAt === void 0 || !Number.isFinite(fetchedAt) ? {} : {
 				fetchedAt,
 				staleAt: fetchedAt + this.ttlMs
 			},
-			stale: entry.snapshot === void 0 || Date.now() - entry.at >= this.ttlMs,
+			stale: entry.snapshot === void 0 || Date.now() - fetchedAt >= this.ttlMs,
 			refreshFailed: entry.snapshot === void 0,
 			...entry.snapshot === void 0 ? { retryAt: entry.at + entry.cooldownMs } : {}
 		};
+	}
+	/** A first paid-by-subscription request can start a previously idle window. */
+	expireIdle(provider, account) {
+		if (this.entries.get(`${provider}/${account}`)?.snapshot?.usageIdle) this.expire(provider, account);
 	}
 	/** Recheck after an inference quota failure without erasing another model lane's exhaustion. */
 	expire(provider, account) {
@@ -8793,11 +8819,10 @@ var PoolUsageTracker = class {
 			const lastSnapshotAt = prior?.snapshot !== void 0 ? prior.fetchedAt ?? prior.at : prior?.lastSnapshotAt;
 			pending = fetcher().then((snapshot) => {
 				const fetchedAt = Date.now();
-				this.entries.set(key, {
-					snapshot,
-					at: fetchedAt,
-					fetchedAt
-				});
+				const lastMeasured = snapshot.usageIdle
+					? lastSnapshot?.windows?.length ? { windows: lastSnapshot.windows, fetchedAt: lastSnapshotAt } : prior?.lastMeasured
+					: undefined;
+				this.entries.set(key, { snapshot, at: fetchedAt, fetchedAt, lastMeasured });
 				return snapshot;
 			}, (error) => {
 				if (!isMissingOrInvalidCredential(error)) this.entries.set(key, {
@@ -8817,7 +8842,8 @@ var PoolUsageTracker = class {
 	}
 	/** Score one member against a snapshot's windows. */
 	score(member, entry, normalized = false) {
-		const windows = (entry.snapshot.windows ?? []).filter((window) => windowApplies(window, member.model, member.provider));
+		if (entry.snapshot.suspended === true) return { available: false, exhausted: true, urgency: 0, fetchedAt: entry.at };
+		const windows = (entry.snapshot.windows ?? []).filter((window) => window.enforcement !== 'soft' && window.enforcement !== 'none' && windowApplies(window, member.model, member.provider));
 		let available = true;
 		let urgency = 0;
 		for (const window of windows) {
@@ -13078,7 +13104,8 @@ const PROVIDER_TOOLS = {
 	antigravity: [],
 	muse: [],
 	commandcode: [],
-	opencode: []
+	opencode: [],
+	opengateway: []
 };
 /** Mirrors `PromptCacheTtl` in translate/anthropic.ts; kept here so the client bundle needs no translate import. */
 const PROMPT_CACHE_TTLS = ["5m", "1h"];
@@ -13156,7 +13183,7 @@ function validatePreferences(provider, input) {
 		result.fastAllowed = raw.fastAllowed;
 	}
 	if (raw.rotationAllowed !== void 0) {
-		if (provider !== "codex" && provider !== "commandcode" && provider !== "opencode") throw new Error("rotationAllowed is currently supported only for Codex, CommandCode and OpenCode");
+		if (provider !== "codex" && provider !== "commandcode" && provider !== "opencode" && provider !== "opengateway") throw new Error("rotationAllowed is currently supported only for Codex, CommandCode, OpenCode and OpenGateway");
 		if (typeof raw.rotationAllowed !== "boolean") throw new Error("rotationAllowed must be a boolean");
 		result.rotationAllowed = raw.rotationAllowed;
 	}
@@ -13406,7 +13433,8 @@ const providerIdSchema = z.union([
 	"antigravity",
 	"muse",
 	"commandcode",
-	"opencode"
+	"opencode",
+	"opengateway"
 ]);
 const modelEntrySchema = z.object({
 	id: z.string().required(),
@@ -13430,7 +13458,8 @@ const Config = z.object({
 		"antigravity",
 		"muse",
 		"commandcode",
-		"opencode"
+		"opencode",
+		"opengateway"
 	]),
 	codexClientVersion: z.string(),
 	streamIdleTimeoutMs: z.number().min(1).default(DEFAULT_STREAM_IDLE_TIMEOUT_MS),
@@ -13448,7 +13477,8 @@ const Config = z.object({
 		antigravity: z.array(modelEntrySchema),
 		muse: z.array(modelEntrySchema),
 		commandcode: z.array(modelEntrySchema),
-		opencode: z.array(modelEntrySchema)
+		opencode: z.array(modelEntrySchema),
+		opengateway: z.array(modelEntrySchema)
 	}),
 	antigravity: z.object({
 		clientId: z.string(),
@@ -13578,7 +13608,8 @@ const DEFAULT_MODELS = {
 	],
 	muse: MUSE_DEFAULT_MODELS,
 	commandcode: [],
-	opencode: []
+	opencode: [],
+	opengateway: []
 };
 /** Validate and detach the model catalog for every provider. */
 function resolveCatalog(models) {
@@ -13594,7 +13625,8 @@ function resolveCatalog(models) {
 		antigravity: resolve$1("antigravity"),
 		muse: resolve$1("muse"),
 		commandcode: resolve$1("commandcode"),
-		opencode: resolve$1("opencode")
+		opencode: resolve$1("opencode"),
+		opengateway: resolve$1("opengateway")
 	};
 }
 /** The display account of a stored session, for the status endpoint. */
@@ -13613,6 +13645,7 @@ function accountOf(provider, session) {
 		// Key-based providers surface only the safe label the user typed or the
 		// masked key tail the provider module stored — never key material.
 		case "commandcode": return session.account;
+		case "opengateway":
 		case "opencode": return session.account;
 	}
 }
@@ -13627,6 +13660,7 @@ function planOf(provider, session) {
 		case "muse": return session.plan;
 		// Go/Zen entitlement is lane-scoped, not a plan name; lanes ride along
 		// separately so quota windows never park the wrong lane.
+		case "opengateway":
 		case "opencode": return;
 	}
 }
@@ -13716,7 +13750,8 @@ var SubscriptionsAuthController = class {
 	* cannot be read off the flow manager.
 	*/
 	claims = /* @__PURE__ */ new Map();
-	constructor(flows, deviceFlows, onAuthChanged, resolveAttachments, usageFetchers = {}, readClaudeCreds = readClaudeCodeCredentials, poolUsage = void 0, antigravityConfig = {}, clientVersions = {}, resetRedemption, onUsageForced) {
+	constructor(flows, deviceFlows, onAuthChanged, resolveAttachments, usageFetchers = {}, readClaudeCreds = readClaudeCodeCredentials, poolUsage = void 0, antigravityConfig = {}, clientVersions = {}, resetRedemption, onUsageForced, gateway) {
+		this.gateway = gateway;
 		this.flows = flows;
 		this.deviceFlows = deviceFlows;
 		this.onAuthChanged = onAuthChanged;
@@ -13742,7 +13777,7 @@ var SubscriptionsAuthController = class {
 		const fetcher = this.usageFetchers[provider];
 		if (fetcher === void 0) return Promise.resolve({ supported: false });
 		if (this.poolUsage === void 0) return fetcher(account, signal).then((snapshot) => {
-			const fetchedAt = Date.now();
+			const fetchedAt = snapshot.measuredAt ?? Date.now();
 			return {
 				...snapshot,
 				fetchedAt,
@@ -13814,6 +13849,7 @@ var SubscriptionsAuthController = class {
 					// API-key sessions never expire: omit expiresAt instead of
 					// serializing a sentinel (Number.MAX_SAFE_INTEGER has no date).
 					...session.authMode === "api_key" ? {} : { expiresAt: session.expiresAt },
+					...provider === "opengateway" && session.modelsRoute ? { modelsRoute: session.modelsRoute } : {},
 					...account === void 0 ? {} : { account },
 					...plan === void 0 ? {} : { plan },
 					...lanes === void 0 ? {} : { lanes }
@@ -13855,6 +13891,7 @@ var SubscriptionsAuthController = class {
 					// API-key sessions never expire: omit expiresAt instead of
 					// serializing a sentinel (Number.MAX_SAFE_INTEGER has no date).
 					...session.authMode === "api_key" ? {} : { expiresAt: session.expiresAt },
+					...provider === "opengateway" && session.modelsRoute ? { modelsRoute: session.modelsRoute } : {},
 					...account === void 0 ? {} : { account },
 					...plan === void 0 ? {} : { plan },
 					...lanes === void 0 ? {} : { lanes }
@@ -13864,6 +13901,10 @@ var SubscriptionsAuthController = class {
 		};
 	}
 	async login(provider, method) {
+		if (provider === "opengateway") {
+			await this.saveGateway(await this.gateway.link());
+			return {};
+		}
 		if (provider === "antigravity") throw new BadRequest("Sign in with the official agy CLI on the Harness host.");
 		if (provider === "commandcode") {
 			this.cancelCommandCodeAttempt(provider);
@@ -13909,9 +13950,15 @@ var SubscriptionsAuthController = class {
 		this.completions.set(provider, this.complete(provider, attempt, this.claim(provider)));
 		return { authorizeUrl: attempt.authorizeUrl };
 	}
+	async saveGateway(session) {
+		await this.persist("opengateway", session);
+		this.lastError.delete("opengateway");
+		this.onAuthChanged("opengateway", accountKeyOf("opengateway", session));
+	}
 	async loginApiKey(provider, apiKey, label, signal, mode) {
+		if (provider === "opengateway") return this.saveGateway(await this.gateway.manual(apiKey, label, signal));
 		if (provider === "muse") {
-			if (mode !== void 0) throw new BadRequest("payload.mode is not supported for muse");
+			if (mode !== void 0) throw new BadRequest(`payload.mode is not supported for ${provider}`);
 			const session = await createMuseApiKeySession(apiKey, label, proxiedFetch, signal);
 			this.claim(provider);
 			this.deviceFlows.pending(provider)?.cancel();
@@ -14124,6 +14171,7 @@ var SubscriptionsAuthController = class {
 		this.deviceFlows.pending(provider)?.cancel();
 		this.cancelCommandCodeAttempt(provider);
 		await deleteAccountSession(provider, account);
+		if (provider === "opengateway") await this.gateway.remove(account);
 		this.lastError.delete(provider);
 		this.onAuthChanged(provider, account);
 	}
@@ -14206,6 +14254,7 @@ function apply(ctx, config) {
 		poolAdapter?.invalidate();
 		for (const [route, handle] of handles) handle.replace([route]);
 	};
+	const museReadings = createMuseUsageCache(dshHomePath("plugins", "subscriptions", "muse-usage"));
 	const authChanged = (provider, account) => {
 		if (provider === "codex" || provider === "grok") imagePool.clear(provider, account);
 		if (provider === "copilot") copilotAdapter?.clearReplayState();
@@ -14220,6 +14269,7 @@ function apply(ctx, config) {
 	let codexTokens;
 	let claudeTokens;
 	let grokTokens;
+	const gateway = openGatewayAccounts(ctx, proxiedFetch);
 	const usageFetchers = {};
 	const modelSpeeds = new ModelSpeeds();
 	const speedBySession = /* @__PURE__ */ new Map();
@@ -14279,6 +14329,7 @@ function apply(ctx, config) {
 	* name here would throw at apply time and take every provider down.
 	*/
 	const aggregatorTranslatorDeps = {
+		QUOTA_EXCEEDED_CODE,
 		LlmAdapter,
 		LlmError,
 		EMPTY_RESPONSE_CODE,
@@ -14537,7 +14588,12 @@ function apply(ctx, config) {
 				}
 			});
 			accountTokens.set("muse", tokens);
-			usageFetchers.muse = async (account, signal) => fetchMuseUsage(await tokens.session(account), proxiedFetch, signal);
+			usageFetchers.muse = async (account, signal) => {
+				const session = await tokens.session(account);
+				const measured = session.authMode === "oauth" ? await museReadings.read(account) : void 0;
+				if (measured) return { ...measured, plan: session.plan };
+				return fetchMuseUsage(session, proxiedFetch, signal);
+			};
 			const MuseAdapter = createMuseAdapterClass({
 				LlmAdapter,
 				LlmError,
@@ -14570,6 +14626,11 @@ function apply(ctx, config) {
 			});
 			const adapter = new MuseAdapter({
 				models: catalog.muse,
+				onUsageActivity: (account) => poolUsage?.expireIdle("muse", account),
+				onSubscriptionUsage: (account, snapshot) => {
+					void museReadings.record(account, snapshot);
+					poolUsage?.invalidate("muse", account);
+				},
 				streamIdleTimeoutMs,
 				rateLimit,
 				tokens,
@@ -14618,6 +14679,31 @@ function apply(ctx, config) {
 			});
 			adapters.set("commandcode", adapter);
 			handles.set(llmRouteFor("commandcode"), registerRouted("commandcode", adapter));
+			break;
+		}
+		case "opengateway": {
+			// Keep the shared account roster, but resolve the actual secret only
+			// for an authenticated operation, never when building public status.
+			const tokens = new class extends AccountTokenManager {
+				async session(account) {
+					const ref = await this.peek(account);
+					if (!ref) throw this.missingCredential();
+					return gateway.resolve(ref);
+				}
+			}({ provider: "opengateway", displayName: "OpenGateway" });
+			accountTokens.set("opengateway", tokens);
+			usageFetchers.opengateway = async (account, signal) => fetchOpenGatewayUsage(await tokens.session(account), proxiedFetch, signal);
+			const OpenGatewayAdapter = createOpenGatewayAdapterClass(aggregatorTranslatorDeps);
+			const adapter = new OpenGatewayAdapter({
+				models: catalog.opengateway, streamIdleTimeoutMs, rateLimit, tokens,
+				discovery: !overridden.has("opengateway"), onWarn, resolveAttachments,
+				catalogStore: catalogStore("opengateway"), onCatalogChanged: catalogChanged,
+				accountCatalogStore: (account) => accountCatalogStore("opengateway", account),
+				defaultEffortOf: (model) => defaultEffortOf("opengateway", model),
+				pool: () => preferences.rotationAllowedFor("opengateway") ? poolAdapter : void 0
+			});
+			adapters.set("opengateway", adapter);
+			handles.set(llmRouteFor("opengateway"), registerRouted("opengateway", adapter));
 			break;
 		}
 		case "opencode": {
@@ -14680,8 +14766,9 @@ function apply(ctx, config) {
 					const fetcher = usageFetchers.commandcode;
 					return fetcher === void 0 ? void 0 : () => fetcher(account, AbortSignal.timeout(POOL_USAGE_TIMEOUT_MS));
 				}
+				case "opengateway":
 				case "opencode": {
-					const fetcher = usageFetchers.opencode;
+					const fetcher = usageFetchers[provider];
 					return fetcher === void 0 ? void 0 : () => fetcher(account, AbortSignal.timeout(POOL_USAGE_TIMEOUT_MS));
 				}
 				case "antigravity": return async () => ({
@@ -14857,7 +14944,7 @@ function apply(ctx, config) {
 			source: "config"
 		}) } : {},
 		...providers.includes("claude") ? { claude: presentedVersion(claudeVersion) } : {}
-	}, resetRedemption, (provider, account) => poolHealth?.clear(provider, account)), speed, {
+	}, resetRedemption, (provider, account) => poolHealth?.clear(provider, account), gateway), speed, {
 		get: () => proxyGetConfig(),
 		set: (input) => proxySetConfig(input),
 		test: (payload) => proxyTestConnection(payload.url, payload.proxy)
@@ -14867,6 +14954,8 @@ function apply(ctx, config) {
 		codexFastAllowed: () => preferences.codexFastAllowed(),
 		codexRotationAllowed: () => preferences.codexRotationAllowed(),
 		rotationAllowedFor: (provider) => preferences.rotationAllowedFor(provider),
+		servingAccount: (provider, sessionId, model) => (provider !== "codex" && !Object.hasOwn(LLM_ROUTE_FOR, provider)) || preferences.rotationAllowedFor(provider)
+			? poolAdapter?.servingAccount(provider, sessionId, model) : void 0,
 		/** Merge one toggle into the stored provider document (`set` replaces it whole). */
 		async patch(provider, partial) {
 			await this.set(provider, {
