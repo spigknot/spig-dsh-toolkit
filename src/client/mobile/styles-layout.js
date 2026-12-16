@@ -1656,7 +1656,177 @@ const MOBILE_STYLE_LAYOUT = `
       max-width: 30px !important;
       height: 30px !important;
       min-height: 30px !important;
-      margin-left: -9px !important;
+      margin-left: -8px !important;
+    }
+
+    /* Phone input bar: the host puts optional tools AND the model inside
+       standardControls. Only that middle track may pay for a wider label.
+       Leave the expanded activity surface and hidden tools to the host. */
+    [data-mobile-nav="frame"] [data-phase] [data-composer-card]
+    [class*="_row"]:has(> [class*="_tools"]:not([hidden])):has(> [class*="_trailing"] > [class*="_standardControls"]:not([hidden])) {
+      flex-wrap: nowrap !important;
+      position: relative;
+
+      & > [class*="_tools"] {
+        flex: none;
+        column-gap: 8px;
+        & > [class*="_modes"] {
+          display: contents;
+          & > [class*="_trigger"] {
+            flex: none;
+            width: 33px;
+            max-width: 33px;
+          }
+          & > [class*="_trigger"]:has([class*="_triggerIcon"]) > [class*="_triggerLabel"] {
+            display: none;
+          }
+          & > [class*="_trigger"]:not(:has([class*="_triggerIcon"])) > [class*="_triggerLabel"] {
+            display: block !important;
+          }
+          /* Plan must not push the attachment target when it appears. */
+          & > [class*="_wrap"] {
+            order: 1;
+            flex: none;
+            & > [class*="_chip"]:has([class*="_glyph"]) {
+              width: 34px;
+              padding: 0 8px;
+              gap: 0;
+              font-size: 0;
+            }
+          }
+        }
+        /* Keep the vertical hit extension, never intercept adjacent taps. */
+        & [data-mobile-nav="file-upload"]::after { inset: -7px 0; }
+      }
+      @container dsh-mobile-composer (min-width: 461px) {
+        & > [class*="_tools"] > [class*="_modes"] > [class*="_trigger"] {
+          width: auto;
+          max-width: 114px;
+          & > [class*="_triggerLabel"] { display: block !important; }
+        }
+      }
+      @media (max-width: 383px) {
+        &:has(> [class*="_tools"] > [class*="_modes"] > [class*="_wrap"]) { margin-top: 32px; }
+        & > [class*="_tools"] > [class*="_modes"] > [class*="_wrap"] {
+          position: absolute;
+          bottom: calc(100% + 3px);
+          left: 8px;
+        }
+      }
+
+      /* With Stop + Send on a small phone, share the Plan shelf with
+         optional tools rather than hiding a name or clipping the effort. */
+      @media (max-width: 399px) {
+        &:has([class*="_primary"] ~ [class*="_primary"]):has([class*="_standardControls"] > :is(.dsh-subscription-speed, .dsm-workbuddy-composer-credits)) {
+          margin-top: 32px;
+          & [class*="_standardControls"] > :is(.dsh-subscription-speed, .dsm-workbuddy-composer-credits) {
+            position: absolute !important;
+            bottom: calc(100% + 2px);
+            left: 50%;
+            transform: translateX(-50%);
+            max-width: 55%;
+          }
+        }
+      }
+      & > [class*="_trailing"] {
+        flex: 1 1 0%;
+        justify-content: flex-end;
+        & > [class*="_primary"] { flex: none; margin-left: 0; }
+        & > [class*="_standardControls"] {
+          flex: 1 1 0%;
+          min-width: 0;
+          gap: 4px;
+          justify-content: flex-end;
+          container: composer-center / inline-size;
+          & > [data-seat-root] {
+            flex: 1 1 0%;
+            min-width: 0;
+            container: model-seat / inline-size;
+          }
+          & [data-seat-trigger] {
+            min-width: 0;
+            max-width: 100%;
+            padding: 0 4px;
+            /* Split the remaining width evenly, capping each name at its
+               natural width so its sibling can claim the unused share. */
+            & > [class*="_chipModel"]:has(> span + span + span) {
+              display: flex;
+              flex: 1 1 auto;
+              min-width: 0;
+              & > span:nth-child(2) { flex: none; white-space: pre; }
+              & > span:first-child, & > span:last-child {
+                flex: 1 1 0px;
+                min-width: 0;
+                max-width: max-content;
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+              }
+            }
+            & > [class*="_chipEffort"] {
+              flex: none;
+              font-size: 67%;
+              line-height: 1.15;
+              margin-left: 3px;
+              padding-left: 3px;
+              white-space: nowrap;
+            }
+          }
+          /* Keep the original button text as the accessible name. Do not
+             clip the root: the menu opens above it, outside the row. */
+          & > .dsh-subscription-speed {
+            flex: 0 0 30px;
+            min-width: 0;
+            & > button[aria-haspopup="menu"] {
+              width: 30px;
+              height: 30px;
+              font-size: 0 !important;
+              padding: 0 !important;
+              &::before { content: '⚡' / ''; font-size: 15px; }
+            }
+            & > [role="menu"] {
+              left: 50%;
+              right: auto !important;
+              transform: translateX(-50%);
+              width: 180px;
+              max-height: min(50dvh, 240px);
+              overflow-y: auto;
+            }
+          }
+          & > .dsm-workbuddy-composer-credits {
+            flex: 0 1 40%;
+            min-width: 24px;
+            gap: 0;
+            &:has(> button + button) { min-width: 48px; }
+            & > button {
+              display: block;
+              min-width: 24px;
+              min-height: 28px;
+              padding-inline: 2px;
+              overflow: hidden;
+              text-overflow: ellipsis;
+              white-space: nowrap;
+            }
+          }
+          @container model-seat (max-width: 200px) {
+            & [data-seat-trigger] > [class*="_chevron"] { margin-left: 2px; }
+          }
+          @container model-seat (max-width: 140px) {
+            & [data-seat-trigger] > [class*="_chevron"] { display: none; }
+          }
+          /* Stack inside the same button, never wrap the host tool row. */
+          @container model-seat (max-width: 110px) {
+            & [data-seat-trigger]:has(> [class*="_chipEffort"]) {
+              width: 100%;
+              flex-direction: column;
+              justify-content: center;
+              padding: 0 1px;
+              & > [class*="_chipModel"] { flex: none; max-width: 100%; width: max-content; line-height: 1.1; }
+              & > [class*="_chipEffort"] { margin: 0; padding: 0; border: 0; }
+            }
+          }
+        }
+      }
     }
 
     [data-phase] [class*="_card"]:has(textarea, [data-composer-input]) [class*="_row"]:has([class*="_trailing"]) [class*="_add"] svg,

@@ -50,6 +50,115 @@ function buildPage() {
     + SHELL_HTML + scripts.join('\n');
 }
 
+// Run inside the existing, offline browser target with the mounted bundle.
+// Reproduce the host's nested standardControls, not just a flat slot row.
+function composerGeometry() {
+  const fixture = document.createElement('div');
+  fixture.dataset.mobileNav = 'frame';
+  fixture.style.cssText = 'position:fixed;inset:0;z-index:99999;pointer-events:auto;font:13px Arial';
+  fixture.innerHTML = `<style>
+    #geometry * {box-sizing:border-box}
+    #geometry [data-composer-input] {height:36px}
+    #geometry {position:fixed!important;bottom:20px;left:16px;right:16px;width:auto!important;z-index:99999}
+    .probe_row,.probe_tools,.probe_modes,.probe_trailing,.probe_standardControls,.probe_root,.probe_trigger {display:flex;align-items:center;min-width:0;gap:12px}
+    .probe_row {flex-wrap:wrap;justify-content:space-between}
+    .probe_trailing {flex:none;margin-left:auto}
+    .probe_trigger {height:28px;border:0}
+    .probe_triggerIcon,.probe_chevron {flex:none;width:16px}
+    .probe_chip {display:flex;width:fit-content;max-width:min(360px,100vw - 80px);min-width:0;align-items:center;height:28px;border:0;padding:0 8px}
+    .probe_chipModel {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}
+    .probe_chipEffort {flex:none;margin-left:6px;padding-left:6px;white-space:nowrap}
+    .probe_wrap {display:inline-flex}
+    </style><div data-phase="active"><div id="geometry" data-composer-card class="probe_card">
+    <div data-composer-input></div><div class="probe_row">
+    <div class="probe_tools"><button class="probe_add">+</button><input type="file" hidden>
+    <div class="probe_modes"><button class="probe_trigger"><span class="probe_triggerIcon"></span><span class="probe_triggerLabel">Full access</span><span class="probe_chevron"><svg width="16" height="16"><path d="M3 5l5 5 5-5" fill="none" stroke="currentColor"/></svg></span></button></div>
+    <button data-mobile-nav="file-upload"><svg width="18" height="18"></svg></button></div>
+    <div class="probe_trailing"><div class="probe_standardControls"></div><button class="probe_primary">↑</button></div>
+    </div></div></div>`;
+  document.body.append(fixture);
+  const get = s => fixture.querySelector(s);
+  const controls = get('.probe_standardControls');
+  const send = get('.probe_primary');
+  const fixed = [get('.probe_add'), get('.probe_trigger'), get('[data-mobile-nav="file-upload"]'), send];
+  const boxes = () => fixed.map(el => {
+    const r = el.getBoundingClientRect();
+    return [r.x, r.y, r.width, r.height];
+  });
+  const problems = [];
+  let count = 0, reference;
+  try {
+    for (const extra of ['', 'speed', 'credits', 'long', 'native', 'ChatGPT', 'CommandCode', 'both-long', 'short-model', 'short-provider']) {
+      for (const flags of [0, 1, 2, 3, 4, 5, 6, 7]) {
+        const [provider, label, effort] = extra === 'ChatGPT' ? ['ChatGPT', 'GPT-6.3-Astra', 'Medium']
+          : extra === 'CommandCode' ? ['CommandCode', 'DeepSeek V4.1 Flash', 'Max']
+          : extra === 'both-long' ? ['W'.repeat(75), 'Model'.repeat(16), 'High']
+          : extra === 'short-model' ? ['Provider'.repeat(20), 'M', 'Medium']
+          : extra === 'short-provider' ? ['P', 'Model'.repeat(20), 'Low']
+          : ['Provider', extra === 'long' ? 'A'.repeat(90) : extra ? 'GPT-5.4' : 'Ember', 'Extra High'];
+        controls.innerHTML = (extra === 'speed' ? `<div class="dsh-subscription-speed" style="display:inline-flex;position:relative"><button aria-haspopup="menu" style="font-size:12px;padding:2px 8px;white-space:nowrap">Speed · Standard</button></div>`
+          : extra === 'credits' ? `<span class="dsm-workbuddy-composer-credits" style="display:inline-flex;white-space:nowrap"><button aria-haspopup="dialog">Credits · 23456</button><button aria-haspopup="dialog">2 new</button></span>` : '')
+          + (extra === 'native' ? '<div class="probe_root"><button class="probe_trigger" aria-haspopup="menu">AI</button></div>'
+            : `<div class="probe_root" data-seat-root><button class="probe_chip" data-seat-trigger><span class="probe_chipModel"><span>${provider}</span><span>: </span><span>${label}</span></span><span class="probe_chipEffort">${effort}</span><span class="probe_chevron"></span></button></div>`);
+        fixture.querySelectorAll('.probe_optional').forEach(el => el.remove());
+        if (!(flags & 1)) send.insertAdjacentHTML('beforebegin', '<span class="probe_optional" data-mobile-nav="stats-ring-reserve"></span>');
+        if (flags & 2) send.insertAdjacentHTML('beforebegin', '<button class="probe_optional probe_primary">■</button>');
+        if (flags & 4) get('.probe_modes').insertAdjacentHTML('beforeend', '<span class="probe_optional probe_wrap"><button class="probe_chip"><span class="probe_glyph"><svg width="14" height="14"></svg></span>Plan</button></span>');
+        const rects = boxes();
+        reference ??= rects;
+        const id = `${extra || 'short'}:${flags}`;
+        if (rects.some((r, i) => r.some((v, j) => Math.abs(v - reference[i][j]) > 0.5))) problems.push(`${id}: controls moved ${JSON.stringify(rects)}`);
+        for (const button of fixture.querySelectorAll('button')) {
+          const r = button.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+          if (r.width < 24 || !button.contains(hit)) problems.push(`${id}: blocked ${button.className || button.parentElement.className}`);
+        }
+        const card = get('#geometry').getBoundingClientRect();
+        const left = fixed[0].getBoundingClientRect().left - card.left;
+        const right = card.right - send.getBoundingClientRect().right;
+        if (Math.abs(left - right) > 0.5) problems.push(`${id}: unequal margins ${left}/${right}`);
+        const arrow = fixed[1].querySelector('svg').getBoundingClientRect();
+        const clip = fixed[2].querySelector('svg').getBoundingClientRect();
+        if (!arrow.width || !clip.width || clip.left - arrow.right < 4) problems.push(`${id}: clip overlaps chevron`);
+        const access = fixed[1].getBoundingClientRect();
+        if (!fixed[1].contains(document.elementFromPoint(access.right - 3, access.y + access.height / 2))) problems.push(`${id}: clip steals access tap`);
+        const plan = get('.probe_wrap');
+        if (plan && plan.getBoundingClientRect().top < get('[data-composer-input]').getBoundingClientRect().bottom) problems.push(`${id}: plan covers input`);
+        const speed = get('.dsh-subscription-speed');
+        if (speed) {
+          speed.insertAdjacentHTML('afterbegin', '<div role="menu" style="position:absolute;bottom:100%;right:0;min-width:180px;height:100px"></div>');
+          const menu = speed.firstElementChild.getBoundingClientRect();
+          if (menu.left < 0 || menu.right > innerWidth || menu.top < 0) problems.push(`${id}: menu outside viewport`);
+          if (boxes().some((r, i) => r.some((v, j) => Math.abs(v - rects[i][j]) > 0.5))) problems.push(`${id}: menu shifted row`);
+        }
+        const model = get('.probe_chipModel');
+        if (model && model.getBoundingClientRect().width < 12) problems.push(`${id}: unreadable model`);
+        if (model) {
+          const [brand, sep, name] = model.children;
+          const level = get('.probe_chipEffort');
+          const ratio = parseFloat(getComputedStyle(level).fontSize) / parseFloat(getComputedStyle(model).fontSize);
+          if (!level.clientWidth || level.scrollWidth > level.clientWidth + 1 || Math.abs(ratio - 0.67) > 0.01) problems.push(`${id}: effort clipped or wrong size`);
+          const available = model.clientWidth - sep.getBoundingClientRect().width;
+          const a = brand.getBoundingClientRect().width, b = name.getBoundingClientRect().width;
+          const clipped = brand.scrollWidth > brand.clientWidth || name.scrollWidth > name.clientWidth;
+          if (!a || !b || a + b > available + 1 || (clipped && a + b < available - 1)) problems.push(`${id}: missing label or unused space (${a}, ${b}, ${available})`);
+          if (extra === 'both-long' && Math.abs(a - b) > 1) problems.push(`${id}: unequal split`);
+          if (extra === 'short-model' && (b >= a || name.scrollWidth > name.clientWidth + 1)) problems.push(`${id}: short model`);
+          if (extra === 'short-provider' && (a >= b || brand.scrollWidth > brand.clientWidth + 1)) problems.push(`${id}: short provider`);
+          const button = model.parentElement;
+          if (button.scrollWidth > button.clientWidth + 1 || button.scrollHeight > button.clientHeight + 1) problems.push(`${id}: chip overflow`);
+        }
+        if (Math.abs(send.getBoundingClientRect().right - get('.probe_row').getBoundingClientRect().right + 8) > 0.5) problems.push(`${id}: send inset`);
+        count++;
+      }
+    }
+    controls.replaceChildren();
+    if (boxes().some((r, i) => r.some((v, j) => Math.abs(v - reference[i][j]) > 0.5))) problems.push('loading: controls moved');
+    if (getComputedStyle(get('.probe_row')).containerName !== 'dsh-mobile-composer') problems.push('missing host row container');
+    return { count, failures: problems.length, first: problems.slice(0, 3), reference };
+  } finally { fixture.remove(); }
+}
+
 const SCENARIOS = [
   { name: 'desktop', width: 1280, height: 800, pointer: 'fine', hover: 'hover', touch: false },
   { name: 'phone', width: 390, height: 844, pointer: 'coarse', hover: 'none', touch: true },
@@ -264,6 +373,13 @@ test('Mobile client behaves per viewport in headless Chrome (desktop/phone/table
     assertHeaderCheck(c, '390x844/coarse (pointer flip)');
     assert.equal(c.focusPatched, true, `390 coarse after flip: focus guard re-armed by pointer alone (mobileMq=${c.mobileMq} touchMq=${c.touchMq})`);
 
+    for (const width of [390, 320, 344, 360, 375, 383, 384, 412, 424, 430, 480, 540, 767]) {
+      await send2('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: false });
+      const geometry = await evaluate2(`(${composerGeometry.toString()})()`);
+      assert.equal(geometry.count, 80);
+      assert.equal(geometry.failures, 0, `${width}px: ${JSON.stringify(geometry)}`);
+      if (width === 390) assert.deepEqual(geometry.reference.map(r => r[0]), [24, 62, 95, 336]);
+    }
     const matrix = [
       [320, 568, 'coarse'], [360, 640, 'coarse'], [390, 844, 'coarse'],
       [768, 1024, 'coarse'], [1023, 768, 'coarse'], [1024, 768, 'coarse'],
