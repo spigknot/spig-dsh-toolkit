@@ -96,11 +96,14 @@ test('trash rejects active session or wrong project, and supports full trash -> 
   assert.equal(trashed.ok, true);
   const list1 = await h.call('spig-archive.listTrash');
   assert.equal(list1.value.items.length, 1);
+  const sidebar = () => h.call('spig-archive.listTrash', { idsOnly: true }).then(r => r.value);
+  assert.deepEqual(await sidebar(), { sessionIds: ['s1'] }, 'sidebar reads only IDs, without titles or other metadata');
 
   const restored = await h.call('spig-archive.restore', { entryId: trashed.value.entryId, revision: trashed.value.revision });
   assert.equal(restored.ok, true);
   const list2 = await h.call('spig-archive.listTrash');
   assert.equal(list2.value.items.length, 0);
+  assert.deepEqual(await sidebar(), { sessionIds: [] });
 
   const trashed2 = await h.call('spig-archive.trash', { sessionId: 's1', workspaceId: 'ws-a' });
   const prep = await h.call('spig-archive.preparePurge', { entryId: trashed2.value.entryId, revision: trashed2.value.revision });
@@ -111,6 +114,7 @@ test('trash rejects active session or wrong project, and supports full trash -> 
   assert.equal(purged.value.state, 'purged');
   const list3 = await h.call('spig-archive.listTrash');
   assert.equal(list3.value.items.length, 0);
+  assert.deepEqual(await sidebar(), { sessionIds: ['s1'] }, 'simulated purge must not resurrect a sidebar row');
 });
 
 test('unarchive calls workspaceRegistry.unarchiveSession and removes from archived list', async (t) => {
