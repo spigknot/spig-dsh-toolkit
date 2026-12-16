@@ -21,7 +21,7 @@ export const SUBSCRIPTIONS_AUTH_PREFIX = 'subscriptions-auth.';
  */
 export const SUBSCRIPTIONS_AUTH_ENDPOINTS = [
     'providerSettings', 'setProviderSettings',
-    'status', 'statusAccounts', 'login', 'loginApiKey', 'manual', 'cancel', 'logout', 'setDefault', 'usage',
+    'status', 'statusAccounts', 'servingAccount', 'login', 'loginApiKey', 'manual', 'cancel', 'logout', 'setDefault', 'usage',
     'image', 'video', 'prepareReset', 'consumeReset',
     'speed', 'setSpeed', 'setAccountRotation',
     'proxyGet', 'proxySet', 'proxyTest',
@@ -263,8 +263,8 @@ function readAccountRotationProvider(payload) {
     if (typeof payload !== 'object' || payload === null)
         throw new BadRequest('payload must be an object');
     const provider = payload.provider;
-    if (provider !== 'commandcode' && provider !== 'opencode')
-        throw new BadRequest('payload.provider must be "commandcode" or "opencode" (codex rotation stays on setCodexRotation)');
+    if (provider !== 'commandcode' && provider !== 'opencode' && provider !== 'opengateway')
+        throw new BadRequest('payload.provider must be commandcode, opencode or opengateway (codex rotation stays on setCodexRotation)');
     return provider;
 }
 /**
@@ -288,7 +288,7 @@ function readLoginApiKeyMode(payload, provider) {
         throw new BadRequest('payload.mode must be "api-key" or "subscription" for commandcode');
     }
     if (mode !== undefined)
-        throw new BadRequest('payload.mode is not supported for muse');
+        throw new BadRequest(`payload.mode is not supported for ${provider}`);
     return undefined;
 }
 /** Validate a `proxySet` payload into a shape `ProxyInput` accepts. */
@@ -405,9 +405,15 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
                                 rotationAllowed: providerSettings?.codexRotationAllowed?.() === true } : {}),
                             ...(provider === 'antigravity' ? {
                                 agyTransport: agyTransport(), agyPromptGuard: agyPromptGuard(), agyToolBridge: agyToolBridge() } : {}),
-                            ...(provider === 'commandcode' || provider === 'opencode' ? {
+                            ...(provider === 'commandcode' || provider === 'opencode' || provider === 'opengateway' ? {
                                 rotationAllowed: providerSettings?.rotationAllowedFor?.(provider) === true } : {}) }];
                 })) });
+        }
+        case 'servingAccount': {
+            const provider = readProvider(payload);
+            const sessionId = readSessionId(payload);
+            const model = readString(payload, 'model');
+            return ok({ account: providerSettings?.servingAccount?.(provider, sessionId, model) ?? null });
         }
         case 'statusAccounts': {
             // Fast lane for the progressive first paint: account identities and
@@ -431,8 +437,8 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
         }
         case 'loginApiKey': {
             const provider = readProvider(payload);
-            if (provider !== 'muse' && provider !== 'commandcode' && provider !== 'opencode')
-                throw new BadRequest('API key login is only supported for muse, commandcode and opencode');
+            if (provider !== 'muse' && provider !== 'commandcode' && provider !== 'opencode' && provider !== 'opengateway')
+                throw new BadRequest('API key login is only supported for muse, commandcode, opencode and opengateway');
             const apiKey = readString(payload, 'apiKey');
             let label;
             if (payload.label !== undefined) {

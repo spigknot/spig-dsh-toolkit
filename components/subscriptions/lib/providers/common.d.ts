@@ -210,6 +210,10 @@ export interface UsageWindow {
     scope?: string;
     /** Percent of the window already consumed (0–100). */
     usedPercent: number;
+    label?: string;
+    spent?: number;
+    limit?: number;
+    enforcement?: 'soft' | 'none' | 'hard';
     /** Total window length when known from provider telemetry (not time left until reset). */
     durationMs?: number;
     /** Epoch milliseconds at which the window resets, when the provider discloses it. */
@@ -251,6 +255,10 @@ export interface ProviderUsage {
     plan?: string;
     /** Remaining purchased Codex credits, when `wham/usage` discloses them. */
     credits?: CreditBalance;
+    suspended?: boolean;
+    usageIdle?: boolean;
+    measuredAt?: number;
+    modelCredits?: { models: string[]; remaining: number; expiresAt: number }[];
     /** Available banked Codex full resets, when the backend discloses them. */
     resetCredits?: ResetCredit[];
     /** Optional reset lookup failure; ordinary usage remains usable. */

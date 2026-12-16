@@ -19,14 +19,14 @@ import { dirname } from 'node:path';
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths';
 import { parseJsonText } from '../json-text.js';
 /** Every provider route, in display order. */
-export const PROVIDER_IDS = ['codex', 'claude', 'grok', 'copilot', 'antigravity', 'muse', 'commandcode', 'opencode'];
+export const PROVIDER_IDS = ['codex', 'claude', 'grok', 'copilot', 'antigravity', 'muse', 'commandcode', 'opencode', 'opengateway'];
 /**
  * Isolated LLM route for one internal provider id. New providers never reuse
  * the bare internal id on `ctx.llm` so an active plugin (including an eventual
  * standalone opencode route) cannot collide: `commandcode` → `spig-commandcode`,
  * `opencode` → `spig-opencode`. Established providers keep `route === provider`.
  */
-export const LLM_ROUTE_FOR = { commandcode: 'spig-commandcode', opencode: 'spig-opencode' };
+export const LLM_ROUTE_FOR = { commandcode: 'spig-commandcode', opencode: 'spig-opencode', opengateway: 'spig-opengateway' };
 /** Internal provider id for one LLM route (inverse of {@link LLM_ROUTE_FOR}). */
 export function internalProviderForRoute(route) {
     for (const [provider, mapped] of Object.entries(LLM_ROUTE_FOR)) {
@@ -107,6 +107,8 @@ export function accountKeyOf(provider, session) {
                 return `cc-${fingerprint}`;
             return session.account ?? tokenHash(session.refreshToken);
         }
+        // OpenGateway persists a non-secret account reference, never the bearer.
+        case 'opengateway': return session.accessToken;
         case 'opencode': {
             // One Console key may serve Go, Zen, or be saved twice with a lane
             // each: the lane is part of the identity (SHA256 of lane + key) so

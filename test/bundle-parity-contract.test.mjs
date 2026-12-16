@@ -22,7 +22,7 @@ const STUB_LLM_URL = 'data:text/javascript,' + encodeURIComponent([
 	'export const isContextWindowExceededError = () => false;',
 	'export const isQuotaExceededError = () => false;',
 	'export const resolveRetryPolicy = (policy) => ({ ...policy });',
-	'export class LlmError extends Error { constructor(msg, code) { super(msg); this.code = code; } }',
+	'export class LlmAdapter {} export class LlmError extends Error { constructor(msg, code) { super(msg); this.code = code; } }',
 ].join('\n'));
 
 registerHooks({
@@ -43,7 +43,7 @@ test('standalone subscription cards match bundled provider order, names and cate
 		return new Function(`return ${rows[1]}`)();
 	};
 	const bundled = cards('./client.js');
-	assert.equal(bundled.length, 8);
+	assert.equal(bundled.length, 9);
 	assert.deepEqual(cards('./client/SubscriptionsSection.js'), bundled);
 });
 
@@ -265,4 +265,31 @@ test('index.js imports external Antigravity and lifecycle modules directly', () 
 		assert.ok(head.includes(spec), `index.js must import ${spec} from its external single-source module`);
 	}
 	assert.match(bundle, /createAcpTransport\(\{[^\n]+onBudget: agyBudgetLog/u, 'the mounted route must use the structured journal sink');
+});
+
+const standalonePool = await import('../components/subscriptions/lib/providers/pool.js');
+test('PoolAdapter.clearSticky clears only the target provider in standalone and bundled index.js', () => {
+	const region = extractRegion('src/providers/pool.ts');
+	const LlmAdapter = class {};
+	const bundled = new Function(
+		'LlmAdapter', 'LlmError', 'EMPTY_RESPONSE_CODE', 'QUOTA_EXCEEDED_CODE', 'poolKey', 'accountKey', 'classifyPoolFailure', 'memberKey', 'llmErrorFromFailure', 'withAbortSignal', 'streamAccountWithReplay',
+		`${region}
+return { PoolAdapter };`,
+	)(LlmAdapter, Error, 'EMPTY_RESPONSE', 'QUOTA_EXCEEDED', (p, m) => `${p}/${m}`, (p, a) => `${p}/${a}`, () => ({ action: 'throw' }), (p, a, m) => `${p}/${a}/${m}`, (f) => new Error(f.message), (fn) => fn(), async function* () {});
+
+	for (const [label, PoolClass] of [
+		['standalone', standalonePool.PoolAdapter],
+		['bundled', bundled.PoolAdapter],
+	]) {
+		const pool = new PoolClass({ adapters: {}, tiers: {}, families: async () => new Map(), onWarn: () => {} });
+		pool.remember('gpt-6.3-astra', 's1', { provider: 'codex', account: 'acc/plus', model: 'gpt-6.3-astra' });
+		pool.remember('claude-opus', 's1', { provider: 'claude', account: 'acc-claude', model: 'claude-opus' });
+		assert.equal(pool.servingAccount('codex', 's1', 'gpt-6.3-astra'), 'acc/plus');
+		assert.equal(pool.servingAccount('codex', 's2', 'gpt-6.3-astra'), undefined);
+		assert.equal(pool.servingAccount('claude', 's1', 'gpt-6.3-astra'), undefined);
+		pool.clearSticky('codex');
+		assert.equal(pool.servingAccount('codex', 's1', 'gpt-6.3-astra'), undefined);
+		assert.equal(pool.sticky.has('s1|gpt-6.3-astra'), false, `${label}: codex sticky must be cleared`);
+		assert.equal(pool.sticky.has('s1|claude-opus'), true, `${label}: other provider sticky must stay`);
+	}
 });

@@ -14,6 +14,7 @@ export const PROVIDER_TOOLS = {
     muse: [],
     commandcode: [],
     opencode: [],
+    opengateway: [],
 };
 /** Mirrors `PromptCacheTtl` in translate/anthropic.ts; kept here so the client bundle needs no translate import. */
 export const PROMPT_CACHE_TTLS = ['5m', '1h'];
@@ -152,8 +153,8 @@ export function validatePreferences(provider, input) {
         result.fastAllowed = raw.fastAllowed;
     }
     if (raw.rotationAllowed !== undefined) {
-        if (provider !== 'codex' && provider !== 'commandcode' && provider !== 'opencode')
-            throw new Error('rotationAllowed is currently supported only for Codex, CommandCode and OpenCode');
+        if (provider !== 'codex' && provider !== 'commandcode' && provider !== 'opencode' && provider !== 'opengateway')
+            throw new Error('rotationAllowed is currently supported only for Codex, CommandCode, OpenCode and OpenGateway');
         if (typeof raw.rotationAllowed !== 'boolean')
             throw new Error('rotationAllowed must be a boolean');
         result.rotationAllowed = raw.rotationAllowed;

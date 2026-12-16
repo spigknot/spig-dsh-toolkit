@@ -53,6 +53,7 @@ const PROVIDERS = [
     { id: 'copilot', name: 'Copilot', category: 'direct' },
     { id: 'commandcode', name: 'CommandCode', category: 'providers' },
     { id: 'opencode', name: 'OpenCode', category: 'providers' },
+    { id: 'opengateway', name: 'OpenGateway', category: 'providers' },
 ];
 /** Return the visible providers in fixed tab order. */
 export function sortedSubscriptionProviders() {

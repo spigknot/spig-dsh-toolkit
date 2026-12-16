@@ -16,7 +16,7 @@ const unavailable = !existsSync(chrome) || !existsSync(join(pin, 'react/package.
 const source = path => readFileSync(new URL(path, import.meta.url), 'utf8');
 function script(js) { return `<script>${js.replace(/<\/script/gi, '<\\/script')}</script>`; }
 
-for (const bundled of [false, true]) test(`${bundled ? 'bundle' : 'standalone'}: subscription aggregators use real Settings + composer slots offline (Direct 6, Providers 2)`, {
+for (const bundled of [false, true]) test(`${bundled ? 'bundle' : 'standalone'}: subscription aggregators use real Settings + composer slots offline (Direct 6, Providers 3)`, {
   skip: !strictIntegration && unavailable ? 'requires SPIG_CHROME_BIN and SPIG_REACT_PIN_DIR' : false,
 }, () => {
   for (const [pkg, version] of Object.entries({ react: '19.2.7', 'react-dom': '19.2.7', scheduler: '0.27.0' })) {

@@ -2,7 +2,7 @@ import type { ConnectionHandle } from '@deepseek-ai/dsh-api-remotes/client';
 import type { SubscriptionsKey } from './locales.js';
 export { callSubscriptionsAuth } from './subscriptions-rpc.js';
 /** Subscription provider ids, fixed by the node half's OAuth adapters. */
-export type SubscriptionProvider = 'codex' | 'claude' | 'grok' | 'copilot' | 'antigravity' | 'muse' | 'commandcode' | 'opencode';
+export type SubscriptionProvider = 'codex' | 'claude' | 'grok' | 'copilot' | 'antigravity' | 'muse' | 'commandcode' | 'opencode' | 'opengateway';
 /** Provider categories: primary tabs Providers vs Direct, providers nested. */
 export type ProviderCategory = 'providers' | 'direct' | 'subscription';
 export interface ProviderCatalogEntry {
@@ -18,6 +18,7 @@ export declare function providerCategoryOf(id: string): ProviderCategory;
 export declare function providersByCategory(category: ProviderCategory): ProviderCatalogEntry[];
 /** One logged-in account as answered by the `status` endpoint. */
 export interface AccountStatus {
+    modelsRoute?: string;
     key: string;
     account?: string;
     expiresAt?: number;
@@ -67,6 +68,10 @@ export interface UsageWindow {
     kind: 'session' | 'weekly' | 'monthly' | 'other';
     scope?: string;
     usedPercent: number;
+    label?: string;
+    spent?: number;
+    limit?: number;
+    enforcement?: 'soft' | 'hard' | 'none';
     durationMs?: number;
     resetsAt?: number;
 }
@@ -85,6 +90,9 @@ export interface ProviderUsage {
     plan?: string;
     /** Remaining purchased Codex credits from `wham/usage`, when disclosed. */
     credits?: CreditBalance;
+    suspended?: boolean;
+    usageIdle?: boolean;
+    modelCredits?: { models: string[]; remaining: number; expiresAt: number }[];
     resetCredits?: {
         id?: string;
         grantedAt?: number;

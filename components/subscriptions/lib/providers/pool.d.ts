@@ -38,6 +38,7 @@ export declare class PoolAdapter extends LlmAdapter {
     private readonly options;
     /** sessionId|poolId → member key of the last member that served a chunk. */
     private readonly sticky;
+    servingAccount(provider: string, sessionId: string, model: string): string | undefined;
     /** Messages already warned about — configuration diagnostics repeat every request otherwise. */
     private readonly warned;
     /**

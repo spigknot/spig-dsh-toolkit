@@ -5,13 +5,17 @@
  *   1. OAuth (RFC 8628 device flow via `auth.meta.com`) — stores the non-renewable
  *      `dca:` identity token as `refreshToken`, mints short-lived `LLM|` inference
  *      keys via `POST https://api.meta.ai/muse-code/key`, and reads 5-hour + weekly
- *      subscription quota windows from that same endpoint's `subs_usage` field.
+ *      subscription quota from `response.subscription_usage` or legacy `subs_usage`.
  *   2. API Key (Meta Model API pay-as-you-go or direct key) — validated against
  *      `GET https://api.meta.ai/v1/models` on save, never expires, and reports
  *      `{ supported: false }` for subscription quota windows.
  */
 
 import { createHash } from "node:crypto";
+import { parseSse } from "./translate/sse.js";
+import { mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import {
 	MUSE_API_VERSION,
 	MUSE_CLIENT_RESTRICTED_CODE,
@@ -118,7 +122,8 @@ function extractAccountAndPlan(payload) {
 	if (!isRecord(payload)) return {};
 	const email = nonEmptyString(payload.email)
 		?? (isRecord(payload.user) ? nonEmptyString(payload.user.email) : undefined);
-	const plan = nonEmptyString(payload.plan)
+	const plan = nonEmptyString(payload.subs_tier_name)
+		?? nonEmptyString(payload.plan)
 		?? nonEmptyString(payload.plan_name)
 		?? nonEmptyString(payload.subscription_tier)
 		?? (isRecord(payload.subscription) ? nonEmptyString(payload.subscription.plan ?? payload.subscription.tier) : undefined);
@@ -275,9 +280,11 @@ export function parseMuseUsage(payload) {
 	const { plan } = extractAccountAndPlan(payload);
 	const meta = plan === undefined ? {} : { plan };
 
-	// Meta omits `subs_usage` while the 5-hour rolling window is idle.
+	// Meta omits `subs_usage` while the 5-hour rolling window is idle; the whole
+	// object may be absent even when the weekly window has usage. Keep that
+	// state explicit so consumers can distinguish it from an active window.
 	if (payload.subs_usage === undefined || payload.subs_usage === null) {
-		return { supported: true, windows: [], ...meta };
+		return { supported: true, usageIdle: true, windows: [], ...meta };
 	}
 	if (!isRecord(payload.subs_usage)) {
 		throw new Error("Meta Muse usage: malformed subs_usage object");
@@ -315,6 +322,98 @@ export function parseMuseUsage(payload) {
 		windows,
 		...meta,
 	};
+}
+
+/** Per-account last observation, not a new measurement on every poll. Never
+ * persist the event itself, the account id, the plan, credentials or prompts. */
+export function createMuseUsageCache(directory) {
+	const file = account => join(directory, createHash('sha256').update(account).digest('hex') + '.json');
+	const pending = new Map();
+	function clean(snapshot, now) {
+		if (!Number.isFinite(snapshot?.measuredAt) || snapshot.measuredAt > now || !Array.isArray(snapshot.windows)) return;
+		const windows = snapshot.windows.filter(w => ['session', 'weekly'].includes(w?.kind)
+			&& Number.isFinite(w.usedPercent) && w.usedPercent >= 0 && Number.isFinite(w.resetsAt) && w.resetsAt > now)
+			.map(({ kind, usedPercent, resetsAt, durationMs }) => ({ kind, usedPercent, resetsAt,
+				...(Number.isFinite(durationMs) ? { durationMs } : {}) }));
+		if (windows.length) return { supported: true, measuredAt: snapshot.measuredAt, windows };
+	}
+	return {
+		async read(account, now = Date.now()) {
+			await pending.get(account);
+			try { return clean(JSON.parse(await readFile(file(account), 'utf8')), now); } catch { return undefined; }
+		},
+		record(account, snapshot, measuredAt = Date.now()) {
+			const data = clean({ measuredAt, windows: snapshot.windows }, measuredAt);
+			if (!data) return Promise.resolve();
+			const write = async () => {
+				const path = file(account);
+				const temp = `${path}.${randomUUID()}.tmp`;
+				try {
+					await mkdir(directory, { recursive: true });
+					await writeFile(temp, JSON.stringify(data), { mode: 0o600 });
+					await rename(temp, path);
+				} catch { await rm(temp, { force: true }).catch(() => {}); }
+			};
+			const task = (pending.get(account) ?? Promise.resolve()).then(write);
+			pending.set(account, task);
+			return task.finally(() => { if (pending.get(account) === task) pending.delete(account); });
+		},
+	};
+}
+
+/** Meta sends subscription_usage *after* completed/incomplete. Forward ordinary
+ * frames immediately, holding only the terminal frame for a bounded trailer.
+ * The generic Responses translator still owns finish, failure and replay. */
+export function museUsageStream(body, onUsage, onActivity, trailerMs = 750) {
+	const abort = new AbortController();
+	const input = body.pipeThrough(new TransformStream(), { signal: abort.signal });
+	const encoder = new TextEncoder();
+	async function* frames() {
+		let terminal, timer, measured = false;
+		try {
+			for await (const { data } of parseSse(input, onActivity)) {
+				let event;
+				try { event = JSON.parse(data); } catch { /* leave malformed non-trailer data to the translator */ }
+				if (event?.type === 'response.subscription_usage') {
+					if (isRecord(event.subscription)) {
+						const snapshot = parseMuseUsage({ subs_usage: event.subscription });
+						if (snapshot.windows.length) {
+							onUsage(snapshot);
+							measured = true;
+						}
+					}
+					if (terminal && measured) break;
+					continue;
+				}
+				if (terminal) {
+					if (data === '[DONE]') break;
+					continue;
+				}
+				const bytes = encoder.encode(`data: ${data.replaceAll('\n', '\ndata: ')}\n\n`);
+				if (event?.type === 'response.completed' || event?.type === 'response.incomplete') {
+					terminal = bytes;
+					if (measured) break;
+					timer = setTimeout(() => abort.abort(), trailerMs);
+				} else yield bytes;
+			}
+		} catch (error) {
+			// A trailer timeout/transport failure cannot undo a complete response.
+			if (!terminal) throw error;
+		} finally {
+			clearTimeout(timer);
+			abort.abort();
+		}
+		if (terminal) yield terminal;
+	}
+	const iterator = frames();
+	return new ReadableStream({
+		async pull(controller) {
+			const { value, done } = await iterator.next();
+			if (done) controller.close();
+			else controller.enqueue(value);
+		},
+		cancel() { abort.abort(); return iterator.return(); },
+	});
 }
 
 /**
@@ -709,10 +808,17 @@ export function createMuseAdapterClass(deps) {
 					throw new LlmError("muse API returned no response body", EMPTY_RESPONSE_CODE);
 				}
 
+				// A successful OAuth inference can open a rolling window that the last
+				// key-mint reported as idle. Let the runtime invalidate that idle
+				// snapshot before the next usage poll.
+				if (session.authMode === "oauth") this.options.onUsageActivity?.(account);
+
 				const transform = createMuseSseTransform(attempt.plan.reverse);
-				yield* streamResponses(attempt.response.body, () => {
-					watchdog.pulse();
-				}, transform);
+				const pulse = () => watchdog.pulse();
+				const body = session.authMode === 'oauth' && account && this.options.onSubscriptionUsage
+					? museUsageStream(attempt.response.body, usage => this.options.onSubscriptionUsage(account, usage), pulse)
+					: attempt.response.body;
+				yield* streamResponses(body, pulse, transform);
 			} catch (error) {
 				throw mapFetchFailure("muse API", error, watchdog, options.signal);
 			} finally {

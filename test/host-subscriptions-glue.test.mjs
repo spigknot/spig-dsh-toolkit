@@ -105,7 +105,7 @@ test('rotationAllowed extends to new providers as boolean opt-in, Codex message 
   // Codex-only callers keep matching /only for Codex/ (substring of the extended message).
   assert.throws(() => validatePreferences('claude', { rotationAllowed: true }), /only for Codex/u);
   assert.throws(() => validatePreferences('codex', { rotationAllowed: 'yes' }), /must be a boolean/u);
-  for (const provider of ['codex', 'commandcode', 'opencode']) {
+  for (const provider of ['codex', 'commandcode', 'opencode', 'opengateway']) {
     assert.deepEqual(validatePreferences(provider, { rotationAllowed: true }), { rotationAllowed: true });
     assert.deepEqual(validatePreferences(provider, { rotationAllowed: false }), { rotationAllowed: false });
     assert.throws(() => validatePreferences(provider, { rotationAllowed: 1 }), /must be a boolean/u);
@@ -115,7 +115,7 @@ test('rotationAllowed extends to new providers as boolean opt-in, Codex message 
   assert.deepEqual([...PROVIDER_TOOLS.opencode], []);
   assert.match(bundle, /commandcode: \[\]/u);
   assert.match(bundle, /opencode: \[\]/u);
-  assert.match(bundle, /rotationAllowed is currently supported only for Codex, CommandCode and OpenCode/u);
+  assert.match(bundle, /rotationAllowed is currently supported only for Codex, CommandCode, OpenCode and OpenGateway/u);
 });
 
 test('rotation defaults off, persists per provider, and Codex delegates without behavior change', async () => {
@@ -214,6 +214,17 @@ test('Subscriptions: documented route names match the actual host bundle and sta
   assert.ok(text.includes('`subscriptions-auth.*` (' + actual.length + ' no Host)'));
 });
 
+test('OpenGateway isolates the Models route, account identities and rotation preferences', () => {
+  assert.ok(PROVIDER_IDS.includes('opengateway'));
+  assert.equal(llmRouteFor('opengateway'), 'spig-opengateway');
+  assert.equal(internalProviderForRoute('spig-opengateway'), 'opengateway');
+  assert.deepEqual(PROVIDER_TOOLS.opengateway, []);
+  const identity = (id, account) => accountKeyOf('opengateway', { accessToken: id, account });
+  assert.equal(identity('og-abc', 'a'), identity('og-abc', 'b'));
+  assert.notEqual(identity('og-abc', 'a'), identity('og-def', 'a'));
+  assert.deepEqual(validatePreferences('opengateway', { rotationAllowed: true }), { rotationAllowed: true });
+});
+
 function loadBundleDispatch() {
   const marker = '//#region src/auth/rpc.ts';
   const start = bundle.indexOf(marker);
@@ -223,10 +234,19 @@ function loadBundleDispatch() {
   const factory = new Function('PROVIDER_IDS', 'agyTransport', 'setAgyTransport', 'agyPromptGuard', 'agyToolBridge', 'setAgyToolBridge',
     `${source}\nreturn { dispatch, failure, endpoints: SUBSCRIPTIONS_AUTH_ENDPOINTS };`);
   return factory(
-    ['codex', 'claude', 'grok', 'copilot', 'antigravity', 'muse', 'commandcode', 'opencode'],
+    ['codex', 'claude', 'grok', 'copilot', 'antigravity', 'muse', 'commandcode', 'opencode', 'opengateway'],
     () => 'compaction', () => {}, () => true, () => true, () => {},
   );
 }
+
+test('servingAccount returns only the current session/model affinity, without loading quotas', async () => {
+  const { dispatch, endpoints } = loadBundleDispatch();
+  assert.ok(endpoints.includes('servingAccount'));
+  const settings = { servingAccount: (provider, session, model) => provider === 'codex' && session === 's1' && model === 'm' ? 'secondary' : undefined };
+  const lookup = sessionId => dispatch({}, undefined, undefined, undefined, 'servingAccount', { provider: 'codex', sessionId, model: 'm' }, undefined, settings);
+  assert.deepEqual(await lookup('s1'), { ok: true, value: { account: 'secondary' } });
+  assert.deepEqual(await lookup('s2'), { ok: true, value: { account: null } });
+});
 
 test('setAccountRotation validates provider and merges into the stored document', async () => {
   const { dispatch, failure, endpoints } = loadBundleDispatch();
