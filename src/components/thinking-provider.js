@@ -16,6 +16,7 @@ export const thinkingProviderComponent = {
   title: "Thinking Provider",
   description: "Seletor de modelos e slider de raciocínio no chat, níveis para modelos de terceiros, política de compactação e headers OpenCode.",
   defaultEnabled: true,
+  settingsSectionId: "thinking-provider",
   legacyPluginNames: ["spig-dsh-thinking-provider", "@hytime/dsh-thinking-effort"],
   resolveConfig(toolkitConfig) {
     return toolkitConfig?.thinkingProvider ?? {};

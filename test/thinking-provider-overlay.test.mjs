@@ -13,7 +13,7 @@ function loadThinkingClient(reactStub) {
       load(entry) { loaded = entry; },
     },
   };
-  new Function('window', source.replace('exports.apply = apply;', 'exports.resolver = createModelDirectoryFaceResolver; exports.apply = apply;'))(win);
+  new Function('window', source.replace('exports.apply = apply;', 'exports.resolver = createModelDirectoryFaceResolver; exports.rememberProviders = rememberProviders; exports.reorderProviders = reorderProviders; exports.orderedProviders = orderedProviders; exports.composerMenuRoom = composerMenuRoom; exports.apply = apply;'))(win);
   assert.ok(loaded && typeof loaded.factory === 'function', 'client bundle registers factory');
   return loaded.factory((specifier) => {
     if (specifier === 'react') return reactStub;
@@ -21,6 +21,60 @@ function loadThinkingClient(reactStub) {
     throw new Error(`unexpected require: ${specifier}`);
   });
 }
+
+test('Thinking tab uses catalogue labels, supports A–Z and manual moves, and disposes cleanly', async () => {
+  const mod = loadThinkingClient({createElement() {}});
+  let tab;
+  const cleanups = [];
+  const locale = {register: () => () => {}, bind: () => key => key};
+  const groups = [{id: 'a', name: 'Zulu'}, {id:'b',name:'Beta'}, {id:'c',name:'Alpha'}];
+  const ctx = {inject() {}, get: key => key === 'locale' ? locale : {modelCatalog: async () => ({ok:true, value:{groups}})},
+    effect(fn) { const off = fn(); if (off) cleanups.push(off); }};
+  try {
+    mod.apply(ctx, {providerOrder: {}, registerSettingsTab(entry) {tab = entry; return () => {tab = null;};}});
+    assert.equal(tab?.label, 'Thinking Provider');
+    const { loadProviders } = tab.inject();
+    const {rows} = await loadProviders();
+    assert.deepEqual(rows.map(r => r.id), ['a','b','c']);
+    const sorted = mod.reorderProviders(rows, 'az');
+    assert.deepEqual(sorted.map(r => r.id), ['c','b','a']);
+    assert.deepEqual(mod.reorderProviders(sorted, 'up', 1).map(r => r.id), ['b','c','a']);
+    assert.deepEqual(mod.reorderProviders(sorted, 'down', 0).map(r => r.id), ['b','c','a']);
+    assert.deepEqual(rows.map(r => r.id), ['a','b','c']);
+  } finally { for (const off of cleanups.reverse()) off(); }
+  assert.equal(tab, null);
+});
+
+test('provider order is stable across refreshes without mutating model or reasoning data', () => {
+  const { orderedProviders } = loadThinkingClient({ createElement() {} });
+  const native = Object.freeze(['b', 'z', 'a', 'c'].map(id => ({ id, models: [{id: 'same'}] })));
+  const order = {enabled: true, ids: ['c', 'missing', 'b']};
+  assert.equal(typeof orderedProviders, 'function');
+  assert.deepEqual(orderedProviders(native, order).map(g => g.id), ['c', 'b', 'z', 'a']);
+  assert.equal(orderedProviders([...native].reverse(), order)[0], native[3]);
+  assert.equal(orderedProviders(native, {...order, enabled: false}), native);
+  assert.equal(orderedProviders(native), native);
+});
+
+test('only new IDs from the complete composer directory are appended, never when disabled', async () => {
+  const { rememberProviders } = loadThinkingClient({createElement() {}});
+  assert.equal(typeof rememberProviders, 'function');
+  const calls = [];
+  const store = {save: async payload => calls.push(payload)};
+  const groups = [{id:'z'}, {id:'c'}, {id:'b'}];
+  await rememberProviders(store, groups, {enabled:false, ids:[]});
+  await rememberProviders(store, groups, {enabled:true, ids:['b', 'c', 'z']});
+  await rememberProviders(store, groups, {enabled:true, ids:['c']});
+  assert.deepEqual(calls, [{append:true, ids:['z','b']}]);
+});
+
+test('composer menu fits the visible area above its anchor, even with a shifted visual viewport', () => {
+  const { composerMenuRoom } = loadThinkingClient({ createElement() {} });
+  assert.equal(typeof composerMenuRoom, 'function');
+  assert.equal(composerMenuRoom(428, { offsetTop: 100 }), '316px');
+  assert.equal(composerMenuRoom(380), '368px');
+  assert.equal(composerMenuRoom(5), '0px');
+});
 
 test('composer sends addressed selections to the toolkit, ordinary sessions to the native directory', async () => {
   const mod = loadThinkingClient({ createElement() {} });

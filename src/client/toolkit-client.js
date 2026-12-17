@@ -145,6 +145,7 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
   // Component pages are tabs inside the single "Spig Toolkit" Settings entry.
   const SECTION_TABS = {
     "subscriptions": "subscriptions",
+    "thinking-provider": "thinking-provider",
     "spig-compaction-selector": "compaction",
     "spig-subagent-selection": "subagent",
     "spig-archive-manager": "archive",
@@ -489,6 +490,20 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
     let instanceBarrier = 0;
     let disposed = false;
     const listeners = new Set();
+    const defaultOrder = { enabled: false, ids: [] };
+    let confirmedOrder = defaultOrder;
+    const providerOrder = {
+      getSnapshot: () => confirmedOrder,
+      // Follow the optional tab's lifetime without loading an inactive factory.
+      getSubscriptionRoutes: () => settingsTabs.getSnapshot().find(tab => tab.id === 'subscriptions')?.providerRoutes,
+      subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+      async save(payload) {
+        const number = ++requestNumber;
+        const result = await connection.rpc.call('/api', 'spig-toolkit.setProviderOrder', payload);
+        if (!result?.ok || !result.value?.providerOrder) throw new Error(result?.error?.message ?? 'Provider order unavailable');
+        accept(result.value, number);
+      },
+    };
     const clientForks = new Map();
     let selectorLocaleFork;
     const loadedModules = new Map();
@@ -569,7 +584,7 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
                 name: `spig-dsh-toolkit:client:${comp.id}`,
                 inject: mod.inject ?? [],
                 apply: (subCtx) => comp.id === "thinking-provider"
-                  ? (mod.mountSelectorLocale(subCtx), mod.apply(subCtx, { sharedLocale: true, selectAddressed }))
+                  ? (mod.mountSelectorLocale(subCtx), mod.apply(subCtx, { ...settingsHost, sharedLocale: true, selectAddressed, providerOrder }))
                   : mod.apply(subCtx, settingsHost),
               });
               clientForks.set(comp.id, fork);
@@ -610,6 +625,7 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
         instanceBarrier = Math.max(number, instanceBarrier);
       }
       if (identity && typeof identity === "object") hostIdentity = identity;
+      confirmedOrder = snapshot.providerOrder ?? defaultOrder;
       components = snapshot.components;
       syncClientForks(components);
       notify();

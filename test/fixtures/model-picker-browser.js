@@ -11,7 +11,8 @@
   const groups = [{ id:'p',name:'Provider',models:['alpha','beta'].map(id => ({id,name:id.toUpperCase(),reasoning:{defaultEffort:'low',efforts:['low','high'].map(id=>({id,name:id.toUpperCase()}))}})) }];
   const chat = Object.freeze({provider:'p',model:'beta',reasoningEffort:'low'});
   const catalog = {groups,status:'ready', current:chat, failures:[]};
-  const writes = [], unexpected = [];
+  const writes = [], unexpected = [], orders = [];
+  const providerGroups = [...groups, {id:'a',name:'Alpha',models:groups[0].models}];
   let sub = { supported:true, rootSessionId:'s', selection:{provider:'p',model:'alpha'},fallback:null };
   let compact = { selection:{primary:{provider:'p',model:'alpha'},scope:'antigravity',useAntigravity:true}, providers:groups, efforts:['default','low','high'] };
   const status = on => ['thinking-provider','subagent-selection','compaction-selector'].map(id => ({id,active:id!=='thinking-provider'||on,enabled:id!=='thinking-provider'||on}));
@@ -20,6 +21,7 @@
     let value;
     switch(method) {
       case 'spig-toolkit.status': value={components:status(true)}; break;
+      case 'spig-toolkit.setProviderOrder': orders.push(payload); value={components:status(true),providerOrder:payload}; break;
       case 'spig-toolkit.setComponent': value={status:{components:status(payload.enabled)}}; break;
       case 'spig-subagent.set': writes.push({method,payload}); sub={...sub,[payload.role==='fallback'?'fallback':'selection']:payload.selection}; // falls through
       case 'spig-subagent.get': value=sub; break;
@@ -32,10 +34,10 @@
   const entries=new Map(), dict=new Map();
   const locale={register(ns,d){dict.set(ns,d.en);return ()=>dict.delete(ns);},bind:ns=>(key,args={})=>String(dict.get(ns)?.[key]??key).replace(/\{(\w+)\}/g,(_,k)=>args[k]??`{${k}}`),resolveText:v=>v,subscribe:()=>empty,getSnapshot:()=> 'en'};
   const ctxFor = (cleanups=[]) => {
-    const slots={inject(_name,fn){fn();},register(entry,C){const id=entry.id??entry.key; entries.set(id,{entry,C});cleanups.push(()=>entries.delete(id));}};
+    const slots={inject(_name,fn){fn();},register(entry,C){const id=entry.id??entry.key??entry.name; entries.set(id,{entry,C});cleanups.push(()=>entries.delete(id));}};
     const directory={store:{getSnapshot:()=>catalog,subscribe:()=>empty},load:async()=>{},select(){unexpected.push('composer.select');throw Error('composer mutated');}};
     const sessions={useSessions:selector=>selector({byId:{s:{id:'s',retainedBy:{mainView:1}}}})};
-    return {slots,locale, get:key=>({locale,connection,modelDirectories:{directoryFor:()=>directory},'remote.session':{modelCatalog:async()=>({ok:true,value:{groups}})},sessions}[key]),on:()=>empty,
+    return {slots,locale, inject(_deps,fn){fn(this);}, get:key=>({locale,connection,modelDirectories:{directoryFor:()=>directory},'remote.session':{modelCatalog:async()=>({ok:true,value:{groups:providerGroups}})},remote:{pluginInventory:{list:async()=>({ok:true,value:{entries:[]}})}},sessions}[key]),on:()=>empty,
       effect(fn){const off=fn();if(typeof off==='function')cleanups.push(off);},plugin(def){const own=[];def.apply(ctxFor(own));return {dispose:()=>own.reverse().forEach(fn=>fn())};}};
   };
   const wait=async(fn,label)=>{for(let i=0;i<100;i++){const v=fn();if(v)return v;await new Promise(r=>setTimeout(r,20));} throw Error(label+'; panels: '+document.querySelector('main').innerText.slice(0,650));};
@@ -131,5 +133,54 @@
   assert(writes[4].method==='spig-compaction.set' && !writes[4].payload.value.fallback && writes[4].payload.value.primary.effort==='high','clearing compaction fallback affected primary');
   assert(writes.filter(w=>w.method==='spig-compaction.set').every(w=>w.payload.value.scope==='antigravity' && w.payload.value.useAntigravity===true),'compaction lost its non-default scope');
   assert(writes.length===5 && !unexpected.length && catalog.current===chat && chat.reasoningEffort==='low','composer change or implicit write: '+unexpected);
+  const thinking=tabOf('thinking-provider');
+  assert(thinking?.label==='Thinking Provider','missing Thinking Provider tab');
+  root.render(h(thinking.component,thinking.inject()));
+  const main=document.querySelector('main');
+  await wait(()=>main.textContent.includes('Use this provider order'),'Thinking tab mounted');
+  (await wait(()=>main.querySelector('input[type=checkbox]'),'provider order checkbox')).click();
+  (await wait(()=>button(main,/A–Z/),'Sort A–Z')).click();
+  await wait(()=>main.querySelector('li')?.textContent.includes('Alpha'),'sorted provider rows');
+  // The settings registry re-injects props when a sibling tab mounts or leaves.
+  const unregister = controller.settingsTabs.register({id:'subscriptions',order:10,providerRoutes:[{id:'spig-opengateway',name:'OpenGateway'}]});
+  root.render(h(thinking.component,thinking.inject()));
+  await wait(()=>main.querySelector('li [title="spig-opengateway"]')?.textContent.includes('Subscriptions'),'subscription route and source while drafting');
+  assert(main.querySelector('li').textContent.includes('Alpha'),'mount lost the draft order');
+  unregister();
+  root.render(h(thinking.component,thinking.inject()));
+  await wait(()=>main.querySelectorAll('li').length===2 && !main.querySelector('[title="spig-opengateway"]'),'disabled subscription route removed');
+  assert(!orders.length,'draft changed the composer before Apply');
+  button(main,/^Apply$/).click();
+  await wait(()=>main.textContent.includes('Order saved.'),'Apply confirmation');
+  assert(orders.length===1 && orders[0].enabled && orders[0].ids.join(',')==='a,p','wrong saved provider order');
+  const slot=await wait(()=>entries.get('conversation.input.model'),'registered composer');
+  catalog.groups=providerGroups;
+  main.style.cssText='position:fixed;bottom:20px;right:20px;width:360px';
+  root.render(h(slot.C,slot.entry.inject('s')));
+  (await wait(()=>main.querySelector('[data-seat-trigger]'),'open composer')).click();
+  const openList=async()=>{
+    (await wait(()=>main.querySelector('button[aria-haspopup=listbox]'),'Model row')).click();
+    const menu=await wait(()=>main.querySelector('[data-composer-menu]'),'composer list');
+    assert(menu.querySelector('button').textContent==='Alpha','confirmed order not used');
+    const panel=main.querySelector('[data-seat-panel]').getBoundingClientRect();
+    const box=menu.getBoundingClientRect();
+    assert(Math.abs(box.left-panel.left-panel.width/2)<1 && Math.abs(panel.right-box.right-12)<1,'menu not on right half');
+    assert(main.querySelector('[data-seat-input]').value==='0','reasoning changed');
+    const alpha=menu.querySelector('button');
+    alpha.click();
+    await wait(()=>alpha.getAttribute('aria-expanded')==='true','expand a provider');
+    controller.applyStatus({components:status(true),providerOrder:structuredClone(orders[0])});
+    await new Promise(resolve=>setTimeout(resolve,40));
+    assert(alpha.getAttribute('aria-expanded')==='true','status refresh reset the active group');
+  };
+  await openList();
+  main.querySelector('[data-seat-model-search]').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  await wait(()=>!main.querySelector('[data-composer-menu]'),'close Model menu');
+  const originalMedia=window.matchMedia.bind(window);
+  window.matchMedia=query=>query==='(pointer: coarse)' ? {matches:true} : originalMedia(query);
+  await openList();
+  assert(document.activeElement!==main.querySelector('[data-seat-model-search]'),'touch opened the keyboard');
+  window.matchMedia=originalMedia;
+  assert(orders.length===1 && !unexpected.length,'reopening triggered a write');
   finish(null);
 })().catch(error=>finish(String(error.stack??error)));

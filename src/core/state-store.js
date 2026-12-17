@@ -17,6 +17,15 @@ export function defaultStatePath(dshHomePathFn) {
   return join(base, "plugins", "spig-dsh-toolkit", "components.json");
 }
 
+function parseProviderOrder(value) {
+  const { enabled, ids } = value ?? {};
+  if (typeof enabled !== 'boolean' || !Array.isArray(ids) || ids.length > 4096 ||
+      ids.some(id => typeof id !== 'string' || !id.trim() || id.length > 512) || new Set(ids).size !== ids.length) {
+    throw new Error('Invalid provider order');
+  }
+  return { enabled, ids: [...ids] };
+}
+
 export class ComponentStateStore {
   constructor({ filePath, defaults = {}, onWarn } = {}) {
     this.filePath = filePath ?? defaultStatePath();
@@ -46,6 +55,9 @@ export class ComponentStateStore {
         return merged;
       }
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid state document');
+      if (Object.hasOwn(parsed, 'components') && Object.hasOwn(parsed, 'providerOrder')) {
+        this.providerOrder = parseProviderOrder(parsed.providerOrder);
+      }
       const map = Object.hasOwn(parsed, 'components') ? parsed.components : parsed;
       if (!map || typeof map !== 'object' || Array.isArray(map)) throw new Error('invalid component map');
       for (const [id, value] of Object.entries(map)) {
@@ -85,11 +97,31 @@ export class ComponentStateStore {
     return enabled;
   }
 
-  async _persistState(state) {
+  async setProviderOrder(value) {
+    if (this.readOnly) throw new Error('Component state is read-only until a successful reload.');
+    // Merge discoveries inside the same queue as Apply. A late catalogue
+    // must never restore an old order or re-enable a disabled preference.
+    const previous = this.providerOrder?.ids ?? [];
+    const append = value?.append === true;
+    if (append && !this.providerOrder?.enabled) return;
+    const next = parseProviderOrder(append ? { enabled: true, ids: value.ids } : value);
+    const available = new Set(next.ids);
+    // Apply only permutes visible slots: unavailable providers keep their rank.
+    let cursor = 0;
+    const ids = append ? [...new Set([...previous, ...next.ids])]
+      : previous.map(id => available.has(id) ? next.ids[cursor++] : id).concat(next.ids.slice(cursor));
+    if (append && ids.length === previous.length) return;
+    const order = parseProviderOrder({ enabled: next.enabled, ids });
+    await this._persistState(this.state, order);
+    this.providerOrder = order;
+  }
+
+  async _persistState(state, providerOrder = this.providerOrder) {
     await mkdir(dirname(this.filePath), { recursive: true });
     const payload = JSON.stringify({
       version: STATE_VERSION,
       components: state,
+      providerOrder,
     }, null, 2) + "\n";
     const tmp = `${this.filePath}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
     try {
