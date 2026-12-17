@@ -1,4 +1,5 @@
 /** Account scheduling shared by image generation and editing, independent of chat catalogs/quota. */
+import { orderedAccounts } from './pool-family.js';
 import { LlmError } from '@deepseek-ai/dsh-llm';
 import { ACCOUNT_SUSPENDED_CODE, httpLlmError } from './common.js';
 import { AUTH_COOLDOWN_MS, DEFAULT_QUOTA_COOLDOWN_MS, TRANSIENT_COOLDOWN_MS, PoolHealthRegistry, memberKey } from './pool-health.js';
@@ -23,11 +24,13 @@ export class ImageAccountPool {
             await tokens.session(); // standard provider-specific login hint
             throw new LlmError('image_generate: no image account is logged in', 'MISSING_CREDENTIAL');
         }
-        const pooling = this.options.enabled !== false;
-        const members = (pooling ? accounts : accounts.slice(0, 1)).map(entry => entry.key);
+        const pooling = this.options.enabled !== false && (this.options.isEnabled?.(provider) ?? true);
+        const order = pooling ? this.options.accountOrder?.(provider) : undefined;
+        const members = (pooling ? orderedAccounts(accounts, order) : accounts.slice(0, 1)).map(entry => entry.key);
         const sticky = pooling && owner !== undefined ? this.sticky.get(owner)?.get(provider) : undefined;
-        const ordered = sticky !== undefined && members.includes(sticky)
-            ? [sticky, ...members.filter(key => key !== sticky)] : members;
+        const start = members.indexOf(sticky);
+        const ordered = start < 0 ? members : order?.length
+            ? [...members.slice(start), ...members.slice(0, start)] : [sticky, ...members.filter(key => key !== sticky)];
         let lastError;
         for (const account of ordered) {
             signal.throwIfAborted();

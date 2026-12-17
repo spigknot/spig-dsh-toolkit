@@ -98,8 +98,8 @@ export class PoolUsageTracker {
         if (previous?.exhausted)
             return { ...degraded, available: false, exhausted: true };
         if (previous?.creditFunded)
-            return { ...degraded, available: false, urgency: 0, creditFunded: true };
-        return degraded;
+            return { ...degraded, available: false, urgency: 0, usedPercent: previous.usedPercent, creditFunded: true };
+        return degraded.available && previous?.usedPercent !== undefined ? { ...degraded, usedPercent: previous.usedPercent } : degraded;
     }
     /**
      * Same cache as {@link quotaFor}, for direct display (the Settings page):
@@ -242,7 +242,9 @@ export class PoolUsageTracker {
         const windows = (entry.snapshot.windows ?? []).filter(window => window.enforcement !== 'soft' && window.enforcement !== 'none' && windowApplies(window, member.model, member.provider));
         let available = true;
         let urgency = 0;
+        let usedPercent;
         for (const window of windows) {
+            if (Number.isFinite(window.usedPercent)) usedPercent = Math.max(usedPercent ?? 0, window.usedPercent);
             if (window.usedPercent >= QUOTA_FULL_PERCENT)
                 available = false;
             urgency = Math.max(urgency, normalized ? normalizedWindowUrgency(window, Date.now()) : windowUrgency(window));
@@ -251,6 +253,7 @@ export class PoolUsageTracker {
         const creditFunded = windowExhausted && codexCreditsFunded(entry.snapshot, member.provider);
         const exhausted = windowExhausted && !creditFunded;
         return {
+            usedPercent,
             available: available && !creditFunded,
             urgency: creditFunded ? 0 : urgency,
             fetchedAt: entry.at,

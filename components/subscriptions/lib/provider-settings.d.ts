@@ -55,7 +55,13 @@ export interface ProviderPreferences {
     agyToolBridge?: boolean;
     /** Codex only: allow the fast tier (`service_tier: priority`). Absent means off. */
     fastAllowed?: boolean;
-    /** Codex/CommandCode/OpenCode: allow automatic account rotation across pooled accounts. Absent means off. */
+    /** Stable account keys, independent of the default login. */
+    accountOrder?: string[];
+    /** Consumed percentage (1–100) at which to seek a replacement. */
+    rotationAtPercent?: number;
+    /** Inclusive maximum consumed percentage (0–100) for a replacement. */
+    rotationNextMaxPercent?: number;
+    /** Codex/CommandCode/OpenCode/OpenGateway: allow automatic account rotation. Absent means off. */
     rotationAllowed?: boolean;
 }
 export declare function validatePreferences(provider: ProviderId, input: unknown): ProviderPreferences;
@@ -94,5 +100,6 @@ export declare class ProviderSettingsStore {
     accountRotationAllowed(provider: ProviderId): boolean;
     /** Creation-time policy survives restarts and never changes an existing session. */
     toolEnabled(provider: ProviderId, tool: SubscriptionTool, createdAt?: number): boolean;
+    patch(provider: ProviderId, changes: Partial<ProviderPreferences>): Promise<void>;
     set(provider: ProviderId, input: unknown): Promise<void>;
 }

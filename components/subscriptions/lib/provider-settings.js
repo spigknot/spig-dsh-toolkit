@@ -152,6 +152,18 @@ export function validatePreferences(provider, input) {
             throw new Error('fastAllowed must be a boolean');
         result.fastAllowed = raw.fastAllowed;
     }
+    if (raw.accountOrder !== undefined) {
+        const order = raw.accountOrder;
+        if (!Array.isArray(order) || order.some(key => typeof key !== 'string' || !key.trim()) || new Set(order).size !== order.length)
+            throw new Error('accountOrder must contain unique account keys');
+        result.accountOrder = [...order];
+    }
+    for (const [field, min] of [['rotationAtPercent', 1], ['rotationNextMaxPercent', 0]]) {
+        if (raw[field] === undefined) continue;
+        if (!Number.isInteger(raw[field]) || raw[field] < min || raw[field] > 100)
+            throw new Error(`${field} must be an integer from ${min} to 100`);
+        result[field] = raw[field];
+    }
     if (raw.rotationAllowed !== undefined) {
         if (provider !== 'codex' && provider !== 'commandcode' && provider !== 'opencode' && provider !== 'opengateway')
             throw new Error('rotationAllowed is currently supported only for Codex, CommandCode, OpenCode and OpenGateway');
@@ -293,10 +305,14 @@ export class ProviderSettingsStore {
         }
         return enabled;
     }
-    set(provider, input) {
-        const preferences = validatePreferences(provider, input);
+    patch(provider, changes) {
+        return this.set(provider, changes, true);
+    }
+    set(provider, input, merge = false) {
+        const validated = validatePreferences(provider, input);
         const run = this.writes.then(async () => {
             const next = structuredClone(this.current);
+            const preferences = merge ? { ...next.providers[provider], ...validated } : validated;
             const before = next.providers[provider]?.tools ?? {};
             next.providers[provider] = preferences;
             if (PROVIDER_TOOLS[provider].some(tool => (before[tool] !== false) !== (preferences.tools?.[tool] !== false))) {

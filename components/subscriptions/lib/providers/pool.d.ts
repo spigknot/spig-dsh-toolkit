@@ -22,6 +22,7 @@ export interface PoolAdapterOptions {
     health: PoolHealthRegistry;
     usage: PoolUsageTracker;
     strategy: PoolStrategy;
+    rotationFor?: (provider: ProviderId) => import('./pool-family.js').RotationPolicy | undefined;
     /** A challenger must out-urgency the sticky member by this factor to take over. */
     switchMargin: number;
     /** The default account of one provider (for config members omitting `account`). */

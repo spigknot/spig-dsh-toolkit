@@ -13,6 +13,7 @@
 | antigravity-cli | CLI, ACP, versão do CLI, sandbox, stream-json, prompt em bytes | [antigravity-cli-local.js](components/subscriptions/lib/antigravity-cli-local.js) | [antigravity-cli-local.test.mjs](test/antigravity-cli-local.test.mjs) |
 | antigravity-budget | orçamento, quota, journal, log rotativo, fingerprint de código | [antigravity-budget.js](components/subscriptions/lib/antigravity-budget.js) | [diagnose-antigravity.mjs](scripts/diagnose-antigravity.mjs) |
 | auth-conta | login, logout, multi-conta, device flow, token, credencial, sentinel | [accounts.js](components/subscriptions/lib/providers/accounts.js) | [commandcode-login.test.mjs](test/commandcode-login.test.mjs) |
+| rotacao-contas | ordem das contas, arrastar, cota, trocar conta, limite de uso | [pool-family.js](components/subscriptions/lib/providers/pool-family.js) | [aggregators-runtime.test.mjs](test/aggregators-runtime.test.mjs) |
 | tools-provider | tool_use, tool bridge, toolviews, imagem, vídeo | [antigravity-tool-bridge.js](components/subscriptions/lib/antigravity-tool-bridge.js) | [antigravity-tool-bridge.test.mjs](test/antigravity-tool-bridge.test.mjs) |
 | settings-ui | aba, painel, engrenagem, sidebar, settings.section, ordem de abas | [toolkit-client.js](src/client/toolkit-client.js) | [toolkit-client-lifecycle.test.mjs](test/toolkit-client-lifecycle.test.mjs) |
 | toggles-componentes | ligar, desligar, toggle, fork Cordis, conflito, RPC status, SSE | [lifecycle.js](src/core/lifecycle.js) | [toolkit.test.mjs](test/toolkit.test.mjs) |
@@ -48,7 +49,7 @@ Rotas por tarefa: [Rotas por tarefa](MAPA-TOOLKIT.md#rotas-por-tarefa).
   - Quando o módulo tem **irmão extraído** (`translate/*`, `providers/*`, `auth/*`, `client/*`, `antigravity-*.js`, `lifecycle-journal.js`), o irmão é a fonte e a cópia inline precisa manter **paridade**: `test/bundle-parity-contract.test.mjs` executa o código de dentro do bundle e falha se um lado só recebeu a correção. Região marcada `TOOLKIT DIVERGENCE` existe justamente por divergir do irmão e tem contrato próprio — não "sincronize" por reflexo.
   - Host carrega `src/` + `components/*/lib/` direto (sem build); só o browser passa por `npm run build`.
 - Camadas: host (`lib/index.js` → descritores `src/components/*.js` → runtimes, cada componente num fork Cordis isolado) · browser (`lib/client.js` gerado; abas via `registerSettingsTab`, §2) · tooling (`scripts/`, gates `check` + `test` + `code-map`).
-- Rotas RPC críticas: `subscriptions-auth.*` (30 no Host) · `spig-subagent.*` (3, owner) · `spig-search.*` (2, owner) · `spig-archive.*` (29, owner) · `spig-general.*` (2) · `spig-compaction.*` (3, só `set` owner) · `spig-toolkit.*` (2 + SSE) · Mobile: `POST /api/mobile-nav.session.delete` + `/api/dsha/files/{prepare,resolve,content,release}` (§10). Cola rápida em §13.
+- Rotas RPC críticas: `subscriptions-auth.*` (31 no Host) · `spig-subagent.*` (3, owner) · `spig-search.*` (2, owner) · `spig-archive.*` (29, owner) · `spig-general.*` (2) · `spig-compaction.*` (3, só `set` owner) · `spig-toolkit.*` (2 + SSE) · Mobile: `POST /api/mobile-nav.session.delete` + `/api/dsha/files/{prepare,resolve,content,release}` (§10). Cola rápida em §13.
 - Divergências deliberadas: `general-configs/compaction-model.js` legado sem import produtivo; `COMMANDCODE_DEFAULT_MAX_TOKENS` exportada sem consumidor; `clampPromptCacheKey` exportada com cópias locais em Muse/OpenCode; `client/UsageBadgeDisplaySetting.js` em estilo JSX compilado (`jsx-runtime`), destoando do `h()` manual dos demais clients.
 
 ## Integridade e concorrência
@@ -133,7 +134,7 @@ Corpo da requisição e stream são contrato, não detalhe: `include`/`summary`/
 | `components/subscriptions/lib/json-text.js` | `parseJsonText` | `JSON.parse` tolerante a BOM. |
 | `components/subscriptions/lib/model-defaults.js` | `modelDefaultsFilePath`, `loadModelDefaults`, `defaultEffortOf`, `modelDefaultsSnapshot`, `setDefaultEffort`, `modelDefaultsLoadError`, helpers de teste | Overrides duráveis de effort default por modelo (`model-defaults.json`, 0600). |
 | `components/subscriptions/lib/model-speeds.js` | `ModelSpeeds` | Tier Standard/Fast por modelo (`model-speeds.json`). |
-| `components/subscriptions/lib/provider-settings.js` | `PROVIDER_TOOLS`, `PROMPT_CACHE_TTLS` (`5m`,`1h`), `validatePreferences`, `ProviderSettingsStore` | Preferências por provider: displayName, visibleModels, context windows, cache TTL (Claude), toggles agy (Antigravity), fast/rotation (Codex), tools, subagentSpeeds. |
+| `components/subscriptions/lib/provider-settings.js` | `PROVIDER_TOOLS`, `PROMPT_CACHE_TTLS` (`5m`,`1h`), `validatePreferences`, `ProviderSettingsStore` | Preferências por provider: displayName, visibleModels, context windows, cache TTL (Claude), toggles agy (Antigravity), fast (Codex), ordem de contas e limites de rotação, tools, subagentSpeeds. |
 | `components/subscriptions/lib/compaction-switch-wire.js` | `switchSummaryHint`, `markSwitchSummaryMessages`, `isSwitchSummaryMessages` | Marca (via `WeakSet`) o resumo de troca de modelo; compartilhado com o Compaction Selector. |
 | `components/subscriptions/lib/codex-budget-defaults.js` | `CODEX_CONTEXT_WINDOW` (400k), `CODEX_DEFAULT_MAX_TOKENS` (8 192) | Fallbacks de orçamento do Codex. |
 
@@ -158,6 +159,8 @@ Sombras de tipos: cada módulo `.js` de `components/subscriptions/lib/` mantém 
 | `components/subscriptions/lib/opencode-provider.js` | Go (assinatura) e Zen (por uso). Modelos incluem a modalidade de cobrança no ID; cotas da assinatura exclusivas do Go. Níveis de reasoning só de `capabilities.reasoning.effort`; catálogo pode anunciar `reasoningField: 'reasoning_content'` (compat chat). `buildOpenCodeHeaders` cunha sessão `opencode-<hex>` quando ausente; `normalizeOpenCodeCallIds`/`ChatMessages` agora exigem charset `[A-Za-z0-9_-]` além de ≤64 (`clampOpenCodeCacheKey` local p/ `prompt_cache_key`); `openCodeErrorReason` lê `type`/`code`+`message`; bodies Responses com `include`+`store:false`+`summary:'auto'` e reconciliação, chat com `reasoning_content` por linha. |
 
 As rotas `spig-commandcode`, `spig-opencode` e `spig-opengateway` são isoladas. O badge consulta `servingAccount` para a sessão/modelo com rotação; uma rota fixada prevalece.
+
+Na aba Direct/Provider, a ordem salva por provedor é independente do login padrão. A seleção segue a lista em ciclo no próximo pedido, sem trocar no meio da resposta. Cadastros novos entram no fim de uma ordem salva. A cota é a maior porcentagem consumida entre as janelas limitantes do modelo; sem medição, usa-se a ordem. A conta atual pode continuar se nenhuma substituta cumprir o teto e ela ainda puder servir. A rotação por cota está disponível nas rotas de texto do Codex, CommandCode, OpenCode e OpenGateway; imagens só usam a ordem, pois têm limites próprios.
 
 ### 3.3 Antigravity (CLI/ACP) — `components/subscriptions/lib/`
 
@@ -201,9 +204,9 @@ As rotas `spig-commandcode`, `spig-opencode` e `spig-opengateway` são isoladas.
 | `components/subscriptions/lib/providers/replay.js` | `streamAccountWithReplay` | Replay de prefixo ao trocar de conta. |
 | `components/subscriptions/lib/providers/reset-redemption.js` | `ResetRedemption` | Resgate manual single-use de créditos Codex. |
 | `components/subscriptions/lib/providers/pool.js` | `PoolAdapter` | Multi-conta: união de catálogos, sticky por sessão, failover só antes do 1º chunk. |
-| `components/subscriptions/lib/providers/pool-family.js` | `poolKey`, `buildAccountPools` | Monta pools automáticos `provider/modelo` → membros. |
+| `components/subscriptions/lib/providers/pool-family.js` | `poolKey`, `buildAccountPools`, `orderedAccounts`, `rotationCandidates` | Monta pools automáticos e percorre a ordem circular salva, respeitando os limites de uso. |
 | `components/subscriptions/lib/providers/pool-health.js` | `memberKey`, `accountKey`, `DEFAULT_QUOTA_COOLDOWN_MS` (5 min), `AUTH_COOLDOWN_MS` (24 h), `TRANSIENT_COOLDOWN_MS` (60 s), `classifyPoolFailure`, `PoolHealthRegistry` | Cooldowns por tipo de falha. |
-| `components/subscriptions/lib/providers/pool-usage.js` | `QUOTA_FULL_PERCENT` (95), `QUOTA_EXHAUSTED_PERCENT` (100), `USAGE_TTL_MS` (5 min), `PoolUsageTracker`, `codexCreditsFunded`, `normalizedWindowUrgency` | Score quota-aware por burn-rate. |
+| `components/subscriptions/lib/providers/pool-usage.js` | `QUOTA_FULL_PERCENT` (95), `QUOTA_EXHAUSTED_PERCENT` (100), `USAGE_TTL_MS` (5 min), `PoolUsageTracker`, `codexCreditsFunded`, `normalizedWindowUrgency` | Score quota-aware por burn-rate e maior percentual consumido entre janelas aplicáveis. |
 | `components/subscriptions/lib/providers/image-pool.js` | `ImageAccountPool` | Pool de contas para `image_generate` (rotation do Codex). |
 
 ### 3.5 Tradução de protocolo — `components/subscriptions/lib/`
@@ -225,7 +228,7 @@ As rotas `spig-commandcode`, `spig-opencode` e `spig-opengateway` são isoladas.
 | Arquivo | Exports | Função |
 |---|---|---|
 | `components/subscriptions/lib/auth/store.js` | `PROVIDER_IDS` (8), `accountKeyOf`, `resolveAccountKey`, `authFilePath`, `loadStore`, `listAccounts`, `get/save/deleteAccountSession`, `setDefaultAccount` | `auth.json` (0600): `{provider:{accounts,defaultAccount}}`, migra single→multi-conta. |
-| `components/subscriptions/lib/auth/rpc.js` | `SUBSCRIPTIONS_AUTH_PREFIX`, `SUBSCRIPTIONS_AUTH_ENDPOINTS` (24 no módulo isolado), `registerAuthRpc`, `BadRequest`, `normalizeServerResult` | Base: `providerSettings`, `setProviderSettings`, `status`, `statusAccounts`, `servingAccount`, `login`, `loginApiKey`, `manual`, `cancel`, `logout`, `setDefault`, `usage`, `image`, `video`, `prepareReset`, `consumeReset`, `speed`, `setSpeed`, `setAccountRotation`, `proxyGet`, `proxySet`, `proxyTest`, `modelDefaults`, `setModelDefault`. O Host usa `components/subscriptions/lib/index.js`, que acrescenta `setAgyTransport`, `setAgyFix`, `setAgyPromptGuard`, `setAgyToolBridge`, `setCodexRotation` e `setCodexFast`. |
+| `components/subscriptions/lib/auth/rpc.js` | `SUBSCRIPTIONS_AUTH_PREFIX`, `SUBSCRIPTIONS_AUTH_ENDPOINTS` (25 no módulo isolado), `registerAuthRpc`, `BadRequest`, `normalizeServerResult` | Base: `providerSettings`, `setProviderSettings`, `status`, `statusAccounts`, `servingAccount`, `login`, `loginApiKey`, `manual`, `cancel`, `logout`, `setDefault`, `usage`, `image`, `video`, `prepareReset`, `consumeReset`, `speed`, `setSpeed`, `setAccountRotation`, `setRotationPreferences`, `proxyGet`, `proxySet`, `proxyTest`, `modelDefaults`, `setModelDefault`. O Host usa `components/subscriptions/lib/index.js`, que acrescenta `setAgyTransport`, `setAgyFix`, `setAgyPromptGuard`, `setAgyToolBridge`, `setCodexRotation` e `setCodexFast`. |
 | `components/subscriptions/lib/auth/oauth-flow.js` | `DEFAULT_FLOW_TIMEOUT_MS` (180 s), `OAuthFlowManager` | Authorization-code com loopback duplo (127.0.0.1 + ::1). |
 | `components/subscriptions/lib/auth/device-flow.js` | `DeviceFlowManager` | Device-authorization RFC 8628 com polling (Copilot, Muse). |
 | `components/subscriptions/lib/auth/jwt.js` | `decodeJwtPayload` | Lê claims sem verificar assinatura. |
@@ -445,7 +448,7 @@ Ordem de inlineação da factory (`scripts/build.mjs`, `scoped-factory`): `local
 | Área | RPCs | Persistência |
 |---|---|---|
 | Toolkit | `POST /api/spig-toolkit.status`, `.setComponent`, `.setProviderOrder` (Apply ou append de IDs novos), `GET .events` (SSE) | `plugins/spig-dsh-toolkit/components.json` |
-| Subscriptions | 30 endpoints `/api/subscriptions-auth.*` no Host | `plugins/subscriptions/auth.json` (0600), `muse-usage/<hash>.json` (cotas do evento SSE `response.subscription_usage` por conta), `proxy.json`, `models.json`, `model-defaults.json`, `model-speeds.json`, `provider-settings.json`, `subscriptions-lifecycle.log` |
+| Subscriptions | 31 endpoints `/api/subscriptions-auth.*` no Host | `plugins/subscriptions/auth.json` (0600), `muse-usage/<hash>.json` (cotas do evento SSE `response.subscription_usage` por conta), `proxy.json`, `models.json`, `model-defaults.json`, `model-speeds.json`, `provider-settings.json`, `subscriptions-lifecycle.log` |
 | Subagentes | `POST /api/spig-subagent.get/set/switch` (owner; `scope:global`, `role:fallback`) | `plugins/spig-dsh-toolkit/subagent-model-selection.json` (0600). Herança chega ao picker sem persistir (`inheritedRoute`). |
 | Busca | `spig-search.scanSession`, `spig-search.scanGlobal` (owner; lote global ≤200 ids) | nada (cursores stateless, `GLOBAL_CURSOR_VERSION:3` no global); elegibilidade = `workspaceRegistry.archivedSessionIds` lido em tempo de chamada |
 | Archive | 29 métodos `spig-archive.*` (owner) | `archive-trash.json`, `archive-safe.json`, `archive-favorites.json`, `archive-settings.json` (purge executa deleção física quando suportado) |

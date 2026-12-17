@@ -172,6 +172,63 @@ test('opencode Go vs Zen lanes are distinct pool keys even when upstream ids coi
   assert.match(bundle, /function splitLaneModelId\(id\)/u);
 });
 
+test('rotation follows the saved cycle at the exact threshold, not urgency, including after a cooldown', async () => {
+  const { PoolUsageTracker } = await import('../components/subscriptions/lib/providers/pool-usage.js');
+  const used = { a: 10, b: 41, c: 79.9, d: 40 };
+  const members = Object.keys(used).map(account => ({ provider: 'codex', account, model: 'm' }));
+  const usage = new PoolUsageTracker((_, key) => async () => {
+    if (used[key] === null) throw new Error('usage service temporarily unavailable');
+    return { windows: [
+      { usedPercent: 0 }, { usedPercent: used[key] }, { usedPercent: 98, scope: 'other' }, { usedPercent: 100, enforcement: 'soft' },
+    ] };
+  });
+  const cooling = new Set();
+  const policy = { accountOrder: ['d', 'a', 'c', 'b'], rotationAtPercent: 80, rotationNextMaxPercent: 40 };
+  const pool = new PoolAdapter({ adapters: { codex: {} }, health: { isMemberAvailable: (_, key) => !cooling.has(key) },
+    strategy: 'quota_aware', switchMargin: 2, usage, rotationFor: () => policy, onWarn() {} });
+  const select = async () => (await pool.select('m', members, 's')).map(m => m.account);
+  assert.deepEqual(await select(), ['d', 'a'], 'start at first saved account; filter failover candidates');
+  pool.remember('m', 's', members[2]);
+  assert.deepEqual(await select(), ['c', 'd', 'a'], 'remain on c until 80%, even though c exceeds the entry cap');
+  used.c = 80;
+  usage.expire('codex', 'c');
+  assert.deepEqual(await select(), ['d', 'a'], 'skip b > 40%, wrap to d = 40% rather than lowest usage');
+  cooling.add('c');
+  assert.deepEqual(await select(), ['d', 'a']);
+  cooling.clear();
+  used.b = null;
+  usage.expire('codex', 'b');
+  assert.deepEqual(await select(), ['d', 'a'], 'an endpoint outage must not make a known over-cap account eligible');
+  policy.rotationNextMaxPercent = 0;
+  assert.deepEqual(await select(), ['c'], 'keep serving when no replacement qualifies');
+  used.c = 100;
+  usage.expire('codex', 'c');
+  await assert.rejects(select, /rotation/i, 'never exceed the entry cap to replace an exhausted account');
+  const creditUsage = new PoolUsageTracker((_, key) => async () => {
+    if (used[key] === null) throw new Error('usage service temporarily unavailable');
+    return { windows: [{ usedPercent: used[key] }], credits: { hasCredits: true, balance: '10' } };
+  });
+  used.b = 100;
+  await creditUsage.quotaFor(members[1]);
+  used.b = null;
+  creditUsage.expire('codex', 'b');
+  assert.equal((await creditUsage.quotaFor(members[1])).usedPercent, 100, 'credit-funded account retains known 100% during outage');
+});
+
+test('image account failover follows the saved order without changing direct login', async () => {
+  const { ImageAccountPool } = await import('../components/subscriptions/lib/providers/image-pool.js');
+  const tokens = { list: async () => [{ key: 'a' }, { key: 'b' }, { key: 'c' }], session: async key => key };
+  for (const enabled of [true, false]) {
+    const pool = new ImageAccountPool({ isEnabled: () => enabled, accountOrder: () => ['c', 'b', 'a'] });
+    const tried = [];
+    await pool.request({ provider: 'codex', tokens, signal: new AbortController().signal, send: async key => {
+      tried.push(key);
+      return key === 'c' ? new Response(null, { status: 429 }) : new Response(null, { status: 200 });
+    } });
+    assert.deepEqual(tried, enabled ? ['c', 'b'] : ['a']);
+  }
+});
+
 test('pool lookups use the internal provider name, never the spig- route', async () => {  const adapters = {
     opencode: {
       async resolveOwnModel(provider, model, account) {
@@ -246,6 +303,18 @@ test('servingAccount returns only the current session/model affinity, without lo
   const lookup = sessionId => dispatch({}, undefined, undefined, undefined, 'servingAccount', { provider: 'codex', sessionId, model: 'm' }, undefined, settings);
   assert.deepEqual(await lookup('s1'), { ok: true, value: { account: 'secondary' } });
   assert.deepEqual(await lookup('s2'), { ok: true, value: { account: null } });
+});
+
+test('rotation RPC only patches a complete permutation of that provider’s current accounts', async () => {
+  const { dispatch, failure } = loadBundleDispatch();
+  const controller = { async statusAccounts() { return { accounts: [{ key: 'a' }, { key: 'b' }] }; } };
+  const writes = [];
+  const invoke = accountOrder => dispatch(controller, null, null, null, 'setRotationPreferences',
+    { provider: 'claude', accountOrder, rotationAllowed: true, tools: {} }, undefined,
+    { patch: (provider, patch) => writes.push([provider, patch]) }).catch(failure);
+  for (const order of [null, ['a'], ['a', 'a'], ['a', 'foreign']]) assert.equal((await invoke(order)).ok, false);
+  assert.equal((await invoke(['b', 'a'])).ok, true);
+  assert.deepEqual(writes, [['claude', { accountOrder: ['b', 'a'] }]]);
 });
 
 test('setAccountRotation validates provider and merges into the stored document', async () => {
