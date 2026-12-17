@@ -185,6 +185,7 @@ export function openGatewayWireEffort(intent, row, wire = row?.aggregatorWire) {
 	if (!Array.isArray(known) || !known.some((effort) => effort?.id === intent)) return undefined;
 	// Messages/Anthropic has no "disabled reasoning" effort level.
 	if (wire === "messages" && (intent === "none" || intent === "off")) return undefined;
+	if (Object.hasOwn(row.effortMap ?? {}, intent)) return row.effortMap[intent] ?? undefined;
 	return intent;
 }
 
@@ -227,6 +228,7 @@ export function parseOpenGatewayModelEntry(entry) {
 			: { maxOutputTokens: contextWindow === undefined ? publishedMax : Math.min(contextWindow, publishedMax) }),
 		...(pricing === undefined ? {} : { pricing }),
 		...(reasoning === undefined ? {} : { reasoning }),
+		...(Array.isArray(entry.reasoning?.supported_efforts) ? { explicitGatewayEfforts: true } : {}),
 		aggregatorWire: wires[0],
 		catalogView: "client",
 	};
@@ -489,6 +491,25 @@ export function createOpenGatewayAdapterClass(deps = {}) {
 	});
 
 	return class OpenGatewayAdapter extends Base {
+		// Overlay after cache lookup: a Models edit must not rewrite the shared
+		// catalog, and both the selector and inference must see the same mapping.
+		async findModel(account, model, signal) {
+			const key = account ?? await this.options.tokens.defaultAccount();
+			const row = await super.findModel(key, model, signal);
+			if (!this.options.discovery || !this.options.reasoningEfforts || row.explicitGatewayEfforts || row.reasoning?.efforts?.length > 1) return row;
+			const route = (await this.options.tokens.peek(key))?.modelsRoute;
+			if (!route) return row;
+			const configured = this.options.reasoningEfforts(route, model);
+			if (configured === false) return { ...row, reasoning: undefined };
+			if (!isRecord(configured)) return row;
+			const effortMap = Object.fromEntries(Object.entries(configured).filter(([id, value]) =>
+				OPEN_GATEWAY_EFFORT_PATTERN.test(id) && (value === null || (typeof value === 'string' && value.trim()))));
+			const ids = Object.keys(effortMap);
+			const defaultWire = row.reasoning?.defaultEffort;
+			const reasoning = openGatewayReasoning({ supported_efforts: ids, default_effort: ids.find(id => effortMap[id] === defaultWire) });
+			return reasoning ? { ...row, reasoning, effortMap } : row;
+		}
+
 		/**
 		 * The shared base fills omitted context/output metadata with its spec
 		 * defaults. OpenGateway's catalog is authoritative: omit a field the

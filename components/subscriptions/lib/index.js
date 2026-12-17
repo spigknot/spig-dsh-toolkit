@@ -4623,6 +4623,7 @@ function sanitizeModel(value) {
 		...fastTier === void 0 ? {} : { fastTier },
 		...catalogView === void 0 ? {} : { catalogView },
 		...aggregatorWire === undefined ? {} : { aggregatorWire },
+		...raw.explicitGatewayEfforts === true ? { explicitGatewayEfforts: true } : {},
 		...copilotWire === void 0 ? {} : { copilotWire },
 		...copilotResponses === void 0 ? {} : { copilotResponses },
 		...inputModalities === void 0 ? {} : { inputModalities: [...inputModalities] }
@@ -14696,6 +14697,7 @@ function apply(ctx, config) {
 			const OpenGatewayAdapter = createOpenGatewayAdapterClass(aggregatorTranslatorDeps);
 			const adapter = new OpenGatewayAdapter({
 				models: catalog.opengateway, streamIdleTimeoutMs, rateLimit, tokens,
+				reasoningEfforts: gateway.reasoningEfforts,
 				discovery: !overridden.has("opengateway"), onWarn, resolveAttachments,
 				catalogStore: catalogStore("opengateway"), onCatalogChanged: catalogChanged,
 				accountCatalogStore: (account) => accountCatalogStore("opengateway", account),
