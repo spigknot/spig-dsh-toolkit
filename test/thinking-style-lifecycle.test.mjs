@@ -56,6 +56,22 @@ for (const newerFirst of [true, false]) test(`divergent Thinking versions keep i
   assert.equal(styles.size, 0);
 });
 
+test('only the composer model flyout occupies the right half and doubles the list limit', () => {
+  const { styles, factory, mount } = harness();
+  const dispose = mount(factory());
+  const css = [...styles].find(tag => tag.dataset.pluginCss === slider).textContent;
+  dispose();
+  const rules = css.split('}').filter(rule => /_model(Menu|Search|GroupLabel|Option)|data-seat-model-menu/.test(rule));
+  const menu = rules.find(rule => rule.includes('[data-seat-model-menu][data-composer-menu]'));
+  assert.ok(menu, rules.join('\n'));
+  assert.match(menu, /left:\s*50%/);
+  assert.match(menu, /right:\s*var\(--te-panel-pad\)/);
+  assert.match(menu, /max-height:\s*min\(440px,/);
+  const mobile = readFileSync(new URL('../src/client/mobile/styles-layout.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(mobile, /\[data-seat-model-menu\]\s*\{[^}]*220px/);
+  assert.match(mobile, /\[data-seat-panel\]:has\(> \[data-composer-menu\]\)\s*\{[^}]*overflow: visible !important/);
+});
+
 test('Thinking never removes a pre-existing style owned by the host', () => {
   const { styles, factory, mount } = harness();
   const native = { dataset: { pluginCss: settings }, textContent: 'host' };

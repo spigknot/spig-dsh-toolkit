@@ -468,6 +468,40 @@ test("ToolkitComponentManager detects legacy plugin conflict and skips duplicate
   }
 });
 
+test('Thinking order is persisted before broadcast and survives component toggles and restarts', async t => {
+  const dir = makeTempDir();
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const filePath = join(dir, 'components.json');
+  const registry = createComponentRegistry(createFakeComponents().components);
+  const store = new ComponentStateStore({filePath, defaults: registry.defaults()});
+  const manager = new ToolkitComponentManager(createMockCordisContext().ctx, {}, {registry, store});
+  t.after(() => manager.disposeAll());
+  await manager.mountEnabled();
+  const updates = [];
+  manager.subscribe(s => updates.push(s.providerOrder));
+  const order = {enabled: true, ids: ['zen', 'alpha']};
+  const save = payload => dispatchToolkitRpc(manager, 'setProviderOrder', payload);
+  assert.equal((await save(order)).ok, true);
+  assert.deepEqual(updates, [order]);
+  assert.equal((await save({enabled: true, ids: ['dup', 'dup']})).ok, false);
+  await manager.setEnabled('subscriptions', false);
+  assert.deepEqual(new ComponentStateStore({filePath}).providerOrder, order);
+  const discover = ids => save({append: true, ids});
+  await Promise.all([discover(['beta', 'zen']), discover(['gamma', 'alpha'])]);
+  const extended = {...order, ids: [...order.ids, 'beta', 'gamma']};
+  assert.deepEqual(new ComponentStateStore({filePath}).providerOrder, extended);
+  // Applying a partial catalogue must not demote an unavailable provider.
+  await save({enabled:true, ids:['gamma','zen','beta']});
+  assert.deepEqual(manager.status().providerOrder.ids, ['gamma','alpha','zen','beta']);
+  const disabled = {...extended, enabled: false};
+  await save(disabled);
+  await discover(['ignored']);
+  assert.deepEqual(manager.status().providerOrder, disabled);
+  store._persistState = async () => { throw new Error('write refused'); };
+  assert.equal((await save(extended)).ok, false);
+  assert.deepEqual(manager.status().providerOrder, disabled);
+});
+
 test("dispatchToolkitRpc handles status, setComponent, and invalid requests", async () => {
   const dir = makeTempDir();
   const filePath = join(dir, "components.json");

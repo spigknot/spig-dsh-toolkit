@@ -11438,6 +11438,18 @@ function apply$2(context, options = {}) {
 //#endregion
 //#region \0dsh-css:/home/runner/work/dsh-thinking-effort/dsh-thinking-effort/packages/composer/src/thinking-slider/slider.module.css.mjs
 const css = "._S8UJW_root{min-width:0;color:var(--dsw-alias-label-primary);--te-panel-surface:var(--dsw-alias-bg-layer-1);--te-thumb-inset:9px;--te-pip-half:7px;--te-menu-pad:4px;--te-panel-pad:12px;font-size:var(--dsh-content-font-size-secondary,13px);line-height:calc(20px + var(--dsh-content-font-delta-secondary,0px));display:flex;position:relative}._S8UJW_panel{z-index:20;box-sizing:border-box;width:min(336px,100vw - 32px);max-width:calc(100vw - 32px);padding:var(--te-panel-pad);border-radius:var(--dsw-radius-lg);background:var(--te-panel-surface);color:var(--dsw-alias-label-primary);--dsw-elevation-stroke-color:var(--dsw-alias-border-l1);box-shadow:var(--dsw-elevation-prominent);border:0;flex-direction:column;gap:10px;display:flex;position:absolute;bottom:calc(100% + 8px);right:0}._S8UJW_reasoning{justify-content:space-between;align-items:baseline;gap:12px;min-width:0;display:flex}._S8UJW_reasoningLabel{color:var(--dsw-alias-label-primary);font-weight:600}._S8UJW_currentEffort{color:var(--dsw-alias-brand-primary);text-overflow:ellipsis;white-space:nowrap;font-weight:600;overflow:hidden}._S8UJW_rangeWrap{min-width:0;height:30px;position:relative}._S8UJW_rangeTrack{top:13px;right:var(--te-thumb-inset);left:var(--te-thumb-inset);background:var(--dsw-alias-border-l2);border-radius:999px;height:4px;position:absolute;overflow:visible}._S8UJW_rangeFill{width:var(--range-progress,0%);border-radius:inherit;background:var(--dsw-alias-brand-primary-new-colorprimary-new-color);height:100%;position:absolute;top:0;left:0;overflow:hidden}._S8UJW_rangeFill:after{background:linear-gradient(90deg, transparent, var(--dsw-alias-label-primary-foreground), transparent);content:\"\";opacity:.5;border-radius:999px;width:42px;height:20px;animation:1.8s ease-in-out infinite _S8UJW_rangeShimmer;position:absolute;top:-8px;left:-48px}._S8UJW_rangePips{position:absolute;inset:-3px 0}._S8UJW_rangePip{border:3px solid var(--dsw-alias-border-l2);corner-shape:round;background:var(--te-panel-surface);box-sizing:border-box;border-radius:50%;width:14px;height:14px;position:absolute;top:50%;transform:translate(-50%,-50%)}._S8UJW_activePip{width:14px;height:14px;box-shadow:none;opacity:0;border-color:#0000}._S8UJW_range{z-index:1;appearance:none;cursor:pointer;background:0 0;width:100%;min-width:0;height:30px;margin:0;position:absolute;inset:0}._S8UJW_range::-webkit-slider-runnable-track{background:0 0;height:4px}._S8UJW_range::-moz-range-track{background:0 0;height:4px}._S8UJW_range::-webkit-slider-thumb{appearance:none;border:3px solid var(--dsw-alias-brand-primary-new-colorprimary-new-color);background:var(--te-panel-surface);width:18px;height:18px;box-shadow:0 0 0 0 var(--dsw-alias-interactive-bg-hover-accent);border-radius:50%;margin-top:-7px;transition:box-shadow .16s,transform .16s}._S8UJW_range::-moz-range-thumb{border:3px solid var(--dsw-alias-brand-primary-new-colorprimary-new-color);background:var(--te-panel-surface);width:12px;height:12px;box-shadow:0 0 0 0 var(--dsw-alias-interactive-bg-hover-accent);border-radius:50%}._S8UJW_range:hover::-webkit-slider-thumb,._S8UJW_range:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 5px var(--dsw-alias-interactive-bg-hover-accent);transform:scale(1.05)}._S8UJW_range:focus-visible{outline:2px solid var(--dsw-alias-brand-primary-new-colorprimary-new-color);outline-offset:2px}._S8UJW_range:disabled{cursor:default;opacity:.65}._S8UJW_range[data-seat-unset=true]::-webkit-slider-thumb{opacity:0;box-shadow:none}._S8UJW_range[data-seat-unset=true]::-moz-range-thumb{opacity:0;box-shadow:none}@keyframes _S8UJW_rangeShimmer{0%{transform:translate(0)}to{transform:translate(360px)}}._S8UJW_scale{height:calc(20px + var(--dsh-content-font-delta-secondary,0px));min-width:0;margin:0 var(--te-thumb-inset);position:relative}._S8UJW_tick{min-width:0;max-width:50%;color:var(--dsw-alias-label-secondary);text-align:center;text-overflow:ellipsis;white-space:nowrap;position:absolute;top:0;overflow:hidden;transform:translate(-50%)}._S8UJW_tick:first-child:not(:last-child){text-align:left;transform:translateX(calc(-1 * var(--te-pip-half)))}._S8UJW_tick:last-child:not(:first-child){text-align:right;transform:translateX(calc(-100% + var(--te-pip-half)))}._S8UJW_activeTick{color:var(--dsw-alias-brand-primary);font-weight:600}._S8UJW_followDefault{min-height:32px;color:var(--dsw-alias-label-secondary);font:inherit;text-align:left;cursor:pointer;background:0 0;border:0;border-radius:4px;align-self:stretch;align-items:center;gap:8px;margin:0;padding:4px 8px;display:flex}._S8UJW_followDefault:before{border:2px solid var(--dsw-alias-border-l1);background:var(--te-panel-surface);box-sizing:border-box;content:\"\";border-radius:50%;flex:0 0 14px;width:14px;height:14px}._S8UJW_followDefault:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}._S8UJW_followDefaultActive{color:var(--dsw-alias-brand-primary-new-colorprimary-new-color);font-weight:600}._S8UJW_followDefaultActive:before{border-color:var(--dsw-alias-brand-primary-new-colorprimary-new-color);box-shadow:inset 0 0 0 3px var(--te-panel-surface);background:var(--dsw-alias-brand-primary-new-colorprimary-new-color)}._S8UJW_empty{color:var(--dsw-alias-label-tertiary)}._S8UJW_error{color:var(--dsw-alias-state-error-primary)}._S8UJW_modelRow,._S8UJW_chip{min-width:0;color:var(--dsw-alias-label-primary);font:inherit;text-align:left;cursor:pointer;border:0;align-items:center;display:flex}._S8UJW_modelRow{border-top:.5px solid var(--dsw-alias-border-l1);box-sizing:border-box;background:0 0;border-radius:4px;align-items:center;gap:12px;height:44px;margin:2px -8px -4px;padding:0 8px;display:flex;position:relative}._S8UJW_modelRow:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}._S8UJW_modelLabel{color:var(--dsw-alias-label-secondary);flex:none}._S8UJW_modelName,._S8UJW_chipModel{text-overflow:ellipsis;white-space:nowrap;min-width:0;overflow:hidden}._S8UJW_modelName{text-align:right;flex:auto;min-width:0}._S8UJW_modelRowButton{width:100%;min-width:0;height:100%;color:inherit;font:inherit;text-align:left;cursor:pointer;background:0 0;border:0;align-items:center;gap:12px;padding:0;display:flex}._S8UJW_modelRowButton:disabled{color:var(--dsw-alias-label-dimmed);cursor:default}._S8UJW_modelSelect{z-index:-1;opacity:0;pointer-events:none;width:1px;height:1px;position:absolute;inset:0}._S8UJW_modelGroup+._S8UJW_modelGroup{margin-top:4px}._S8UJW_modelGroupLabel{text-overflow:ellipsis;white-space:nowrap;overflow:hidden}._S8UJW_modelMenu{right:var(--te-panel-pad);bottom:58px;left:var(--te-panel-pad);z-index:2;scrollbar-gutter:stable;max-height:min(220px,100vh - 96px);padding:var(--te-menu-pad);border-radius:var(--dsw-radius-lg);--dsh-scrollbar-thumb:var(--dsw-alias-scrollbar-bg-l2);--dsh-scrollbar-thumb-hover:var(--dsw-alias-scrollbar-hover-l2);--te-panel-surface:var(--dsw-alias-bg-layer-2);background:var(--te-panel-surface);box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-primary);border:0;position:absolute;overflow:auto}._S8UJW_modelSearch{border:.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-sm);background:var(--dsw-alias-bg-layer-1);width:100%;height:32px;color:var(--dsw-alias-label-primary);font:inherit;outline:none;margin-bottom:4px;padding:0 8px}._S8UJW_modelSearch:focus{border-color:var(--dsw-alias-state-business-primary)}._S8UJW_modelGroupToggle{width:100%;padding:calc(4px + var(--te-menu-pad)) 7px 2px;border-radius:var(--dsw-radius-md);background:var(--te-panel-surface);color:var(--dsw-alias-label-tertiary);text-align:left;cursor:pointer;top:calc(-1 * var(--te-menu-pad));z-index:1;border:0;justify-content:space-between;align-items:center;font-family:inherit;font-size:11px;font-weight:500;line-height:16px;display:flex;position:sticky}._S8UJW_modelGroupToggle:hover,._S8UJW_modelGroupToggle:focus-visible{background-color:var(--te-panel-surface);background-image:linear-gradient(var(--dsw-alias-interactive-bg-hover), var(--dsw-alias-interactive-bg-hover));outline:0}._S8UJW_modelGroupChevron{border-bottom:1.5px solid;border-right:1.5px solid;flex:none;width:7px;height:7px;margin-left:8px;transition:transform .14s;transform:rotate(45deg)translateY(-2px)}._S8UJW_modelGroupChevronOpen{transform:rotate(225deg)translateY(2px)}._S8UJW_modelNoResults{color:var(--dsw-alias-label-tertiary);text-align:center;padding:16px 8px}._S8UJW_modelOption{border-radius:var(--dsw-radius-md);width:100%;min-height:34px;color:var(--dsw-alias-label-primary);text-align:left;cursor:pointer;background:0 0;border:0;align-items:center;padding:0 8px;font-family:inherit;font-size:13px;line-height:20px;display:flex}._S8UJW_modelOption:hover,._S8UJW_modelOption:focus-visible{background:var(--dsw-alias-interactive-bg-hover);outline:0}._S8UJW_modelOptionSelected{color:var(--dsw-alias-brand-primary-new-colorprimary-new-color);font-weight:600}._S8UJW_chevron{height:14px;color:var(--dsw-alias-label-secondary);flex:0 0 14px;place-items:center;margin-left:8px;display:grid}._S8UJW_chevron:before{content:\"\";border-bottom:1px solid;border-right:1px solid;width:6px;height:6px;transition:transform .14s;display:block;transform:rotate(45deg)translateY(-2px)}._S8UJW_chevronOpen:before{transform:rotate(225deg)translateY(-2px)}._S8UJW_chip{background:var(--dsw-alias-interactive-bg-hover);corner-shape:round;border-radius:14px;width:fit-content;max-width:min(360px,100vw - 80px);height:28px;padding:0 8px}._S8UJW_chip:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover-accent)}._S8UJW_chipModel{flex:auto}._S8UJW_chipEffort{border-left:.5px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-label-secondary);white-space:nowrap;flex:none;margin-left:6px;padding-left:6px}._S8UJW_modelRow:has(._S8UJW_modelRowButton:focus-visible),._S8UJW_chip:focus-visible,._S8UJW_followDefault:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}._S8UJW_modelRow:disabled,._S8UJW_chip:disabled,._S8UJW_followDefault:disabled{color:var(--dsw-alias-label-dimmed);cursor:default}";
+// The panel's symmetric padding is also the original menu inset. Keeping
+// the right inset and moving just the left edge halves the usable rectangle.
+const composerMenuCss = `
+[data-seat-model-menu][data-composer-menu] {
+  left: 50%; right: var(--te-panel-pad); box-sizing: border-box;
+  max-height: min(440px, var(--te-menu-room, calc(100vh - 96px)));
+  overflow-x: hidden; overscroll-behavior: contain;
+}
+[data-composer-menu] ._S8UJW_modelSearch { box-sizing: border-box; min-width: 0; }
+[data-composer-menu] ._S8UJW_modelGroupLabel,
+[data-composer-menu] ._S8UJW_modelOption { white-space: normal; overflow-wrap: anywhere; }
+`;
 const tagId = "spig-dsh-thinking-provider/slider.module.css";
 var slider_module_css_default = {
 	"activePip": "_S8UJW_activePip",
@@ -11489,6 +11501,21 @@ var slider_module_css_default = {
 * injected session-selection callback.
 */
 const EMPTY_EFFORTS = [];
+function orderedProviders(groups, order) {
+	if (!order?.enabled) return groups;
+	const rank = new Map(order.ids.map((id, i) => [id, i]));
+	return [...groups].sort((a, b) => (rank.get(a.id) ?? rank.size) - (rank.get(b.id) ?? rank.size));
+}
+async function rememberProviders(store, groups, order) {
+	if (!order?.enabled) return;
+	const known = new Set(order.ids);
+	const ids = groups.map(group => group.id).filter(id => !known.has(id));
+	if (ids.length) await store.save({ append: true, ids });
+}
+const nativeOrder = { subscribe: () => () => {}, getSnapshot: () => null };
+function composerMenuRoom(bottom, viewport) {
+	return `${Math.max(0, bottom - (viewport?.offsetTop ?? 0) - 12)}px`;
+}
 /**
 * The label to show for one provider group.
 *
@@ -11525,9 +11552,13 @@ function modelChoicesOf(state) {
 * Render the composer model seat. The expanded panel presents reasoning before
 * the model row; the compact trigger preserves both model and effort labels.
 */
-function Slider({ directory, load, select, locked = false, t, placement }) {
+function Slider({ directory, load, select, locked = false, t, placement, providerOrder = nativeOrder }) {
 	const inFlow = placement === "in-flow";
-	const state = (0, react.useSyncExternalStore)((fn) => directory.subscribe(fn), () => directory.getSnapshot());
+	const raw = react.useSyncExternalStore((fn) => directory.subscribe(fn), () => directory.getSnapshot());
+	const order = react.useSyncExternalStore(providerOrder.subscribe, providerOrder.getSnapshot);
+	// Keep option keys, hidden select and visible groups in the very same order.
+	const groups = react.useMemo(() => orderedProviders(raw.groups, order), [raw.groups, order]);
+	const state = groups === raw.groups ? raw : { ...raw, groups };
 	const [open, setOpen] = (0, react.useState)(false);
 	const [panelLeft, setPanelLeft] = (0, react.useState)(0);
 	const [modelOpen, setModelOpen] = (0, react.useState)(false);
@@ -11602,15 +11633,21 @@ function Slider({ directory, load, select, locked = false, t, placement }) {
 			const viewportLeft = rect.left + originalLeft;
 			const clamped = Math.min(Math.max(viewportLeft, margin), window.innerWidth - panelWidth - margin);
 			setPanelLeft(clamped - rect.left);
+			const menu = modelSearchRef.current?.parentElement;
+			if (menu) menu.style.setProperty("--te-menu-room", composerMenuRoom(menu.getBoundingClientRect().bottom, window.visualViewport));
 		};
 		compute();
 		window.addEventListener("resize", compute);
 		window.addEventListener("scroll", compute, true);
+		window.visualViewport?.addEventListener("resize", compute);
+		window.visualViewport?.addEventListener("scroll", compute);
 		return () => {
 			window.removeEventListener("resize", compute);
 			window.removeEventListener("scroll", compute, true);
+			window.visualViewport?.removeEventListener("resize", compute);
+			window.visualViewport?.removeEventListener("scroll", compute);
 		};
-	}, [open, inFlow]);
+	}, [open, inFlow, modelOpen]);
 	(0, react.useEffect)(() => {
 		if (!wasOpenRef.current && open) queueMicrotask(() => {
 			panelRef.current?.focus({ preventScroll: true });
@@ -11618,10 +11655,21 @@ function Slider({ directory, load, select, locked = false, t, placement }) {
 		wasOpenRef.current = open;
 	}, [open]);
 	(0, react.useEffect)(() => {
-		if (modelOpen) setExpandedModelGroup(selectedProvider ?? state.groups[0]?.id ?? null);
-		if (!wasModelOpenRef.current && modelOpen) queueMicrotask(() => {
-			modelSearchRef.current?.focus({ preventScroll: true });
+		if (modelOpen) rememberProviders(providerOrder, raw.groups, order).catch(() => {
+			// Sorting still works if the host is read-only; retry on the next open.
 		});
+	}, [modelOpen, providerOrder, raw.groups, order]);
+	(0, react.useEffect)(() => {
+		if (modelOpen) {
+			const opening = !wasModelOpenRef.current;
+			const initial = selectedProvider ?? state.groups[0]?.id ?? null;
+			// A status push (including our own append) must not collapse the group
+			// the user just opened or undo an explicit collapse.
+			setExpandedModelGroup(previous => opening || (previous !== null && !state.groups.some(group => group.id === previous)) ? initial : previous);
+			if (opening && (inFlow || !window.matchMedia?.('(pointer: coarse)').matches)) queueMicrotask(() => {
+				modelSearchRef.current?.focus({ preventScroll: true });
+			});
+		}
 		wasModelOpenRef.current = modelOpen;
 	}, [
 		modelOpen,
@@ -11766,6 +11814,7 @@ function Slider({ directory, load, select, locked = false, t, placement }) {
 		className: slider_module_css_default.modelMenu,
 		role: "listbox",
 		"data-seat-model-menu": "true",
+		"data-composer-menu": inFlow ? void 0 : "true",
 		"aria-label": t("seatModelLabel"),
 		style: inFlow ? { position: "static", inset: "auto", maxHeight: "220px", marginTop: "4px" } : void 0
 	}, (0, react.createElement)("input", {
@@ -11907,7 +11956,7 @@ const SEAT_NAME = "conversation.input.model";
 * controller owns its own `connection` face there.
 * @param context - client root context (slots + locale + optional model service).
 */
-function apply$1(context, switches, selectAddressed) {
+function apply$1(context, switches, selectAddressed, providerOrder) {
 	const translate = context.get("locale") ? context.get("locale").bind(LOCALE_NS) : (key) => key;
 	let registered = false;
 	const registerWhenReady = () => {
@@ -11931,6 +11980,7 @@ function apply$1(context, switches, selectAddressed) {
 					inject: (sessionId) => resolveFace(sessionId)
 				}, (props) => (0, react.createElement)(Slider, {
 					directory: props.directory,
+					providerOrder,
 					load: props.load,
 					select: props.select,
 					locked: props.locked,
@@ -11972,9 +12022,98 @@ const inject = [
 	"locale"
 ];
 const SWITCHES_TIMEOUT_MS = 3e3;
-function apply(context, { sharedLocale = false, selectAddressed } = {}) {
+function reorderProviders(rows, action, index) {
+	const next = [...rows];
+	if (action === 'az') return next.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+	const target = index + (action === 'up' ? -1 : 1);
+	if (target >= 0 && target < rows.length) [next[index], next[target]] = [next[target], next[index]];
+	return next;
+}
+
+const orderLocales = {
+	en: {
+		force: 'Use this provider order in the composer', hint: 'New providers are added at the end. Turn this off to use the default order.',
+		up: 'Move up', down: 'Move down', sort: 'Sort A–Z', apply: 'Apply', saving: 'Saving…', saved: 'Order saved.', pending: 'Unsaved changes',
+		loading: 'Loading providers…', retry: 'Retry', empty: 'No providers available.', failed: 'Could not load providers.', saveError: 'Could not save the order. Try again.', partial: 'Some providers are unavailable. Their positions will be kept.'
+	},
+	'pt-BR': {
+		force: 'Usar esta ordem de providers no composer', hint: 'Novos providers entram no fim da lista. Desmarque para usar a ordem padrão.',
+		up: 'Mover para cima', down: 'Mover para baixo', sort: 'Ordenar A–Z', apply: 'Aplicar', saving: 'Salvando…', saved: 'Ordem salva.', pending: 'Alterações não salvas',
+		loading: 'Carregando providers…', retry: 'Tentar novamente', empty: 'Nenhum provider disponível.', failed: 'Não foi possível carregar os providers.', saveError: 'Não foi possível salvar a ordem. Tente novamente.', partial: 'Alguns providers estão indisponíveis. Suas posições serão preservadas.'
+	}
+};
+
+function ProviderOrderTab({ providerOrder, loadProviders, t }) {
+	const h = react.createElement;
+	const saved = react.useSyncExternalStore(providerOrder.subscribe, providerOrder.getSnapshot);
+	const [catalog, setCatalog] = react.useState(null);
+	const [attempt, setAttempt] = react.useState(0);
+	const [draft, setDraft] = react.useState(null);
+	const [notice, setNotice] = react.useState('');
+	react.useEffect(() => {
+		let live = true;
+		loadProviders().then(value => { if (live) setCatalog(value); }, () => { if (live) setCatalog(false); });
+		return () => { live = false; };
+	}, [loadProviders, attempt]);
+	if (catalog === null) return h('p', { role: 'status' }, t('loading'));
+	if (!catalog) return h('div', { role: 'alert' }, t('failed'), ' ', h('button', { type: 'button', onClick: () => { setCatalog(null); setAttempt(attempt + 1); } }, t('retry')));
+	const enabled = draft?.enabled ?? saved.enabled;
+	const rows = draft?.rows ?? orderedProviders(catalog.rows, { enabled: true, ids: saved.ids });
+	const busy = notice === 'saving';
+	const change = (enabled, rows) => { setDraft({ enabled, rows }); setNotice('pending'); };
+	const apply = async () => {
+		setNotice('saving');
+		try {
+			await providerOrder.save({ enabled, ids: rows.map(row => row.id) });
+			setDraft(null);
+			setNotice('saved');
+		} catch { setNotice('saveError'); }
+	};
+	const button = (text, onClick, disabled, label) => h('button', {
+		type: 'button', onClick, disabled: busy || disabled, 'aria-label': label, title: label,
+		style: { minWidth: 36, minHeight: 36, padding: '0 10px', borderRadius: 8, font: 'inherit', color: 'inherit', background: 'var(--dsw-alias-bg-layer-2)', border: '1px solid var(--dsw-alias-border-l2)', opacity: busy || disabled ? 0.5 : 1, cursor: busy || disabled ? 'default' : 'pointer' }
+	}, text);
+	const line = { display: 'flex', alignItems: 'center', gap: 8 };
+	return h('div', { style: { display: 'grid', gap: 10, fontSize: 13, color: 'var(--dsw-alias-label-primary)' } },
+		h('label', { style: line }, h('input', { type: 'checkbox', checked: enabled, disabled: busy, onChange: e => change(e.target.checked, rows) }), t('force')),
+		h('div', { style: { color: 'var(--dsw-alias-label-secondary)' } }, t('hint')),
+		h('div', { style: { ...line, flexWrap: 'wrap' } },
+			button(t('sort'), () => change(true, reorderProviders(rows, 'az')), !enabled || rows.length < 2),
+			button(t('apply'), apply, !draft),
+			h('span', { role: notice === 'saveError' ? 'alert' : 'status' }, notice && t(notice))),
+		catalog.partial && h('div', { role: 'status' }, t('partial')),
+		rows.length === 0 && h('div', { role: 'status' }, t('empty')),
+		h('ol', { style: { margin: 0, padding: 0, maxHeight: '48dvh', overflowY: 'auto' } }, ...rows.map(({id, name}, i) =>
+			h('li', { key: id, style: { ...line, padding: '5px 0', borderBottom: '1px solid var(--dsw-alias-border-l2)' } },
+				h('span', { style: { opacity: 0.7 } }, i + 1),
+				h('span', { style: { flex: 1, minWidth: 0, overflowWrap: 'anywhere' }, title: id }, name),
+				button('↑', () => change(true, reorderProviders(rows, 'up', i)), !enabled || i === 0, `${t('up')}: ${name}`),
+				button('↓', () => change(true, reorderProviders(rows, 'down', i)), !enabled || i === rows.length - 1, `${t('down')}: ${name}`)) )));
+}
+
+function mountProviderOrder(context, registerSettingsTab, providerOrder) {
+	const locale = context.get('locale');
+	const ns = 'spig-toolkit.provider-order';
+	context.effect(() => locale.register(ns, orderLocales), 'Thinking: provider order locale');
+	const t = locale.bind(ns);
+	const translate = locale.bind(LOCALE_NS);
+	const loadProviders = async () => {
+		const result = await context.get('remote.session').modelCatalog();
+		if (!result?.ok || !Array.isArray(result.value?.groups)) throw new Error(t('failed'));
+		const { groups, failures } = result.value;
+		const rows = groups.map(group => ({ id: group.id, name: providerGroupLabel(group, translate) || group.id }));
+		return { rows, partial: Boolean(failures?.length) };
+	};
+	context.effect(() => registerSettingsTab({
+		id: 'thinking-provider', order: 15, label: 'Thinking Provider', component: ProviderOrderTab,
+		inject: () => ({ providerOrder, loadProviders, t })
+	}), 'Thinking: provider order tab');
+}
+
+function apply(context, { sharedLocale = false, selectAddressed, registerSettingsTab, providerOrder } = {}) {
+	if (registerSettingsTab && providerOrder) mountProviderOrder(context, registerSettingsTab, providerOrder);
 	context.effect(() => mountThinkingStyle(tagId$1, css$1), "Thinking: settings CSS");
-	context.effect(() => mountThinkingStyle(tagId, css), "Thinking: slider CSS");
+	context.effect(() => mountThinkingStyle(tagId, css + composerMenuCss), "Thinking: slider CSS");
 	const { store, update } = createComponentSwitchStore();
 	let mounted = false;
 	let timer;
@@ -11983,7 +12122,7 @@ function apply(context, { sharedLocale = false, selectAddressed } = {}) {
 		mounted = true;
 		if (timer !== void 0) clearTimeout(timer);
 		apply$2(context, { switches: store, sharedLocale });
-		apply$1(context, store, selectAddressed);
+		apply$1(context, store, selectAddressed, providerOrder);
 	};
 	readComponentSwitches(context, (switches) => {
 		update(switches);

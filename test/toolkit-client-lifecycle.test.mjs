@@ -233,6 +233,30 @@ test('the toolkit owns one Settings entry whose tabs follow active components in
   h.dispose(); h2.dispose();
 });
 
+test('Thinking tab and composer share the confirmed order, never the unsaved draft', async t => {
+  let options;
+  const snapshot = providerOrder => ({components: [active('thinking-provider')], providerOrder});
+  const save = [];
+  const h = harness([], {'spig-toolkit.setProviderOrder': payload => {
+    save.push(payload);
+    return {ok:true, value:snapshot(payload)};
+  }}, {'thinking-provider': () => ({mountSelectorLocale() {}, apply(ctx, args) {options = args;}})});
+  t.after(h.dispose);
+  await h.status(active('thinking-provider'));
+  const order = options.providerOrder;
+  assert.ok(order);
+  const draft = {enabled:true, ids:['z','a']};
+  const pending = order.save(draft);
+  assert.equal(order.getSnapshot().enabled, false);
+  await pending;
+  assert.deepEqual(order.getSnapshot(), draft);
+  const incoming = {enabled:false, ids:['a','z']};
+  h.list.options.inject().controller.applyStatus(snapshot(incoming));
+  assert.deepEqual(order.getSnapshot(), incoming);
+  assert.deepEqual(save, [draft]);
+  assert.equal(typeof options.registerSettingsTab, 'function');
+});
+
 test('settings keyboard navigation follows live tabs and releases its subscription', t => {
   const state = [];
   let cursor = 0, unsubscribe, notifications = 0;

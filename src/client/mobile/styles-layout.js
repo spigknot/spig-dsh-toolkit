@@ -453,7 +453,7 @@ const MOBILE_STYLE_LAYOUT = `
   }
 
   @media (max-height: 700px) {
-    [data-seat-model-menu] {
+    [data-seat-model-menu]:not([data-composer-menu]) {
       max-height: min(220px, calc(50vh - 110px)) !important;
     }
   }
@@ -463,6 +463,9 @@ const MOBILE_STYLE_LAYOUT = `
       max-height: calc(50dvh - 45px) !important;
       overflow-y: auto !important;
       overscroll-behavior: contain !important;
+    }
+    [data-phase] [class*="_card"]:has(textarea, [data-composer-input]) [class*="_row"]:has([class*="_trailing"]) > [class*="_trailing"] [data-seat-root] > [data-seat-panel]:has(> [data-composer-menu]) {
+      overflow: visible !important;
     }
     [data-phase] [class*="_card"]:has(textarea, [data-composer-input]) [class*="_row"]:has([class*="_trailing"]) > [class*="_trailing"] [data-seat-root] > [data-seat-panel] > * {
       flex: 0 0 auto !important;

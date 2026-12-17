@@ -5,7 +5,7 @@
  * `rpc.call('/api', 'spig-toolkit.setComponent', { id, enabled })`.
  */
 export const TOOLKIT_RPC_PREFIX = "spig-toolkit.";
-export const TOOLKIT_RPC_ENDPOINTS = ["status", "setComponent"];
+export const TOOLKIT_RPC_ENDPOINTS = ["status", "setComponent", "setProviderOrder"];
 
 function readEnvelope(body) {
   if (typeof body !== "object" || body === null) return undefined;
@@ -41,6 +41,9 @@ export async function dispatchToolkitRpc(manager, endpoint, payload) {
   try {
     switch (endpoint) {
       case "status":
+        return { ok: true, value: manager.status() };
+      case "setProviderOrder":
+        await manager.setProviderOrder(payload);
         return { ok: true, value: manager.status() };
       case "setComponent": {
         if (!payload || typeof payload !== "object" || typeof payload.id !== "string" || typeof payload.enabled !== "boolean") {

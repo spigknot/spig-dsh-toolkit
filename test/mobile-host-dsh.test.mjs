@@ -28,7 +28,7 @@ const MOBILE_WEB_ROUTES = [
   '/api/dsha/files/content',
   '/api/dsha/files/release',
 ];
-const HOST_ROUTES = ['/api/spig-toolkit.events', '/api/spig-toolkit.setComponent', '/api/spig-toolkit.status'];
+const HOST_ROUTES = ['/api/spig-toolkit.events', '/api/spig-toolkit.setComponent', '/api/spig-toolkit.setProviderOrder', '/api/spig-toolkit.status'];
 
 if (executable) {
   test('mobile host toggles offline under the installed DSH runtime', () => runDshIntegrationFile(executable, import.meta.url, 60_000));

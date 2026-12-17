@@ -79,7 +79,7 @@ export class ToolkitComponentManager {
   }
 
   _statusDigest(components) {
-    return JSON.stringify(components.map((c) => [c.id, c.enabled, c.active, c.state, c.error, Boolean(c.conflict), c.unavailable?.reason ?? null]));
+    return JSON.stringify([this.store.providerOrder, components.map((c) => [c.id, c.enabled, c.active, c.state, c.error, Boolean(c.conflict), c.unavailable?.reason ?? null])]);
   }
 
   _isExclusive(component) {
@@ -450,8 +450,20 @@ export class ToolkitComponentManager {
     }
   }
 
+  setProviderOrder(order) {
+    return this._queueChange(async () => {
+      if (this.closed) throw new Error('toolkit controller disposed');
+      await this.store.setProviderOrder(order);
+      this._emitIfChanged();
+    });
+  }
+
   setEnabled(id, enabled) {
-    const change = this.changes.then(() => this._setEnabled(id, enabled));
+    return this._queueChange(() => this._setEnabled(id, enabled));
+  }
+
+  _queueChange(operation) {
+    const change = this.changes.then(operation);
     this.changes = change.catch(() => {});
     return change;
   }
@@ -552,6 +564,7 @@ export class ToolkitComponentManager {
     return {
       instanceId: this.instanceId,
       revision: this.revision,
+      providerOrder: this.store.providerOrder,
       identity: this.identity ? { version: this.identity.version, buildId: this.identity.buildId } : null,
       components,
     };
