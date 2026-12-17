@@ -8,7 +8,7 @@ import {
   normalizeTerm,
   requestFingerprint,
   scanSessionRecords,
-} from '../session-search/scan.js';
+} from '../../core/session-scan.js';
 import { TrashError } from '../../core/trash-registry.js';
 
 export const ARCHIVE_SEARCH_DEFAULT_LIMIT = SCAN_GLOBAL_DEFAULT_LIMIT;

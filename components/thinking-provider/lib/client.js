@@ -5878,12 +5878,29 @@ function SwitchControl({ checked, onChange, disabled = false, label, palette }) 
 //#region \0dsh-css:/home/runner/work/dsh-thinking-effort/dsh-thinking-effort/packages/settings-ui/src/client/settings.module.css.mjs
 const css$1 = ".O9xm1q_settingsRoot{max-width:920px;margin:0 auto;padding:6px 8px 34px;position:relative}.O9xm1q_controlRow{flex-wrap:wrap;align-items:center;gap:6px;display:flex}.O9xm1q_controlRowEnd{flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:6px;display:flex}.O9xm1q_pairGrid{grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:8px;display:grid}.O9xm1q_pairGridTight{grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:6px;display:grid}.O9xm1q_labelControlRow{grid-template-columns:minmax(0,1fr) minmax(min(110px,40%),auto);align-items:center;gap:7px;min-width:0;display:grid}.O9xm1q_headerCluster{grid-template-columns:154px 28px;align-items:center;column-gap:8px;min-width:0;display:grid}.O9xm1q_entityHeader{grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:8px;min-width:0;display:grid}.O9xm1q_contextRow{grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;min-width:0;display:grid}.O9xm1q_capabilityRow{grid-template-columns:auto minmax(0,1fr) minmax(0,1fr);align-items:center;gap:8px;min-width:0;display:grid}.O9xm1q_levelRow{grid-template-columns:38px 72px minmax(0,1fr);align-items:center;gap:8px;display:grid}.O9xm1q_modelBadges{grid-template-columns:22px 22px minmax(86px,1fr);align-items:center;column-gap:8px;min-width:0;display:grid}.O9xm1q_wideFieldRow{grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px;display:grid}.O9xm1q_responsiveSelect{min-width:min(100%,136px)}.O9xm1q_responsiveSelectWide{min-width:min(100%,180px)}.O9xm1q_responsiveCustomInput{box-sizing:border-box;flex:160px;min-width:min(100%,140px)}@media (width<=1023px){.O9xm1q_headerCluster{grid-template-columns:minmax(0,auto) 28px}}@media (width<=767px){.O9xm1q_pairGrid,.O9xm1q_pairGridTight{grid-template-columns:1fr}.O9xm1q_contextRow,.O9xm1q_capabilityRow{grid-template-columns:auto minmax(0,1fr)}.O9xm1q_contextRow>:last-child,.O9xm1q_capabilityRow>:last-child{grid-column:1/-1;justify-content:flex-start}}@media (width<=480px){.O9xm1q_settingsRoot{padding-left:4px;padding-right:4px}.O9xm1q_labelControlRow,.O9xm1q_entityHeader,.O9xm1q_wideFieldRow{grid-template-columns:minmax(0,1fr);row-gap:5px}.O9xm1q_headerCluster{grid-template-columns:auto auto}.O9xm1q_modelBadges{grid-template-columns:22px 22px minmax(0,1fr)}.O9xm1q_contextRow,.O9xm1q_capabilityRow{grid-template-columns:minmax(0,1fr);row-gap:5px}.O9xm1q_levelRow{grid-template-columns:38px minmax(0,1fr)}.O9xm1q_levelRow>:nth-child(2){display:none}.O9xm1q_responsiveSelect,.O9xm1q_responsiveSelectWide,.O9xm1q_responsiveCustomInput{width:100%;min-width:0}.O9xm1q_controlRowEnd{justify-content:flex-start}}";
 const tagId$1 = "spig-dsh-thinking-provider/settings.module.css";
-if (typeof document !== "undefined" && document.querySelector("style[data-plugin-css=" + JSON.stringify(tagId$1) + "]") === null) {
-	const tag = document.createElement("style");
-	tag.dataset.plugin = "spig-dsh-thinking-provider";
-	tag.dataset.pluginCss = tagId$1;
-	tag.textContent = css$1;
-	document.head.appendChild(tag);
+// Share ownership across overlapping client factories, not with host-provided CSS.
+const styleOwners = Symbol.for("spig-dsh-thinking-provider.style-owners");
+function mountThinkingStyle(id, text) {
+	if (typeof document === "undefined") return;
+	const selector = "style[data-plugin-css=" + JSON.stringify(id) + "]";
+	const candidates = document.querySelectorAll?.(selector) ?? [document.querySelector(selector)];
+	let tag = Array.from(candidates).find(node => node?.[styleOwners] instanceof Set
+		&& node.dataset.plugin === "spig-dsh-thinking-provider" && node.textContent === text);
+	if (!tag) {
+		tag = document.createElement("style");
+		tag.dataset.plugin = "spig-dsh-thinking-provider";
+		tag.dataset.pluginCss = id;
+		tag.textContent = text;
+		tag[styleOwners] = new Set();
+		document.head.appendChild(tag);
+	}
+	const owners = tag[styleOwners];
+	if (!owners) return;
+	const owner = Symbol();
+	owners.add(owner);
+	return () => {
+		if (owners.delete(owner) && !owners.size) tag.remove();
+	};
 }
 var settings_module_css_default = {
 	"capabilityRow": "O9xm1q_capabilityRow",
@@ -11434,13 +11451,6 @@ const composerMenuCss = `
 [data-composer-menu] ._S8UJW_modelOption { white-space: normal; overflow-wrap: anywhere; }
 `;
 const tagId = "spig-dsh-thinking-provider/slider.module.css";
-if (typeof document !== "undefined" && document.querySelector("style[data-plugin-css=" + JSON.stringify(tagId) + "]") === null) {
-	const tag = document.createElement("style");
-	tag.dataset.plugin = "spig-dsh-thinking-provider";
-	tag.dataset.pluginCss = tagId;
-	tag.textContent = css + composerMenuCss;
-	document.head.appendChild(tag);
-}
 var slider_module_css_default = {
 	"activePip": "_S8UJW_activePip",
 	"activeTick": "_S8UJW_activeTick",
@@ -12118,6 +12128,8 @@ function mountProviderOrder(context, registerSettingsTab, providerOrder) {
 
 function apply(context, { sharedLocale = false, selectAddressed, registerSettingsTab, providerOrder } = {}) {
 	if (registerSettingsTab && providerOrder) mountProviderOrder(context, registerSettingsTab, providerOrder);
+	context.effect(() => mountThinkingStyle(tagId$1, css$1), "Thinking: settings CSS");
+	context.effect(() => mountThinkingStyle(tagId, css + composerMenuCss), "Thinking: slider CSS");
 	const { store, update } = createComponentSwitchStore();
 	let mounted = false;
 	let timer;

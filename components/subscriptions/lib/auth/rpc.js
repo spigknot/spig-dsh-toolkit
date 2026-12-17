@@ -8,6 +8,7 @@
  */
 import { AttachmentId } from '@deepseek-ai/dsh-attachment';
 import { PROVIDER_IDS } from './store.js';
+import { agyTransport, agyPromptGuard, agyToolBridge } from '../antigravity-cli-local.js';
 /**
  * Endpoint-name prefix under the shared `/api` channel: endpoint `status`
  * is served at `/api/subscriptions-auth.status`. The browser half calls
@@ -372,7 +373,7 @@ function readProxyTestPayload(payload) {
         ...proxy === undefined ? {} : { proxy },
     };
 }
-async function dispatch(controller, speed, proxy, modelDefaults, endpoint, payload, signal, providerSettings) {
+async function dispatch(controller, speed, proxy, modelDefaults, endpoint, payload, signal, providerSettings, providerInitFailures) {
     switch (endpoint) {
         case 'providerSettings':
             if (!providerSettings)
@@ -397,8 +398,13 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
             return ok({ providers: Object.fromEntries(entries.map(([provider, status]) => {
                     const displayName = providerSettings?.displayName?.(provider);
                     const visibleModels = providerSettings?.visibleModels?.(provider);
-                    return [provider, { ...status, ...providerSettings?.rotationStatus?.(provider, status.accounts), ...(displayName ? { displayName } : {}),
+                    return [provider, { ...status, ...providerSettings?.rotationStatus?.(provider, status.accounts), ...(providerInitFailures?.has?.(provider) === true ? { initFailure: { code: 'provider-init-failed' } } : {}), ...(displayName ? { displayName } : {}),
                             ...(visibleModels === undefined ? {} : { visibleModels }),
+                            ...(provider === 'codex' ? {
+                                fastAllowed: providerSettings?.codexFastAllowed?.() === true,
+                                rotationAllowed: providerSettings?.codexRotationAllowed?.() === true } : {}),
+                            ...(provider === 'antigravity' ? {
+                                agyTransport: agyTransport(), agyPromptGuard: agyPromptGuard(), agyToolBridge: agyToolBridge() } : {}),
                             ...(provider === 'commandcode' || provider === 'opencode' || provider === 'opengateway' ? {
                                 rotationAllowed: providerSettings?.rotationAllowedFor?.(provider) === true } : {}) }];
                 })) });
@@ -422,7 +428,7 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
                 }))]));
             return ok({ providers: Object.fromEntries(entries.map(([provider, status]) => {
                     const displayName = providerSettings?.displayName?.(provider);
-                    return [provider, { ...status, ...providerSettings?.rotationStatus?.(provider, status.accounts), ...(displayName ? { displayName } : {}) }];
+                    return [provider, { ...status, ...providerSettings?.rotationStatus?.(provider, status.accounts), ...(providerInitFailures?.has?.(provider) === true ? { initFailure: { code: 'provider-init-failed' } } : {}), ...(displayName ? { displayName } : {}) }];
                 })) });
         }
         case 'login': {
@@ -542,7 +548,7 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
  * @param proxy - optional proxy-config controller backing `proxyGet`/`proxySet`/`proxyTest`.
  * @param modelDefaults - optional per-model default-effort state backing `modelDefaults`/`setModelDefault`.
  */
-export function registerAuthRpc(ctx, controller, speed, proxy = undefined, modelDefaults = undefined, providerSettings = undefined) {
+export function registerAuthRpc(ctx, controller, speed, proxy = undefined, modelDefaults = undefined, providerSettings = undefined, providerInitFailures = undefined) {
     // `connection` is not in this plugin's inject list (headless compositions
     // lack it), so its startup order is unconstrained: defer registration until
     // the service exists instead of probing once at apply time.
@@ -559,7 +565,7 @@ export function registerAuthRpc(ctx, controller, speed, proxy = undefined, model
         const connection = ctx.get('connection');
         const handler = async (endpoint, payload, signal) => {
             try {
-                return await dispatch(controller, speed, proxy, modelDefaults, endpoint, payload, signal, providerSettings);
+                return await dispatch(controller, speed, proxy, modelDefaults, endpoint, payload, signal, providerSettings, providerInitFailures);
             }
             catch (error) {
                 return failure(error);

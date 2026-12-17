@@ -306,7 +306,8 @@
     await sleep(500);
 
     // Mount the REAL toolkit client composition (controller -> status -> forks).
-    var tool = createToolkitClient(require, {
+    out.mode = window.__spigToolkit ? 'compiled' : 'source';
+    var tool = window.__spigToolkit ? window.__spigToolkit.factory(require) : createToolkitClient(require, {
       'session-search': function (rq) { return createSessionSearchClient(rq); },
     });
     tool.apply(subCtx());
@@ -324,6 +325,10 @@
     probeSurface('afterTyping');
     if (out.scanGlobalCalls.length !== 0) throw new Error('typing must not fire a content scan');
 
+    var ime = new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true });
+    nativeInput.dispatchEvent(ime);
+    await sleep(100);
+    out.ime = { composing: ime.isComposing, prevented: ime.defaultPrevented, scans: out.scanGlobalCalls.length };
     nativeInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     await sleep(800);
     probeSurface('afterEnter');

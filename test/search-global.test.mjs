@@ -225,6 +225,56 @@ test('open transfers the term and then clears local state', async () => {
   dispose();
 });
 
+for (const action of ['edit', 'submit', 'dispose']) test(`late global open cannot win after ${action}`, async () => {
+  const pending = Promise.withResolvers();
+  let signal;
+  const dispose = load()(ctxOf(sessionsOf([{ id: 's1', title: 'old', updatedAt: 1, retainedBy: {} }])), {
+    React, t,
+    openFind: (_id, _term, current) => { signal = current; return pending.promise; },
+    scanGlobal: async ({ term, onHit }) => onHit({ sessionId: 's1', snippet: term }),
+  });
+  const c = dispose.controller;
+  try {
+    await c.submit('old');
+    const opening = c.open('s1');
+    assert.equal(signal.aborted, false);
+    if (action === 'edit') c.setTerm('new');
+    else if (action === 'submit') await c.submit('new');
+    else dispose();
+    pending.resolve(); // deliberately ignore cancellation in the navigation adapter
+    const opened = await opening;
+    assert.deepEqual([signal.aborted, opened], [true, false]);
+    if (action !== 'dispose') assert.equal(c.getState().term, 'new');
+    if (action === 'submit') assert.equal(c.getState().rows[0].snippet, 'new');
+  } finally { dispose(); }
+});
+
+for (const fails of [true, false]) test(`automatic rescan invalidates a pending open (failure=${fails})`, async () => {
+  const sessions = sessionsOf(['s1','s2'].map(id => ({ id, title: 'old', updatedAt: 1, retainedBy: {} })));
+  const snapshot = archivedSessionIds => ({ items: [], archivedSessionIds, pinnedSessionIds: [], phase: 'ready', state: 'idle' });
+  const workspaces = observableStore(snapshot(['s2']));
+  const pending = Promise.withResolvers();
+  let signal, scans = 0;
+  const dispose = load()(ctxOf(sessions, workspaces), {
+    React, t, openFind: (_id, _term, current) => { signal = current; return pending.promise; },
+    scanGlobal: async () => { scans++; },
+  });
+  try {
+    const c = dispose.controller;
+    await c.submit('old');
+    const opening = c.open('s1');
+    workspaces._set(snapshot([]));
+    await tick();
+    assert.equal(scans, 2);
+    const before = c.getState().status;
+    if (fails) pending.reject(new Error('stale')); else pending.resolve();
+    const opened = await opening;
+    assert.equal(c.getState().status, before);
+    assert.equal(c.getState().term, 'old');
+    assert.deepEqual([opened, signal.aborted], [false, true]);
+  } finally { dispose(); }
+});
+
 test('unarchiving a session adds it to a new request while the search is submitted', async () => {
   const createSearchGlobal = load();
   const sessions = sessionsOf([{ id: 's1', title: 'unrelated', updatedAt: 1, retainedBy: {} }]);

@@ -178,6 +178,8 @@ const styles = {
 };
 /** Status dot color for one provider state. */
 function dotColor(status) {
+    if (status?.initFailure?.code === 'provider-init-failed')
+        return 'var(--dsw-alias-state-error-primary)';
     if (status?.busy === true)
         return 'var(--dsw-alias-state-warn-label)';
     if ((status?.accounts.length ?? 0) > 0)
@@ -209,6 +211,8 @@ export function ClientVersionTag({ clientVersion, t }) {
 function statusText(t, status) {
     if (status === undefined)
         return t('checking');
+    if (status.initFailure?.code === 'provider-init-failed')
+        return t('providerInitFailed');
     if (status.busy)
         return t('loginInProgress');
     if (status.accounts.length > 0)

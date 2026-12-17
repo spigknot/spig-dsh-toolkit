@@ -44,6 +44,23 @@ function ctxWithHooks(meter) {
 	return { ctx, hooks };
 }
 
+test('unreadable preferences warn once per compaction and preserve the session summary', async () => {
+	const { ctx, hooks } = ctxWithHooks();
+	const warnings = [];
+	const stop = installCompactionRouting(ctx, {
+		store: { get() { throw new Error('private marker'); } },
+		onWarn(message) { warnings.push(message); throw new Error('broken logger'); },
+	});
+	try {
+		const chunks = await drain(hooks.get('llm/stream').call(fakeRuntime(), {
+			purpose: 'compaction', provider: 'p', model: 'm', sessionId: 's', messages: [],
+		}, nextMarker));
+		assert.equal(chunks.at(-1).from, 'next');
+		assert.equal(warnings.length, 1);
+		assert.doesNotMatch(warnings[0], /private marker/);
+	} finally { stop(); }
+});
+
 function confirm(hooks, session, type, data) {
 	hooks.get('session/event')(session, { type, data });
 }

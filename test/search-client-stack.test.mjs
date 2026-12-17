@@ -51,7 +51,9 @@ console.log(data.length);
   return outPath;
 }
 
-const TITLE = 'toolkit client stack mounts the global surface and fires one scan on Enter';
+// Opt in separately so the compiled proof never doubles the default browser load.
+const bundled = process.env.SPIG_SEARCH_BUNDLE === '1';
+const TITLE = `${bundled ? 'compiled' : 'source'} toolkit client stack mounts the global surface and fires one scan on Enter`;
 const gate = dshIntegrationRuntime(['@deepseek-ai/cordis']);
 const missing = [];
 if (!existsSync(CHROME_BIN)) missing.push(`Chrome not found (SPIG_CHROME_BIN=${CHROME_BIN})`);
@@ -98,7 +100,7 @@ if (gate.skip) {
     REACTDOM: join(reactRoot, 'react-dom', 'cjs', 'react-dom-client.production.js'),
   };
   for (const [k, p] of Object.entries(files)) assert.ok(existsSync(p), `missing ${k}: ${p}`);
-  const parts = [
+  const parts = bundled ? ['toolkit-bundle.js'] : [
     'search-driver.js',
     'search-find-view.js',
     'search-find.js',
@@ -106,13 +108,11 @@ if (gate.skip) {
     'session-search-client.js',
     'toolkit-client.js',
   ];
-  const partUrls = {};
   for (const part of parts) {
-    const src = readFileSync(new URL(`../src/client/${part}`, TEST_DIR), 'utf8');
+    const src = readFileSync(new URL(bundled ? '../lib/client.js' : `../src/client/${part}`, TEST_DIR), 'utf8');
     assert.ok(!/^\s*(import|export)\s/m.test(src), `${part} must stay a classic script for the browser harness`);
     const out = join(WORK_DIR, part);
     writeFileSync(out, src);
-    partUrls[part] = pathToFileURL(out).href;
   }
   writeFileSync(join(WORK_DIR, 'harness.js'), harnessSrc);
   writeFileSync(join(WORK_DIR, 'client-stack.js'), readFileSync(new URL('./fixtures/search-native/client-stack.js', TEST_DIR), 'utf8'));
@@ -147,6 +147,8 @@ if (gate.skip) {
   const result = JSON.parse(decodeURIComponent(m[1]));
   assert.equal(result.error ?? null, null, `fixture error: ${result.error} warns=${JSON.stringify(result.warns)} slots=${JSON.stringify(result.slotRegs)} trace=${JSON.stringify((result.trace || []).slice(0, 20))}`);
   assert.deepEqual(result.warns ?? [], [], `client stack must mount silently: ${JSON.stringify(result.warns)}`);
+  assert.equal(result.mode, bundled ? 'compiled' : 'source');
+  assert.deepEqual(result.ime, { composing: true, prevented: false, scans: 0 });
   assert.equal(result.statusCalls >= 1, true, 'controller must fetch status on load');
   assert.equal(result.probe_afterExpand?.surface, true, 'expanding search must mount the plugin surface');
   assert.equal(result.probe_afterTyping?.surface, true, 'typing must keep the plugin surface mounted');

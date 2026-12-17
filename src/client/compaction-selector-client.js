@@ -19,6 +19,9 @@
  * summary (the stored choice may have changed since). The settings section
  * only edits the stored choice.
  */
+// Thinking toggles recreate the factory, not the connection. Keep only the
+// write barrier and revision shared; catalog, notices and views remain local.
+const compactionWriteBarriers = new WeakMap();
 function createCompactionSelectorClient(require, Slider, ModelSelect, { SettingsPicker, modelPickerCss } = {}) {
   const NS = "spig-toolkit.compaction-selector";
   // Literal RPC methods (kept greppable for contract tests):
@@ -571,6 +574,10 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
   }
 
   function createCompactionSelectorController(connection, ctx) {
+    const key = connection?.[Symbol.for('cordis.original')] ?? connection;
+    const barrier = compactionWriteBarriers.get(key) ?? { revision: 0, pending: null };
+    if (key && typeof key === 'object') compactionWriteBarriers.set(key, barrier);
+    let viewRevision = 0;
     let catalogGroups;
     async function readCatalog() {
       try {
@@ -599,8 +606,12 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
       notify();
       try {
         catalogGroups = await readCatalog();
+        while (barrier.pending) await barrier.pending;
+        const revision = barrier.revision;
         const raw = await callRpc("get", catalogGroups ? { includeCatalog: false } : {});
+        if (revision !== barrier.revision) return refresh();
         if (!raw || !("selection" in raw)) throw new Error("Invalid compaction preference response");
+        viewRevision = revision;
         state = { view: withCatalog(raw), loading: false, ready: true, error: undefined };
       } catch (err) {
         state = { ...state, loading: false, ready: false, error: err instanceof Error ? err.message : String(err) };
@@ -611,10 +622,14 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
 
     const save = async (selection, sessionId) => {
       if (!state.ready || state.loading) return state;
+      if (barrier.pending || viewRevision !== barrier.revision) return refresh();
       state = { ...state, loading: true, error: undefined };
+      viewRevision = ++barrier.revision;
+      const write = Promise.resolve().then(() => callRpc("set", { ...buildSetPayload(selection, sessionId), ...(catalogGroups ? { includeCatalog: false } : {}) }));
+      barrier.pending = write.then(() => {}, () => {}).finally(() => { barrier.pending = null; });
       notify();
       try {
-        const raw = await callRpc("set", { ...buildSetPayload(selection, sessionId), ...(catalogGroups ? { includeCatalog: false } : {}) });
+        const raw = await write;
         state = { view: withCatalog(raw), loading: false, ready: true, error: undefined };
       } catch (err) {
         state = { ...state, loading: false, ready: true, error: err instanceof Error ? err.message : String(err) };

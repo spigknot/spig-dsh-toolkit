@@ -89,7 +89,7 @@ function fakeNode(tag, doc) {
       for (const fn of [...(node.listeners[type] ?? [])]) fn(event);
       return event;
     },
-    focus(_opts) { node.focused = true; },
+    focus(_opts) { node.focused = true; doc.activeElement = node; },
     blur() { node.focused = false; },
   };
   Object.defineProperty(node, 'textContent', {
@@ -245,6 +245,36 @@ function statusParas(m) {
   return [headerPhase(m), bottom[0]];
 }
 
+test('replacing the sidebar list restores the detached rows and mounts one results surface', async () => {
+  const m = mountShell({ rows: [{ id: 's1', title: 'pool notes', updatedAt: 1, retainedBy: {} }] });
+  try {
+    m.native.value = 'pool';
+    m.native.dispatch('input', { stopPropagation() {} });
+    await tick();
+    const old = m.wrapper();
+    assert.equal(m.nativeRow.hidden, true);
+    const area = fakeNode('div', m.doc);
+    const row = fakeNode('div', m.doc);
+    area.appendChild(row);
+    m.doc.shell.removeChild(m.listArea);
+    m.doc.shell.appendChild(area);
+    m.doc.listArea = area;
+    FakeMO.fire([{ target: m.doc.shell, addedNodes: [area], removedNodes: [m.listArea] }]);
+    await tick();
+    assert.equal(m.nativeRow.hidden, false);
+    assert.equal(old.parentNode, null);
+    const current = m.wrapper();
+    assert.ok(current && current.parentNode === area);
+    assert.equal(row.hidden, true);
+    FakeMO.fire();
+    assert.equal(area.children.filter(n => n.attrs['data-spig-global-search']).length, 1);
+    assert.equal(m.native.value, 'pool');
+    assert.equal(m.native.focused, false);
+    m.dispose();
+    assert.equal(row.hidden, false);
+  } finally { m.dispose(); m.restore(); }
+});
+
 test('mount never focuses and never touches the native field', () => {
   const m = mountShell();
   try {
@@ -306,6 +336,11 @@ test('Enter submits once; native list hides only while a term exists', async () 
     m.native.dispatch('input', { stopPropagation() {} });
     await tick();
     assert.equal(m.nativeRow.hidden, true);
+    let prevented = false;
+    m.native.dispatch('keydown', { key: 'Enter', keyCode: 229, isComposing: false, preventDefault() { prevented = true; } });
+    await tick();
+    assert.equal(prevented, false);
+    assert.deepEqual(m.scanned, []);
     m.native.dispatch('keydown', { key: 'Enter', preventDefault() {} });
     await tick();
     assert.deepEqual(m.scanned, ['pool']);
@@ -680,6 +715,44 @@ test('searching shows a live count that grows with streaming hits', async () => 
     m.dispose();
     m.restore();
   }
+});
+
+test('native Enter activation opens a result exactly once', async () => {
+  const m = mountShell({ rows: [{ id: 's1', title: 'pool', updatedAt: 1, retainedBy: {} }] });
+  try {
+    m.dispose.controller.submit('pool');
+    await tick();
+    const btn = m.wrapper().children[0].children[0].children[0];
+    let prevented = false;
+    btn.dispatch('keydown', { key: 'Enter', preventDefault() { prevented = true; } });
+    if (!prevented) btn.dispatch('click');
+    await tick();
+    assert.equal(m.opened.length, 1);
+  } finally { m.dispose(); m.restore(); }
+});
+
+test('streaming results retain keyboard focus by session, not position', async () => {
+  let hit;
+  const m = mountShell({
+    rows: ['older', 'newer'].map((id, updatedAt) => ({ id, title: id, updatedAt, retainedBy: {} })),
+    scanImpl: ({ onHit }) => { hit = onHit; return new Promise(() => {}); },
+  });
+  try {
+    m.dispose.controller.submit('pool');
+    await tick();
+    hit({ sessionId: 'older', snippet: 'pool' });
+    await tick();
+    const buttons = () => m.wrapper().children[0].children.map(li => li.children[0]);
+    buttons()[0].focus();
+    hit({ sessionId: 'newer', snippet: 'pool' });
+    await tick();
+    assert.equal(buttons().length, 2);
+    assert.ok(buttons().some(btn => btn === m.doc.activeElement && btn.children[0].textContent === 'older'));
+    m.native.focus();
+    hit({ sessionId: 'older', snippet: 'pool again' });
+    await tick();
+    assert.ok(m.doc.activeElement === m.native);
+  } finally { m.dispose(); m.restore(); }
 });
 
 test('status splits phase (top) and summary (bottom); show-more pages without losing rows', async () => {

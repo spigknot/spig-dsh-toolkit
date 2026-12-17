@@ -8,7 +8,7 @@ function factory(file, name) {
 }
 const react = { createElement: (type, props, ...children) => ({type, props, children}), useState: value => [value, () => {}], useCallback: fn => fn, useEffect() {} };
 const active = id => ({id, title: id, description: '', enabled: true, active: true});
-function harness(ids = [], pending = {}, overrides = {}) {
+function harness(ids = [], pending = {}, overrides = {}, renderer = react, wrap = (_, child) => child) {
   const slots = new Map(), locales = new Set(), calls = [], resources = [];
   let components = ids.map(active);
   const connection = {rpc: { async call(_, method, payload) {
@@ -27,12 +27,12 @@ function harness(ids = [], pending = {}, overrides = {}) {
     const ctx = { locale, get: name => ({locale, connection})[name], effect(fn, label) { if (label?.startsWith('spig: ')) return; /* DOM-only search effects */ const off = fn(); if (off) cleanups.push(off); },
       slots: { inject: (_, cb) => ctx.effect(cb), register(options, component) {
         const key = options.id ?? options.key ?? options.name; slots.set(key, {options, component}); return () => slots.delete(key);
-      }}, plugin(def) { const child = context(); def.apply(child); cleanups.push(child.dispose); return child; },
+      }}, plugin(def) { const child = context(); def.apply(child); cleanups.push(child.dispose); return wrap(def.name, child); },
       dispose() { while (cleanups.length) cleanups.pop()(); }, inject() {} };
     return ctx;
   }
   const root = context();
-  factory('toolkit','createToolkitClient')(() => react, {
+  factory('toolkit','createToolkitClient')(() => renderer, {
     'session-search': () => ({apply(ctx) {ctx.effect(() => {resources.push('search'); return () => resources.splice(resources.indexOf('search'), 1);});}}),
     'general-configs': factory('general-configs','createGeneralConfigsClient'),
     'subagent-selection': factory('subagent-selection','createSubagentSelectionClient'),
@@ -132,6 +132,79 @@ test('server revision wins over request order and stale RPCs cannot poison the n
   controller.applyStatus({instanceId:'A',revision:4,components:[]});
   assert.deepEqual(h.resources, []);
 });
+
+for (const stage of ['preview', 'commit', 'failed commit']) {
+  test(`addressed picks: latest wins during ${stage} without blocking another session`, async t => {
+    const gate = Promise.withResolvers();
+    const events = [];
+    let select;
+    const h = harness(['thinking-provider', 'subagent-selection'], {
+      async 'spig-subagent.switch'({ sessionId, to, token }) {
+        const phase = token ? 'commit' : 'preview';
+        events.push(`${sessionId}:${to.model}:${phase}`);
+        if (to.model === 'A' && stage.endsWith(phase)) {
+          await gate.promise;
+          if (stage === 'failed commit') return { ok: false, error: { message: 'rejected' } };
+        }
+        return { ok: true, value: token ? { changed: 1 } : { count: 1, token: to.model } };
+      },
+    }, {
+      'thinking-provider': () => ({ mountSelectorLocale() {}, apply(_, options) { select = options.selectAddressed; } }),
+      'subagent-selection': () => ({ apply() {} }),
+    });
+    t.after(() => { gate.resolve(); h.dispose(); });
+    await tick();
+    const pick = (model, session = 's') => select(session, { provider: 'p', model }).then(() => 'ok', e => e.name);
+    const first = pick('A');
+    await tick();
+    const second = pick('B');
+    const other = pick('C', 'other');
+    await tick();
+    assert.ok(events.includes('other:C:commit'));
+    assert.equal(events.includes('s:B:preview'), stage === 'preview');
+    gate.resolve();
+    assert.equal(await first, stage === 'preview' ? 'AbortError' : stage === 'commit' ? 'ok' : 'Error');
+    assert.equal(await second, 'ok');
+    assert.equal(await other, 'ok');
+    assert.deepEqual(events.filter(e => e.startsWith('s:') && e.endsWith(':commit')),
+      stage === 'preview' ? ['s:B:commit'] : ['s:A:commit', 's:B:commit']);
+  });
+}
+
+for (const change of ['selector remount', 'Thinking remount', 'dispose', 'Host restart', 'same Host', 'unchanged']) {
+  test(`addressed model preview must still belong to the active selectors: ${change}`, async t => {
+    const preview = Promise.withResolvers();
+    const method = 'spig-subagent.switch';
+    const ids = ['thinking-provider', 'subagent-selection'];
+    let select;
+    const h = harness(ids, { [method]: [preview.promise, { ok: true, value: { changed: 1 } }] }, {
+      'thinking-provider': () => ({ mountSelectorLocale() {}, apply(_, options) { select = options.selectAddressed; } }),
+      'subagent-selection': () => ({ apply() {} }),
+    });
+    t.after(h.dispose);
+    await h.status(...ids.map(active));
+    const { controller } = h.list.options.inject();
+    const handshake = (instanceId, revision) => controller.applyStatus({ instanceId, revision, components: ids.map(active) });
+    const hasHost = change.includes('Host');
+    if (hasHost) handshake('A', 4);
+    const request = select('child', { provider: 'offline', model: 'test' });
+    const count = () => h.calls.filter(call => call === method).length;
+    assert.equal(count(), 1);
+    if (change === 'dispose') h.dispose();
+    else if (change === 'Host restart') handshake('B', 1);
+    else if (change === 'same Host') handshake('A', 5);
+    else {
+      if (change === 'selector remount') await h.status(active(ids[0]));
+      if (change === 'Thinking remount') await h.status(active(ids[1]));
+      await h.status(...ids.map(active));
+    }
+    preview.resolve({ ok: true, value: { count: 1, token: 'synthetic' } });
+    const outcome = await request.then(() => 'confirmed', error => error.name);
+    const valid = change === 'unchanged' || change === 'same Host';
+    assert.equal(count(), valid ? 2 : 1, 'obsolete preview must not send a commit');
+    assert.equal(outcome, valid ? 'confirmed' : 'AbortError');
+  });
+}
 
 test('the settings gear has no toggle: it follows General Configs and never reads a preference', async () => {
   const h = harness();
@@ -233,6 +306,54 @@ test('Thinking tab and composer share the confirmed order, never the unsaved dra
   assert.equal(typeof options.registerSettingsTab, 'function');
 });
 
+test('settings keyboard navigation follows live tabs and releases its subscription', t => {
+  const state = [];
+  let cursor = 0, unsubscribe, notifications = 0;
+  const renderer = { ...react,
+    useState(initial) {
+      const i = cursor++;
+      if (!(i in state)) state[i] = initial;
+      return [state[i], value => { state[i] = value; notifications++; }];
+    },
+    useEffect(fn) { unsubscribe ??= fn(); },
+  };
+  const h = harness([], {}, {}, renderer);
+  t.after(h.dispose);
+  const section = h.slots.get('spig-toolkit');
+  const props = section.options.inject();
+  const register = (id, order) => props.tabs.register({ id, order, component: () => null });
+  register('subagent', 30);
+  register('compaction', 20);
+  const remove = register('archive', 40);
+  const render = () => { cursor = 0; return section.component(props); };
+  const buttons = tree => tree.children[1].children[0].children;
+  function check(id) {
+    const tree = render();
+    const selected = buttons(tree).filter(b => b.props['aria-selected']);
+    assert.equal(selected.length, 1);
+    assert.equal(selected[0].props['data-spig-toolkit-tab'], id);
+    assert.equal(selected[0].props['aria-controls'], tree.children[2].props.id);
+    assert.deepEqual(buttons(tree).filter(b => b.props.tabIndex === 0), selected);
+    return selected[0];
+  }
+  for (const [from, key, to] of [['compaction', 'ArrowLeft', 'archive'], ['archive', 'ArrowRight', 'compaction'], ['compaction', 'End', 'archive'], ['archive', 'Home', 'compaction'], ['compaction', 'ArrowRight', 'subagent']]) {
+    const children = buttons(render()).map(b => ({ focus() { focused = b.props['data-spig-toolkit-tab']; } }));
+    let focused, prevented = false;
+    check(from).props.onKeyDown({ key, preventDefault() { prevented = true; }, currentTarget: { parentElement: { children } } });
+    assert.equal(prevented, true);
+    assert.equal(focused, to);
+    check(to);
+  }
+  buttons(render()).at(-1).props.onClick();
+  check('archive');
+  remove();
+  check('compaction');
+  unsubscribe();
+  const before = notifications;
+  register('archive', 40);
+  assert.equal(notifications, before);
+});
+
 test('the independent search client mounts once and tears down without general configs', async () => {
   const h = harness();
   await h.status(active('session-search'));
@@ -282,7 +403,78 @@ test('optional settings and selector locales follow active components independen
   h.dispose();
 });
 
-test('spontaneous host status events mount and unmount UI without refresh(), ignore stale revisions, and resync on reconnect', async (t) => {
+for (const mode of ['throw', 'reject', 'pending']) {
+  test(`client teardown ${mode}: keep one owner and reconcile siblings`, async t => {
+    const gate = Promise.withResolvers();
+    let mounts = 0, disposals = 0;
+    const h = harness(['probe'], {}, { probe: () => ({ apply(ctx) {
+      mounts++;
+      const cleanup = ctx.dispose;
+      ctx.dispose = () => {
+        if (++disposals > 1) return cleanup();
+        if (mode === 'throw') throw new Error('synthetic teardown');
+        if (mode === 'reject') return Promise.reject(new Error('synthetic teardown'));
+        return gate.promise;
+      };
+    } }) });
+    t.after(h.dispose);
+    await tick();
+    const seen = [];
+    h.list.options.inject().controller.subscribe(rows => seen.push(rows.map(r => r.id)));
+    await h.status(active('session-search'));
+    assert.deepEqual(h.resources, ['search']);
+    assert.deepEqual(seen, [['session-search']]);
+    await h.status(active('probe'), active('session-search'));
+    await tick();
+    assert.equal(mounts, 1);
+    assert.equal(disposals, 1);
+    gate.resolve();
+    await tick();
+    assert.equal(mounts, mode === 'pending' ? 2 : 1);
+    assert.deepEqual(h.resources, ['search']);
+  });
+}
+
+test('selector locale failure does not prevent unrelated mounts or duplicate the dictionary', async t => {
+  let owners = 0;
+  const h = harness(['subagent-selection'], {}, {}, react, (name, fork) => {
+    if (!name.endsWith(':selector-locale')) return fork;
+    owners++;
+    return { dispose() { throw new Error('locale stuck'); } };
+  });
+  t.after(h.dispose);
+  await tick();
+  await h.status(active('session-search'));
+  assert.deepEqual(h.resources, ['search']);
+  await h.status(active('subagent-selection'));
+  assert.equal(owners, 1);
+});
+
+test('controller shutdown catches a rejected fork disposal', async () => {
+  const h = harness(['session-search'], {}, {}, react, () => ({
+    dispose: async () => { throw new Error('shutdown failure'); },
+  }));
+  await tick();
+  h.dispose();
+  await tick();
+  assert.deepEqual(h.resources, []);
+});
+
+test('missing Thinking client keeps native picker available to selectors', async t => {
+  const ModelSelect = () => null;
+  const received = [];
+  const h = harness(['thinking-provider', 'subagent-selection', 'compaction-selector'], {}, {
+    'thinking-provider': undefined,
+    'native-model-picker': () => ({ ModelSelect }),
+    'subagent-selection': (_, slider, picker) => ({ apply() { received.push([slider, picker]); } }),
+    'compaction-selector': (_, slider, picker) => ({ apply() { received.push([slider, picker]); } }),
+  });
+  t.after(h.dispose);
+  await tick();
+  assert.deepEqual(received, [[undefined, ModelSelect], [undefined, ModelSelect]]);
+});
+
+function fakeSources(t) {
   const sources = [];
   class FakeEventSource {
     constructor(url) {
@@ -312,7 +504,37 @@ test('spontaneous host status events mount and unmount UI without refresh(), ign
     if (prevEventSource === undefined) delete globalThis.EventSource;
     else globalThis.EventSource = prevEventSource;
   });
+  return sources;
+}
 
+test('SSE retries a failed reconnect snapshot once, cancels pending retry on dispose', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sources = fakeSources(t);
+  const replies = [];
+  const h = harness([], { 'spig-toolkit.status': replies });
+  t.after(h.dispose);
+  await tick();
+  const source = sources[0];
+  const fail = { ok: false, error: { message: 'temporary' } };
+  replies.push(fail, { ok: true, value: { revision: 4, components: [active('session-search')] } });
+  source.emit('error'); source.emit('open'); source.emit('open');
+  await tick();
+  assert.equal(h.calls.length, 2);
+  t.mock.timers.tick(1000);
+  await tick();
+  assert.deepEqual(h.resources, ['search']);
+  assert.equal(h.calls.length, 3);
+  replies.push(fail);
+  source.emit('error'); source.emit('open');
+  await tick();
+  h.dispose();
+  t.mock.timers.tick(10000);
+  await tick();
+  assert.equal(h.calls.length, 4);
+});
+
+test('spontaneous host status events mount and unmount UI without refresh(), ignore stale revisions, and resync on reconnect', async (t) => {
+  const sources = fakeSources(t);
   const h = harness([]);
   t.after(() => h.dispose());
   await tick();

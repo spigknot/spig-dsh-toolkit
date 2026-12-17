@@ -1,3 +1,4 @@
+import { loadSessionQueryLibrary } from '../../core/session-query-library.js';
 import {
   SCAN_GLOBAL_DEFAULT_LIMIT,
   SCAN_SESSION_DEFAULT_LIMIT,
@@ -327,7 +328,7 @@ export async function installSessionSearch(ctx, overrides = {}) {
   if (!sessionQuery) throw new Error('session-search requires the native sessionQuery service');
   if (!connection) throw new Error('session-search requires the connection service');
   const queryLib = overrides.queryLib
-    ?? await ctx.loader.import('@deepseek-ai/dsh-session-query');
+    ?? await loadSessionQueryLibrary(ctx.loader);
   const lifetime = new AbortController();
   ctx.effect(() => () => {
     lifetime.abort(new Error('session-search was unloaded'));

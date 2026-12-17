@@ -1,5 +1,5 @@
 import { C as thresholdTokens, S as retainTokens, a as pluginSectionId, b as compactionPolicyFrom, g as LOG_PREFIX, o as readSettingsSection, t as Config, w as isUnknownRecord, x as policyForModel } from "../src-Cwr6N05S.js";
-import { activeRequestStart, publicHistoryBytes } from "../../../subscriptions/lib/antigravity-cli-local.js";
+import { activeRequestStart, publicHistoryBytes } from "../../../../src/core/compaction-prompt.js";
 //#region packages/compaction/src/index.ts
 /**
 * Host-side execution of the plugin's own context-compaction percentages.

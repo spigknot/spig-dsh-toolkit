@@ -455,6 +455,7 @@ const en = {
 	providerTabs: "Subscription providers",
 	intro: "Log a subscription provider in or out. Login opens the provider’s authorization page in a new tab; headless setups can paste the callback URL or code instead.",
 	unavailable: "Connection unavailable; subscription status cannot be loaded.",
+	providerInitFailed: "Provider failed to initialize and is unavailable.",
 	checking: "Checking…",
 	loginInProgress: "Login in progress…",
 	notLoggedIn: "Not logged in",
@@ -3814,6 +3815,7 @@ const styles$5 = {
 };
 /** Status dot color for one provider state. */
 function dotColor(status) {
+	if (status?.initFailure?.code === "provider-init-failed") return "var(--dsw-alias-state-error-primary)";
 	if (status?.busy === true) return "var(--dsw-alias-state-warn-label)";
 	if (status?.cliActive === true || (status?.accounts.length ?? 0) > 0) return "var(--dsw-alias-state-success-primary)";
 	return "var(--dsw-alias-label-dimmed)";
@@ -3848,6 +3850,7 @@ function ClientVersionTag({ clientVersion, t }) {
 */
 function statusText(t, status) {
 	if (status === void 0) return t("checking");
+	if (status.initFailure?.code === "provider-init-failed") return t("providerInitFailed");
 	if (status.cliManaged) {
 		const base = t(status.cliActive === true ? "antigravityCliConnected" : "antigravityCliSignedOut");
 		return status.cliVersion === void 0 ? base : `${base} · ${status.cliVersion}`;

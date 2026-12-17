@@ -217,7 +217,7 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
         let saved;
         let err;
         try {
-          saved = preferenceFields(responseValue(await rpc("set", { sessionId: item.sessionId, selection: item.selection, ...(item.role === "fallback" ? { role: item.role } : {}) })));
+          saved = preferenceFields(responseValue(await rpc("set", { sessionId: item.sessionId, expectedRootSessionId: root, selection: item.selection, ...(item.role === "fallback" ? { role: item.role } : {}) })));
         } catch (error) {
           err = error;
         }
@@ -345,7 +345,13 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
       sessions.set(key, { view, root, patch, invalidateRead: () => { readRevision++; } });
       return view;
     }
-    return { forSession, forGlobal: () => forSession(undefined) };
+    function resetViews() {
+      for (const entry of sessions.values()) entry.invalidateRead();
+      sessions.clear();
+      // Keep only the barriers still needed by a remount during Save.
+      for (const [key, queue] of writes) if (!queue.drain) writes.delete(key);
+    }
+    return { forSession, forGlobal: () => forSession(undefined), resetViews };
   }
 
   function findModel(catalog, selection) {
@@ -378,14 +384,16 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
   /** Unsaved picker edits per scope; a role key present means "edited" (null = clear). */
   function createDraftStore() {
     const state = observable({ session: {}, global: {} });
-    const write = (scope, update) => {
+    const write = (scope, update, root) => {
       const current = state.getSnapshot();
-      state.publish({ ...current, [scope]: update({ ...current[scope] }) });
+      const next = { ...current, [scope]: update({ ...current[scope] }) };
+      if (scope === 'session') next.root = Object.keys(next.session).length ? current.root ?? root : undefined;
+      state.publish(next);
     };
     return {
       getSnapshot: state.getSnapshot,
       subscribe: state.subscribe,
-      edit(scope, role, value) { write(scope, draft => ({ ...draft, [role]: value })); },
+      edit(scope, role, value, root) { write(scope, draft => ({ ...draft, [role]: value }), root); },
       drop(scope, role) { write(scope, draft => { delete draft[role]; return draft; }); },
       reset(scope) { write(scope, () => ({})); },
     };
@@ -488,6 +496,7 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
       unsaved: "Unsaved: {route}",
       unsavedClear: "Unsaved: clear this selection",
       unsavedNote: "You have unsaved changes.",
+      draftRootChanged: "The root session changed. This draft belongs to the previous session. Discard changes to edit the new session.",
       applyAll: "Apply to all", confirm: "Confirm?", yes: "Yes", cancel: "Cancel",
       applying: "Applying…", applied: "Updated: {changed} · skipped: {skipped} · failed: {failed}",
       switchError: "Could not switch the subagent model: {error}",
@@ -530,6 +539,7 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
       unsaved: "Não salvo: {route}",
       unsavedClear: "Não salvo: limpar esta seleção",
       unsavedNote: "Há alterações não salvas.",
+      draftRootChanged: "A sessão raiz mudou. O rascunho pertence à sessão anterior. Descarte as alterações para editar a nova sessão.",
       applyAll: "Aplicar a todos", confirm: "Confirmar?", yes: "Sim", cancel: "Cancelar",
       applying: "Aplicando…", applied: "Atualizados: {changed} · ignorados: {skipped} · falhas: {failed}",
       switchError: "Não foi possível trocar o modelo do subagente: {error}",
@@ -598,7 +608,7 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
     const isGlobal = scope === "global";
     const busy = applying || (isGlobal ? pref.savingGlobal : pref.saving);
     const retryDisabled = pref.loading || pref.saving || pref.savingGlobal;
-    const clearDisabled = pref.errorAction === "get" || busy;
+    const clearDisabled = pref.loading || pref.errorAction === "get" || busy;
     const retry = h("button", { type: "button", style: buttonStyle(retryDisabled), disabled: retryDisabled, onClick: refresh }, t("refresh"));
     const issue = pref.error && h("p", { style: errorStyle, role: "alert" }, t(pref.errorAction === "set" ? "setError" : "getError", { error: pref.error }));
     const note = (key, params, { alert = false, error = false } = {}) =>
@@ -610,20 +620,31 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
     const draftState = useSyncExternalStore(drafts.subscribe, drafts.getSnapshot);
     const draft = draftState[scope];
     const dirty = Object.keys(draft).length > 0;
-    const saveDisabled = !dirty || busy || pref.errorAction === "get";
+    const rootChanged = !isGlobal && dirty && draftState.root !== catalogSessionId;
+    const matchesRoot = () => isGlobal || (preference.getSnapshot().rootSessionId ?? sessionId) === catalogSessionId;
+    const saveDisabled = !dirty || clearDisabled || rootChanged;
+    const discard = () => {
+      const latest = preference.getSnapshot();
+      // A callback captured before Save must not erase the next draft.
+      if (busy || (isGlobal ? latest.savingGlobal : latest.saving)) return;
+      drafts.reset(scope);
+    };
     const save = async () => {
-      if (busy || pref.errorAction === "get") return;
+      const latest = preference.getSnapshot();
+      if (busy || !matchesRoot() || latest.loading || latest.errorAction === "get" || (isGlobal ? latest.savingGlobal : latest.saving)) return false;
+      if (!isGlobal && drafts.getSnapshot().root && drafts.getSnapshot().root !== catalogSessionId) return false;
+      // Only persist edits present at the click. Later picker edits belong to the next Save.
+      const submitted = drafts.getSnapshot()[scope];
       for (const role of ["primary", "fallback"]) {
-        const current = drafts.getSnapshot()[scope];
-        if (!Object.hasOwn(current, role)) continue;
-        if (!await preference.set(current[role], role, scope)) return false;
-        drafts.drop(scope, role);
+        if (!Object.hasOwn(submitted, role)) continue;
+        if (!await preference.set(submitted[role], role, scope) || !matchesRoot()) return false;
+        if (drafts.getSnapshot()[scope][role] === submitted[role]) drafts.drop(scope, role);
       }
       return true;
     };
     const primary = Object.hasOwn(draft, 'primary') ? draft.primary : isGlobal ? pref.global : pref.selection;
     const to = primary ?? (isGlobal ? null : pref.global ?? models.current);
-    const applyDisabled = !to || busy || pref.loading || pref.errorAction === 'get';
+    const applyDisabled = !to || clearDisabled || rootChanged;
     const applyAll = async () => {
       setConfirming(false);
       if (applyDisabled) return;
@@ -664,12 +685,12 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
         models.error ? note("catalogError", { error: models.error }, { alert: true }) : null,
         models.status === "ready" && models.groups.length === 0 ? note("empty") : null,
         models.failures.length > 0 ? note("providersUnavailable", { providers: models.failures.map(provider => provider.name).join(", ") }) : null,
-        ...["primary", "fallback"].map(role => h(RolePicker, { key: `${scope}:${role}`, ctx, preference, catalog, pref, models, translate, t, role, scope, useThinking, clearDisabled, drafts, draft })),
-        dirty ? note("unsavedNote") : null,
+        ...["primary", "fallback"].map(role => h(RolePicker, { key: `${scope}:${role}`, ctx, preference, catalog, pref, models, translate, t, role, scope, useThinking, clearDisabled: clearDisabled || rootChanged, drafts, draft, catalogSessionId, rootChanged })),
+        rootChanged ? note('draftRootChanged', {}, { alert: true }) : dirty ? note("unsavedNote") : null,
         h("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap" } },
           h("button", { type: "button", "data-spig-subagent-save": scope, disabled: saveDisabled, style: primaryButton(saveDisabled), onClick: () => { void save(); } },
             busy && !applying ? t("saving") : t("save")),
-          h("button", { type: "button", "data-spig-subagent-discard": scope, disabled: !dirty || busy, style: buttonStyle(!dirty || busy), onClick: () => drafts.reset(scope) },
+          h("button", { type: "button", "data-spig-subagent-discard": scope, disabled: !dirty || busy, style: buttonStyle(!dirty || busy), onClick: discard },
             t("discard")),
           h('button', { type: 'button', 'data-spig-subagent-apply': scope, disabled: applyDisabled,
             style: { ...buttonStyle(applyDisabled), marginLeft: 'auto' }, onClick: () => setConfirming(true) },
@@ -682,7 +703,7 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
     );
   }
 
-  function RolePicker({ ctx, preference, catalog, pref, models, translate, t, role, scope = "session", useThinking, clearDisabled, drafts, draft = {} }) {
+  function RolePicker({ ctx, preference, catalog, pref, models, translate, t, role, scope = "session", useThinking, clearDisabled, drafts, draft = {}, catalogSessionId, rootChanged }) {
     const { createElement: h, useMemo } = require("react");
     const isGlobal = scope === "global";
     const directory = useMemo(() => sliderDirectory(catalog, preference, !useThinking, role, scope, drafts), [catalog, preference, useThinking, role, scope, drafts]);
@@ -696,8 +717,8 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
       const next = selectionOf(selection);
       if (next === null && selection !== null) return Promise.resolve(false);
       if (!drafts) return preference.set(next, role, scope);
-      if (sameSelection(next, saved)) drafts.drop(scope, role);
-      else drafts.edit(scope, role, next);
+      if (!isSaving && sameSelection(next, saved)) drafts.drop(scope, role);
+      else drafts.edit(scope, role, next, catalogSessionId);
       return Promise.resolve(true);
     };
     const isSaving = isGlobal ? (pref.savingGlobal && pref.pendingGlobalRole === role) : (pref.saving && pref.pendingRole === role);
@@ -714,7 +735,7 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
       h("div", { role: "status" }, statusText),
       missing && h("p", { style: errorStyle }, t(missing === "model" ? "missingModel" : "missingEffort")),
       h(SettingsPicker, { ctx, useThinking, directory, load: () => catalog.load(true), set, translate,
-        locked: pref.errorAction === "get" || models.groups.length === 0 }),
+        locked: rootChanged || pref.loading || pref.errorAction === "get" || models.groups.length === 0 }),
       h("p", { style: captionStyle }, t(hintKey)),
       shown && h("button", { type: "button", disabled: clearDisabled, style: buttonStyle(clearDisabled), onClick: () => set(null) }, t(clearKey)),
     );
@@ -753,6 +774,8 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
 
   function apply(ctx, host) {
     mountLocales(ctx);
+    const connection = ctx.get('connection');
+    ctx.effect(() => () => modelStores.get(connection)?.resetViews(), 'spig-dsh-toolkit: reset subagent views');
     const t = ctx.locale.bind(namespace);
     if (host?.registerSettingsTab) {
       ctx.effect(() => host.registerSettingsTab({

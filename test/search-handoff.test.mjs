@@ -3,6 +3,18 @@ import {readFileSync} from 'node:fs';
 import test from 'node:test';
 const source = readFileSync(new URL('../src/client/session-search-client.js',import.meta.url),'utf8');
 function store(initial) {let value=initial;const listeners=new Set();return {getSnapshot:()=>value,subscribe:f=>(listeners.add(f),()=>listeners.delete(f)),set(v){value=v;for(const f of [...listeners])f();},count:()=>listeners.size};}
+test('client cleanup releases both search surfaces even when handoff disposal throws', () => {
+  const calls = [];
+  const make = new Function('createSearchDriver', 'createSearchFind', 'createSearchGlobal',
+    source + '\nreturn replacement => { createSearchHandoff = replacement; return createSessionSearchClient; };')(
+      () => ({}), () => ({ dispose() { calls.push('find'); } }), () => () => calls.push('global'),
+    )(() => ({ dispose() { calls.push('handoff'); throw new Error('synthetic'); } }));
+  let cleanup;
+  make(() => ({})).apply({ get: () => ({}), effect(fn) { cleanup = fn(); } });
+  try { cleanup(); } catch (error) { assert.equal(error.message, 'synthetic'); }
+  assert.deepEqual(calls, ['handoff', 'global', 'find']);
+});
+
 function setup() {
   const make=new Function(source+'\nreturn typeof createSearchHandoff === "function" && createSearchHandoff;')();
   assert.equal(typeof make,'function','handoff adapter missing');

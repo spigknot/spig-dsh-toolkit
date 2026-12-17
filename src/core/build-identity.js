@@ -10,6 +10,8 @@ function collectFiles(rootDir, subDir, results) {
   if (!existsSync(fullDir)) return;
   const entries = readdirSync(fullDir).sort();
   for (const entry of entries) {
+    // An atomic editor can retire this staging directory between readdir and stat.
+    if (/^\..+\.\d+\.[\da-f-]{36}\.tmpdir$/iu.test(entry)) continue;
     const full = join(fullDir, entry);
     const st = statSync(full);
     const rel = relative(rootDir, full).replace(/\\/g, "/");
@@ -26,6 +28,17 @@ function collectFiles(rootDir, subDir, results) {
  * Deliberately excludes generated `lib/client.js` so there is no circular hash.
  */
 export function computeBuildIdentity(rootDir = DEFAULT_ROOT) {
+  try {
+    return snapshotIdentity(rootDir);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+    // A concurrent rename invalidates the file list and any partial hash.
+    // Restart once from scratch; never skip an unreadable listed source.
+    return snapshotIdentity(rootDir);
+  }
+}
+
+function snapshotIdentity(rootDir) {
   const pkgPath = join(rootDir, "package.json");
   const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
   const files = [];
@@ -40,7 +53,9 @@ export function computeBuildIdentity(rootDir = DEFAULT_ROOT) {
   for (const rel of files) {
     hash.update(rel);
     hash.update("\0");
-    hash.update(readFileSync(join(rootDir, rel)));
+    // These inputs are UTF-8 sources, not the distribution checksum. Package
+    // verification still compares SHA-256 over the unmodified tarball bytes.
+    hash.update(readFileSync(join(rootDir, rel), 'utf8').replaceAll('\r\n', '\n'));
     hash.update("\n");
   }
   return {

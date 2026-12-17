@@ -85,6 +85,7 @@ export const en = {
     providerTabs: 'Subscription providers',
     intro: 'Log a subscription provider in or out. Login opens the provider’s authorization page in a new tab; headless setups can paste the callback URL or code instead.',
     unavailable: 'Connection unavailable; subscription status cannot be loaded.',
+    providerInitFailed: 'Provider failed to initialize and is unavailable.',
     checking: 'Checking…',
     loginInProgress: 'Login in progress…',
     notLoggedIn: 'Not logged in',

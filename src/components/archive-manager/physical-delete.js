@@ -1,5 +1,10 @@
 import { lstat, readdir, rm } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import {
+  acquireAgentHandleCapture, capturedHandleForSession, disposeCapturedHandleOnce,
+  forgetCapturedHandle, hasDisposeBeenAttempted, isAgentCreationInProgress,
+  unwrapCordisOriginal, withSessionOperations,
+} from '../../core/agent-handle-capture.js';
 import { TrashError } from '../../core/trash-registry.js';
 
 function errorCode(error) {
@@ -86,12 +91,14 @@ export async function estimatePathSize(targetPath) {
  * Never relies solely on stat() === undefined because a corrupt first line can
  * make stat() return undefined while the file still exists.
  */
-export async function isSessionArtifactMissing(sessionPersistence, sessionId) {
+export async function isSessionArtifactMissing(sessionPersistence, sessionId, { requirePhysicalProof = false } = {}) {
   if (!sessionPersistence) return false;
+  let checkedStorage = false;
   if (typeof sessionPersistence.findLog === 'function') {
     try {
       const found = await sessionPersistence.findLog(sessionId);
       if (found !== undefined) return false;
+      checkedStorage = true;
     } catch {
       return false;
     }
@@ -104,8 +111,12 @@ export async function isSessionArtifactMissing(sessionPersistence, sessionId) {
       for (const proj of projects) {
         if (await pathExists(join(root, proj, segment))) return false;
       }
-    } catch {}
+      if (isJsonlPersistence(sessionPersistence)) checkedStorage = true;
+    } catch {
+      if (requirePhysicalProof) return false;
+    }
   }
+  if (requirePhysicalProof && !checkedStorage) return false;
   if (typeof sessionPersistence.stat !== 'function') return false;
   try {
     return (await sessionPersistence.stat(sessionId)) === undefined;
@@ -125,11 +136,16 @@ export async function listStoredHeaders(sessionPersistence) {
   return headers;
 }
 
+// Shared across Archive remounts, like the process-local session locks.
+// Do not queue a retry behind an expired operation while owning registryQueue.
+const drainingSessions = new Set();
+
 export function createPhysicalDeleter({
   workspaceRegistry,
   sessionPersistence = null,
   sessionProjectionCache = null,
   sessionsService = null,
+  agentsService = null,
   spillStore = null,
   favoritesStore = null,
   emitRemoved = null,
@@ -273,6 +289,7 @@ export function createPhysicalDeleter({
       }
     }
     const existed = await pathExists(targetPath);
+    checkReleased(sessionId);
     await rm(targetPath, { recursive: true, force: true });
     if (typeof sessionPersistence.stat === 'function') {
       try {
@@ -290,25 +307,82 @@ export function createPhysicalDeleter({
     }
   }
 
-  async function deleteCore(sessionId, storedHeadersCache, visited) {
+  function checkIdle(id) {
+    const agent = agentsService?.get?.(id);
+    const session = agent?.session ?? sessionsService?.get?.(id);
+    // rc.5 reports maintenance as idle; cancel would still abort its job.
+    // A queued injection can also be pending without a running turn.
+    // Published handles clear the inbox again during dispose. Require a
+    // positive empty reading at preflight and after every asynchronous step.
+    if (agent?.phase?.kind === 'maintenance' || (agent && agent.inbox?.hasPending !== false)
+      || agent?.busy === true || agent?.status === 'running' || session?.running === true
+      || session?.status === 'running' || session?.status === 'ongoing') {
+      throw new TrashError('archive/session-busy', 'Wait for the session and its subagents to finish before deleting.');
+    }
+  }
+
+  const busy = () => new TrashError('archive/session-busy', 'Cannot safely close the session; original logs retained.');
+
+  async function releaseResident(id, onTimeout) {
+    checkIdle(id);
+    if (isAgentCreationInProgress(agentsService, id)) throw busy();
+    const agent = agentsService?.get?.(id);
+    const live = sessionsService?.get?.(id);
+    if (!agent && !live) return;
+    const entry = capturedHandleForSession(agentsService, id);
+    if (!agent || !live || !entry || hasDisposeBeenAttempted(entry.handle)
+      || typeof agent.cancel !== 'function' || typeof agent.whenIdle !== 'function'
+      || typeof sessionsService.flush !== 'function') throw busy();
+    const assertCurrent = () => {
+      checkIdle(id);
+      if (capturedHandleForSession(agentsService, id) !== entry
+        || unwrapCordisOriginal(entry.agent) !== unwrapCordisOriginal(agent)
+        || unwrapCordisOriginal(agent.session) !== unwrapCordisOriginal(live)
+        || unwrapCordisOriginal(sessionsService.get(id)) !== unwrapCordisOriginal(live)) throw busy();
+    };
+    // Notify the caller on time, but keep the lock and creation guard until
+    // the outstanding step actually settles. Never continue a timed-out purge.
+    let expired = false;
+    const timer = setTimeout(() => {
+      expired = true;
+      onTimeout(busy());
+    }, 15000);
+    try {
+      assertCurrent();
+      agent.cancel({ kind: 'disposed' }, { keepInbox: true });
+      await agent.whenIdle();
+      if (expired) throw busy();
+      assertCurrent();
+      if (await sessionsService.flush(live) !== true || expired) throw busy();
+      assertCurrent();
+      await disposeCapturedHandleOnce(entry);
+      if (agentsService.get(id) || sessionsService.get(id)) throw busy();
+      forgetCapturedHandle(agentsService, entry.agent);
+      if (expired) throw busy();
+    } catch {
+      throw busy();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function checkReleased(id) {
+    checkNotProtected(id);
+    if (agentsService?.get?.(id) || sessionsService?.get?.(id) || isAgentCreationInProgress(agentsService, id)) throw busy();
+  }
+
+  async function deleteCore(sessionId, storedHeadersCache, visited, locked) {
     if (visited.has(sessionId)) return { deleted: true, skipped: true };
     visited.add(sessionId);
-    checkNotProtected(sessionId);
-
-    const live = typeof sessionsService?.get === 'function' ? sessionsService.get(sessionId) : undefined;
-    const header = live?.header ?? await readHeader(sessionId);
-
-    if (live !== undefined) {
-      try { await sessionsService.flush?.(live); } catch (error) {
-        logger?.warn?.(`archive-manager: flush before delete failed for "${sessionId}": ${String(error)}`);
-      }
-      try {
-        const entry = sessionsService.liveEntryFor?.(live);
-        if (entry !== undefined) sessionsService.detachEntered?.(entry);
-      } catch (error) {
-        logger?.warn?.(`archive-manager: detach before delete failed for "${sessionId}": ${String(error)}`);
-      }
+    if (!locked.has(sessionId)) throw busy();
+    checkReleased(sessionId);
+    const header = await readHeader(sessionId) ?? storedHeadersCache.find(h => h.id === sessionId);
+    // A retry after a crash can legitimately find no transcript. A missing
+    // header alone cannot distinguish that case from an unreadable log.
+    if (!header && !await isSessionArtifactMissing(sessionPersistence, sessionId, { requirePhysicalProof: true })) {
+      throw new TrashError('archive/delete-failed', `Cannot verify absence of transcript for session "${sessionId}".`);
     }
+    checkReleased(sessionId);
 
     if (sessionProjectionCache && typeof sessionProjectionCache.requireTable === 'function') {
       try { await sessionProjectionCache.requireTable().delete(sessionId); } catch {}
@@ -328,14 +402,12 @@ export function createPhysicalDeleter({
       }
     }
     for (const childId of descendants) {
-      try {
-        await deleteCore(childId, headers, visited);
-      } catch (error) {
-        logger?.warn?.(`archive-manager: cascade delete failed for subagent "${childId}": ${String(error)}`);
-      }
+      await deleteCore(childId, headers, visited, locked);
     }
 
+    checkReleased(sessionId);
     await cleanSpill(sessionId);
+    checkReleased(sessionId);
 
     if (header) {
       await removeTranscriptArtifact(sessionId, header);
@@ -352,16 +424,64 @@ export function createPhysicalDeleter({
     return { deleted: true, skipped: !header };
   }
 
-  async function deleteSession(sessionId, { storedHeaders } = {}) {
+  async function deleteSession(sessionId, { storedHeaders, onPreflightRefusal } = {}) {
     if (!supported) {
       throw new TrashError('archive/unavailable', 'Physical session deletion is not supported by this host.');
     }
     if (typeof sessionId !== 'string' || sessionId.length === 0) {
       throw new TrashError('archive/bad-request', 'sessionId must be a non-empty string.');
     }
+    // Serialize Toolkit operations per session (doc-mestre §5.1.4).
+    // Acquire the full ordered closure (root + subagent descendants)
+    // exactly once, from empty — never lock the root first and then the
+    // closure, which could deadlock against another overlapping
+    // operation. The header snapshot is read before locking (read-only
+    // enumeration); inside the section the closure is revalidated —
+    // including the Safe protection preflight — before anything is
+    // removed. The physical/Safe contracts themselves are unchanged.
     const headers = storedHeaders ?? await listStoredHeaders(sessionPersistence);
-    for (const id of deletionClosure(sessionId, headers)) checkNotProtected(id);
-    return deleteCore(sessionId, headers, new Set());
+    const closure = [...deletionClosure(sessionId, headers)];
+    if (closure.some(id => drainingSessions.has(id))) throw busy();
+    const timeout = Promise.withResolvers();
+    const onTimeout = error => {
+      for (const id of closure) drainingSessions.add(id);
+      timeout.reject(error);
+    };
+    const operation = withSessionOperations(closure, async () => {
+      const freshHeaders = storedHeaders ?? await listStoredHeaders(sessionPersistence);
+      const freshClosure = deletionClosure(sessionId, freshHeaders);
+      // Only these read-only checks can attest that this attempt stopped
+      // before any release, flush or physical mutation. Later checks may
+      // throw identical errors after one or more children have been removed.
+      try {
+        for (const id of freshClosure) {
+          if (!closure.includes(id)) {
+            throw new TrashError('archive/session-busy', `Session "${sessionId}" changed while deletion was being prepared; try again.`);
+          }
+        }
+        for (const id of freshClosure) checkNotProtected(id);
+        for (const id of freshClosure) checkIdle(id);
+      } catch (error) {
+        if (error instanceof TrashError) onPreflightRefusal?.(error);
+        throw error;
+      }
+      // Keep live-only lineage after public disposal removes sessions from the service.
+      const snapshot = [...freshHeaders];
+      for (const session of sessionsService?.list?.() ?? []) {
+        if (freshClosure.has(session?.header?.id)) snapshot.push(session.header);
+      }
+      const hold = acquireAgentHandleCapture(agentsService, {
+        shouldBlockCreate: id => freshClosure.has(id) ? busy() : undefined,
+      });
+      try {
+        for (const id of freshClosure) await releaseResident(id, onTimeout);
+        return await deleteCore(sessionId, snapshot, new Set(), freshClosure);
+      } finally {
+        for (const id of closure) drainingSessions.delete(id);
+        hold.release();
+      }
+    });
+    return Promise.race([operation, timeout.promise]);
   }
 
   return {

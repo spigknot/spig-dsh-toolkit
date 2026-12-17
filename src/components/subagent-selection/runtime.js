@@ -122,7 +122,14 @@ export function installSubagentSelection(ctx, { store = new SubagentSelectionSto
       if (!LOCAL_BACKENDS.has(spec.provider)) return native.startActivation(spec);
       const provider = native.getProvider(spec.provider);
       if (!provider?.prepareContinuable) return native.startActivation(spec);
-      const root = native.rootOf(spec.parent);
+      // §7.3: runtimes without native rootOf() cannot be routed. Forward the
+      // original spec to the native service untouched, before any model
+      // validation (inference-adjacent) work, instead of breaking delegation.
+      if (typeof native.rootOf !== "function") return native.startActivation(spec);
+      let root;
+      try { root = native.rootOf(spec.parent); }
+      catch { return native.startActivation(spec); }
+      if (!root) return native.startActivation(spec);
       const candidates = buildCandidates(store, root.id);
       if (candidates.length === 0) return native.startActivation(spec);
       if (["provider", "model", "reasoningEffort"].some((field) => spec.agentOptions?.[field] !== undefined)) {
@@ -188,7 +195,7 @@ export function installSubagentSelection(ctx, { store = new SubagentSelectionSto
     registerSubagentSelectionRpc(ctx, connection, {
       view,
       switchModel: (payload, signal) => switchModel(payload, AbortSignal.any([signal, lifetime.signal])),
-      async change(sessionId, selection, requestSignal, role, scope) {
+      async change(sessionId, selection, requestSignal, role, scope, expectedRootSessionId) {
         const signal = AbortSignal.any([requestSignal, lifetime.signal]);
         signal.throwIfAborted();
         const validateChange = async () => {
@@ -212,14 +219,22 @@ export function installSubagentSelection(ctx, { store = new SubagentSelectionSto
           return view(sessionId);
         }
         const root = rootFor(sessionId);
+        // Older clients omit the hint. Current clients bind both role writes
+        // to the root displayed before transport, not the one at arrival.
+        if (expectedRootSessionId !== undefined && root?.id !== expectedRootSessionId) {
+          throw new SubagentSelectionError('session-changed', 'The session root changed. Reload its settings and try again.');
+        }
         if (!supports(root)) throw new SubagentSelectionError("session-unsupported", "This session is not using the Spig subagent composition. Open a session with a supported preset.");
         await validateChange();
         signal.throwIfAborted();
-        if (rootFor(sessionId) !== root || !supports(root)) {
-          throw new SubagentSelectionError("session-changed", "The active session changed during validation. Reopen its settings and try again.");
-        }
-        if (role === "fallback") await store.setFallback(root.id, selection, signal);
-        else await store.set(root.id, selection, signal);
+        const checkRoot = () => {
+          if (rootFor(sessionId) !== root || !supports(root)) {
+            throw new SubagentSelectionError("session-changed", "The active session changed while saving. Reopen its settings and try again.");
+          }
+        };
+        checkRoot();
+        if (role === "fallback") await store.setFallback(root.id, selection, signal, checkRoot);
+        else await store.set(root.id, selection, signal, checkRoot);
         return { rootSessionId: root.id, selection: store.get(root.id), fallback: store.getFallback(root.id), ...globalView(), supported: true };
       },
     });

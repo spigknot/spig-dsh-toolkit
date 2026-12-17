@@ -56,6 +56,7 @@
   const writes = [], unexpected = [];
   const connection = { rpc: { async call(path, method, payload) {
     if (path !== '/api') { unexpected.push(path); throw Error('unexpected channel ' + path); }
+    if (window.toolkitFactory && method === 'spig-toolkit.status') return { ok: true, value: { components: [{ id: 'subscriptions', active: true, enabled: true }] } };
     const endpoint = method.startsWith('subscriptions-auth.') ? method.slice('subscriptions-auth.'.length) : null;
     if (!endpoint) { unexpected.push(method); throw Error('unexpected method ' + method); }
     let value;
@@ -162,9 +163,17 @@
   const panel = (id) => document.querySelector(`[role="tabpanel"][data-subscription-provider="${id}"]`);
   const visiblePanel = (id) => { const p = panel(id); return p && !p.hidden ? p : null; };
 
-  window.subscriptionsFactory(require).apply(ctxFor());
-  const settingsEntry = entries.get('settings.section#subscriptions');
-  assert(settingsEntry, 'settings.section subscriptions slot');
+  (window.toolkitFactory ?? window.subscriptionsFactory)(require).apply(ctxFor());
+  let settingsEntry;
+  if (window.toolkitFactory) {
+    const controller = entries.get('plugins.bundle.config#spig-dsh-toolkit').entry.inject().controller;
+    const tab = await wait(() => controller.settingsTabs.getSnapshot().find(item => item.id === 'subscriptions'), 'Subscriptions tab in Toolkit');
+    assert(entries.has('settings.section#spig-toolkit') && !entries.has('settings.section#subscriptions'), 'one unified settings section');
+    settingsEntry = { entry: tab, C: tab.component };
+  } else {
+    settingsEntry = entries.get('settings.section#subscriptions');
+    assert(settingsEntry, 'settings.section subscriptions slot');
+  }
   const badgeEntry = entries.get('conversation.composer.dock#subscription-usage');
   assert(badgeEntry, 'conversation.composer.dock subscription-usage slot');
   const Settings = settingsEntry.C, Badge = badgeEntry.C;

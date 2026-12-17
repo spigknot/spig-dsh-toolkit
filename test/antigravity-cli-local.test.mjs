@@ -339,6 +339,28 @@ test('listing models runs the CLI once and then serves the cached catalog', asyn
 	assert.equal(runs, 1);
 });
 
+test('a late CLI version cannot repopulate the cache after unmount', async () => {
+	const cp = (await import('node:child_process')).default;
+	const { syncBuiltinESMExports } = await import('node:module');
+	const { readAgyVersion, onAgyTransportChange } = await import('../components/subscriptions/lib/antigravity-cli-local.js?version-test');
+	const original = cp.spawn;
+	const { spawn, calls } = fakeSpawn(({ stdout, child }) => {
+		stdout.end(calls.length === 1 ? '1.0.0\n' : '2.0.0\n');
+		child.emit('close', 0);
+	});
+	try {
+		cp.spawn = spawn;
+		syncBuiltinESMExports();
+		const off = onAgyTransportChange(() => {});
+		const old = readAgyVersion();
+		off();
+		assert.equal(await old, '1.0.0');
+		assert.equal(await readAgyVersion(), '2.0.0');
+		assert.equal(await readAgyVersion(), '2.0.0');
+		assert.equal(calls.length, 2);
+	} finally { cp.spawn = original; syncBuiltinESMExports(); }
+});
+
 test('the CLI version is read once and reported', async () => {
 	const { spawn, calls } = fakeSpawn(({ stdout, child }) => {
 		stdout.end('1.5.15\n');

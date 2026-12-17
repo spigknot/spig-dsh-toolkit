@@ -1,4 +1,4 @@
-import { decodeCursor, encodeCursor, requestFingerprint } from '../session-search/scan.js';
+import { decodeCursor, encodeCursor, requestFingerprint } from '../../core/session-scan.js';
 import { TrashError } from '../../core/trash-registry.js';
 import { matchesDateRange, validDateRange } from './idle.js';
 
@@ -20,6 +20,7 @@ export function createArchiveCatalog({
   hiddenSessionIds = () => EMPTY_SET,
   favoriteSessionIds = () => EMPTY_SET,
   sessionsService = null,
+  agentsService = null,
 } = {}) {
   if (!workspaceRegistry || typeof workspaceRegistry.list !== 'function') {
     throw new Error('archive-manager requires the native workspaceRegistry service');
@@ -192,13 +193,16 @@ export function createArchiveCatalog({
   }
 
   function liveStateFor(sessionId) {
-    const live = typeof sessionsService?.get === 'function' ? sessionsService.get(sessionId) : undefined;
-    if (!live) return {};
-    const running = live.running === true || live.status === 'running' || live.status === 'ongoing';
+    const agent = agentsService?.get?.(sessionId);
+    const live = sessionsService?.get?.(sessionId) ?? agent?.session;
+    if (!live && !agent) return {};
+    const running = agent?.status === 'running' || agent?.busy === true
+      || agent?.phase?.kind === 'maintenance' || agent?.inbox?.hasPending === true
+      || live?.running === true || live?.status === 'running' || live?.status === 'ongoing';
     return {
       running,
-      ...(typeof live.runningSubagentCount === 'number' ? { runningSubagentCount: live.runningSubagentCount } : {}),
-      ...(live.pendingInteraction != null ? { pendingInteraction: true } : {}),
+      ...(typeof live?.runningSubagentCount === 'number' ? { runningSubagentCount: live.runningSubagentCount } : {}),
+      ...(live?.pendingInteraction != null ? { pendingInteraction: true } : {}),
     };
   }
 

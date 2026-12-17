@@ -56,7 +56,11 @@ function createSessionSearchClient(require) {
       ctx.effect(() => {
         let find, stopGlobal, transfer;
         function stop() {
-          try { transfer?.dispose(); stopGlobal?.(); } finally { find?.dispose(); }
+          try { transfer?.dispose(); }
+          finally {
+            try { stopGlobal?.(); }
+            finally { find?.dispose(); }
+          }
         }
         try {
           const driver = createSearchDriver(ctx.get('connection'));

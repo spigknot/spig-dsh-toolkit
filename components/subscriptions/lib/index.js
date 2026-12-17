@@ -14,6 +14,7 @@ import z from "@deepseek-ai/schemastery";
 import * as llm from "@deepseek-ai/dsh-llm";
 import { CONTEXT_WINDOW_EXCEEDED_CODE, EMPTY_RESPONSE_CODE, LlmAdapter, LlmError, QUOTA_EXCEEDED_CODE, ReasoningEffortId, attributionHeaders, errorChain, isContextWindowExceededError, isQuotaExceededError, resolveRetryPolicy } from "@deepseek-ai/dsh-llm";
 import { createServer } from "node:http";
+import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { ProxyAgent, fetch as fetch$1 } from "undici";
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -2063,7 +2064,7 @@ function readProxyTestPayload(payload) {
 		...proxy === void 0 ? {} : { proxy }
 	};
 }
-async function dispatch(controller, speed, proxy, modelDefaults, endpoint, payload, signal, providerSettings) {
+async function dispatch(controller, speed, proxy, modelDefaults, endpoint, payload, signal, providerSettings, providerInitFailures) {
 	switch (endpoint) {
 		case "providerSettings":
 			if (!providerSettings) throw new BadRequest("provider settings are unavailable");
@@ -2149,6 +2150,7 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
 				const visibleModels = providerSettings?.visibleModels?.(provider);
 				return [provider, {
 					...status,
+					...providerInitFailures?.has?.(provider) === true ? { initFailure: { code: "provider-init-failed" } } : {},
 					...providerSettings?.rotationStatus?.(provider, status.accounts),
 					...displayName ? { displayName } : {},
 					...visibleModels === void 0 ? {} : { visibleModels },
@@ -2182,6 +2184,7 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
 				const displayName = providerSettings?.displayName?.(provider);
 				return [provider, {
 					...status,
+					...providerInitFailures?.has?.(provider) === true ? { initFailure: { code: "provider-init-failed" } } : {},
 					...providerSettings?.rotationStatus?.(provider, status.accounts),
 					...displayName ? { displayName } : {}
 				}];
@@ -2268,12 +2271,12 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
 * @param proxy - optional proxy-config controller backing `proxyGet`/`proxySet`/`proxyTest`.
 * @param modelDefaults - optional per-model default-effort state backing `modelDefaults`/`setModelDefault`.
 */
-function registerAuthRpc(ctx, controller, speed, proxy = void 0, modelDefaults = void 0, providerSettings = void 0) {
+function registerAuthRpc(ctx, controller, speed, proxy = void 0, modelDefaults = void 0, providerSettings = void 0, providerInitFailures = void 0) {
 	ctx.inject(["connection"], (ctx$1) => {
 		const connection = ctx$1.get("connection");
 		const handler = async (endpoint, payload, signal) => {
 			try {
-				return await dispatch(controller, speed, proxy, modelDefaults, endpoint, payload, signal, providerSettings);
+				return await dispatch(controller, speed, proxy, modelDefaults, endpoint, payload, signal, providerSettings, providerInitFailures);
 			} catch (error) {
 				return failure(error);
 			}
@@ -2985,8 +2988,8 @@ async function oauthEndpointError(response, label) {
 * with a re-login hint; transient failures fall back to a still-valid token.
 */
 var TokenManager = class {
-	/** The single in-flight refresh flight, shared by every coalesced waiter. */
-	inflight;
+	// Only outstanding refreshes are shared. No credential-derived map keys.
+	static flights = new Set();
 	constructor(options) {
 		this.options = options;
 		this.options = options;
@@ -3022,14 +3025,15 @@ var TokenManager = class {
 		// never needs the session attached to (or read back from) a thrown
 		// error — errors may be shared, reused or frozen across flights,
 		// and must never become a carrier for credential material.
-		if (this.inflight === void 0) {
-			const flight = { attempted: void 0, promise: void 0, permanent: void 0 };
-			flight.promise = this.doRefresh(session, flight).finally(() => {
-				if (this.inflight === flight) this.inflight = void 0;
-			});
-			this.inflight = flight;
+		const [storage, provider, account] = this.options.refreshScope?.() ?? [this];
+		let flight = [...TokenManager.flights].find(item => item.storage === storage
+			&& item.provider === provider && item.account === account
+			&& isDeepStrictEqual(item.attempted ?? item.initial, session));
+		if (!flight) {
+			flight = { storage, provider, account, initial: session };
+			TokenManager.flights.add(flight);
+			flight.promise = this.doRefresh(session, flight).finally(() => TokenManager.flights.delete(flight));
 		}
-		const flight = this.inflight;
 		try {
 			return await flight.promise;
 		} catch (error) {
@@ -3513,6 +3517,7 @@ var AccountTokenManager = class {
 			manager = new TokenManager({
 				displayName: this.options.displayName,
 				...this.options.makeOptions(account),
+				refreshScope: () => [this.options.io ?? authFilePath(), this.options.provider, boundAccount],
 				load: () => io.get(boundAccount),
 				save: async (session) => {
 					await io.save(boundAccount, session);
@@ -14289,6 +14294,7 @@ function apply(ctx, config) {
 	const handles = /* @__PURE__ */ new Map();
 	const adapters = /* @__PURE__ */ new Map();
 	const accountTokens = /* @__PURE__ */ new Map();
+	const initFailures = /* @__PURE__ */ new Map();
 	let poolHealth;
 	let poolUsage;
 	let poolAdapter;
@@ -14422,7 +14428,9 @@ function apply(ctx, config) {
 		DEFAULT_RATE_LIMIT_WAIT,
 		DISCOVERY_TIMEOUT_MS
 	};
-	for (const provider of providers) switch (provider) {
+	for (const provider of providers) {
+		try {
+		switch (provider) {
 		case "codex": {
 			const tokens = new AccountTokenManager({
 				provider: "codex",
@@ -14601,10 +14609,6 @@ function apply(ctx, config) {
 				return undefined;
 			};
 			const acpTransport = createAcpTransport({ root: dshHomePath("plugins", "subscriptions", "agy-acp"), onWarn, onBudget: agyBudgetLog });
-			ctx.effect(() => {
-				const unlisten = onAgyTransportChange(mode => { if (mode === "compaction") void acpTransport.closeLive(); });
-				return () => { unlisten(); return acpTransport.disposeAll(); };
-			}, "dsh-plugin-subscriptions: Antigravity ACP lifecycle");
 			const adapter = Object.assign(new LlmAdapter(), createCliAdapter({
 				list: listAgyModels,
 				stream: async function* (options) {
@@ -14630,6 +14634,11 @@ function apply(ctx, config) {
 			// with code fingerprint, to diagnose NO_ADAPTER after mount/remount.
 			handles.set("antigravity", registerAdapterWithJournal(ctx, { provider: "antigravity", adapter, providers }));
 			installAdapterRecovery(ctx, onWarn);
+			// Only a fully registered provider may subscribe to transport changes.
+			ctx.effect(() => {
+				const unlisten = onAgyTransportChange(mode => { if (mode === "compaction") void acpTransport.closeLive(); });
+				return () => { unlisten(); return acpTransport.disposeAll(); };
+			}, "dsh-plugin-subscriptions: Antigravity ACP lifecycle");
 			break;
 		}
 		case "muse": {
@@ -14798,6 +14807,36 @@ function apply(ctx, config) {
 			adapters.set("opencode", adapter);
 			handles.set(llmRouteFor("opencode"), registerRouted("opencode", adapter));
 			break;
+		}
+		}
+		} catch (error) {
+			// Provider isolation: one provider failing to construct or register
+			// (missing CLI, broken adapter) must not abort the remaining
+			// providers or the auth RPC wiring below. Roll back only the
+			// in-memory wires for the failed provider so later lookups see it
+			// as not configured; stored credentials are never touched here.
+			for (const route of [provider, llmRouteFor(provider)]) {
+				const handle = handles.get(route);
+				handles.delete(route);
+				// A rejected dispose must never surface as an unhandled
+				// rejection (its error may also carry sensitive detail).
+				if (typeof handle === "function") {
+					try { Promise.resolve(handle()).catch(() => {}); } catch {}
+				}
+			}
+			adapters.delete(provider);
+			memberAdapters.delete(provider);
+			accountTokens.delete(provider);
+			delete usageFetchers[provider];
+			if (provider === "codex") { codexTokens = void 0; codexAdapter = void 0; }
+			if (provider === "claude") claudeTokens = void 0;
+			if (provider === "grok") grokTokens = void 0;
+			if (provider === "copilot") copilotAdapter = void 0;
+			// Fixed diagnosis only: never log or echo arbitrary error text
+			// or codes (they can embed credentials, paths or bodies).
+			// Status surfaces this fixed code per failed provider.
+			initFailures.set(provider, "provider-init-failed");
+			onWarn(`provider "${provider}" failed to initialize and was skipped (code provider-init-failed)`);
 		}
 	}
 	const poolConfig = config.pool;
@@ -15109,7 +15148,7 @@ function apply(ctx, config) {
 			poolAdapter?.invalidate();
 			for (const [route, handle] of handles) handle.replace([route]);
 		}
-	});
+	}, initFailures);
 	ctx.effect(() => startCatalogRefresh(async (signal) => {
 		await Promise.all([...adapters].map(async ([provider, adapter]) => {
 			if (signal.aborted || overridden.has(provider)) return;

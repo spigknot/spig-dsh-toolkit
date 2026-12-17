@@ -1,6 +1,6 @@
 import { declaresReasoningEffort, linkedController, awaitWithAbort, RESOLVE_TIMEOUT_MS } from '../route-attempt.js';
-import { isSwitchSummaryMessages, markSwitchSummaryMessages, switchSummaryHint } from '../../../components/subscriptions/lib/compaction-switch-wire.js';
-import { AGY_PROMPT_OVERHEAD_BYTES, MAX_AGY_PROMPT_BYTES, estimateMessageBytes, buildPrompt, finalPrompt, publicHistoryBytes } from '../../../components/subscriptions/lib/antigravity-cli-local.js';
+import { isSwitchSummaryMessages, markSwitchSummaryMessages, switchSummaryHint } from '../../core/compaction-switch-wire.js';
+import { AGY_PROMPT_OVERHEAD_BYTES, MAX_AGY_PROMPT_BYTES, estimateMessageBytes, buildPrompt, finalPrompt, publicHistoryBytes } from '../../core/compaction-prompt.js';
 import { compatibleSummaryMessages, planRecoveryBlocks as recoveryPlanBlocks } from './recovery-plan.js';
 import { planSummaryRegions } from './regional-plan.js';
 import { isCompactionEffortId } from './store.js';
@@ -342,10 +342,11 @@ function normalizeConfig(raw) {
 	return { primary, fallback, scope, useAntigravity: useAntigravity === true, ...(chunking ? { chunking } : {}) };
 }
 
-function readsConfig(store) {
+function readsConfig(store, onWarn) {
 	try {
 		return normalizeConfig(store?.get?.());
 	} catch {
+		try { onWarn?.('Could not read compaction routing preferences; using the conversation model.'); } catch {}
 		return undefined;
 	}
 }
@@ -935,7 +936,7 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 			queuePending({ sessionId: options.sessionId, outcome: 'session', reasonCode, model: { provider: options.provider, model: options.model, effort: options.reasoningEffort ?? 'default' }, failedAttempts, sessionEqualsPrimary });
 		})();
 
-		const config = readsConfig(store);
+		const config = readsConfig(store, onWarn);
 		const switchArmed = () => {
 			const state = activeSwitch.get(options?.signal);
 			return !!(state && state.sessionId === options?.sessionId && !options?.signal?.aborted && !isSwitchSummaryMessages(options?.messages));

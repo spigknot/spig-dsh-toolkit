@@ -485,6 +485,8 @@ function createSearchGlobal(ctx, deps) {
 
   async function runScan() {
     if (state.disposed || state.submittedTerm === null) return snapshot();
+    // Store-driven rescans supersede navigation just like explicit submits.
+    cancelOpen();
     abortScan();
     var req = ++state.requestId;
     var snap = readSnapshots();
@@ -572,8 +574,13 @@ function createSearchGlobal(ctx, deps) {
     return snapshot();
   }
 
+  function cancelOpen() {
+    if (state.openController) state.openController.abort();
+  }
+
   async function submit(overrideTerm) {
     if (state.disposed) return snapshot();
+    cancelOpen();
     if (typeof overrideTerm === 'string') state.term = sanitize(overrideTerm);
     var term = state.term.trim();
     if (term === '') {
@@ -598,6 +605,7 @@ function createSearchGlobal(ctx, deps) {
     // scan and hides content rows (typing shows titles only). No debounce
     // timer exists in this module by design.
     if (state.disposed) return state.term;
+    cancelOpen();
     state.term = sanitize(term);
     abortScan();
     unsubscribeStores();
@@ -676,6 +684,7 @@ function createSearchGlobal(ctx, deps) {
     try {
       await openFind(sessionId, state.submittedTerm || state.term.trim(),
         navController ? navController.signal : undefined);
+      if (state.disposed || navController?.signal.aborted) return false;
     } catch (error) {
       if (navController && navController.signal.aborted) return false;
       var message = error && error.message ? error.message : String(error);
@@ -910,6 +919,12 @@ function createSearchGlobal(ctx, deps) {
       var rows = visibleRows();
       var shown = rows.slice(0, state.limit);
       if (dom.statusEl) setText(dom.statusEl, statusTopText(rows.length));
+      var active = doc.activeElement;
+      var focusedId = dom.buttons && dom.buttons.get(active);
+      var focusedMore = active && active === dom.moreBtn;
+      var restoreFocus = null;
+      dom.buttons = new Map();
+      dom.moreBtn = null;
       var child;
       while ((child = firstChildOf(dom.listEl)) !== null) dom.listEl.removeChild(child);
       for (var i = 0; i < shown.length; i++) {
@@ -918,6 +933,8 @@ function createSearchGlobal(ctx, deps) {
           setClass(li, 'spig-gs-row');
           var openBtn = doc.createElement('button');
           openBtn.type = 'button';
+          dom.buttons.set(openBtn, row.id);
+          if (focusedId === row.id) restoreFocus = openBtn;
           setClass(openBtn, 'spig-gs-open');
           var title = doc.createElement('div');
           setClass(title, 'spig-gs-title');
@@ -949,9 +966,7 @@ function createSearchGlobal(ctx, deps) {
             metaParent.appendChild(ar);
           }
           openBtn.addEventListener('click', function () { open(row.id); });
-          openBtn.addEventListener('keydown', function (ev) {
-            if (ev && ev.key === 'Enter') open(row.id);
-          });
+          // Native buttons already dispatch click for Enter and Space.
           li.appendChild(openBtn);
           dom.listEl.appendChild(li);
         })(shown[i]);
@@ -963,6 +978,8 @@ function createSearchGlobal(ctx, deps) {
         setClass(moreLi, 'spig-gs-row');
         var moreBtn = doc.createElement('button');
         moreBtn.type = 'button';
+        dom.moreBtn = moreBtn;
+        if (focusedMore) restoreFocus = moreBtn;
         setClass(moreBtn, 'spig-gs-more');
         setText(moreBtn, L('Mostrar mais (', 'Show more (')
           + (rows.length - shown.length) + ')');
@@ -979,6 +996,9 @@ function createSearchGlobal(ctx, deps) {
       }
       setText(dom.statusBottomEl, statusBottomText(shown.length, rows.length));
       syncNativeListVisibility();
+      if (restoreFocus && (doc.activeElement === active || !doc.activeElement || doc.activeElement === doc.body)) {
+        restoreFocus.focus({ preventScroll: true });
+      }
     } catch (_e) { /* paint must never break the host app */ }
   }
 
@@ -1108,8 +1128,12 @@ function createSearchGlobal(ctx, deps) {
   }
 
   function ensureSurface() {
-    if (state.dom || !doc || typeof doc.createElement !== 'function') return state.dom;
+    if (!doc || typeof doc.createElement !== 'function') return null;
     var area = findListArea();
+    if (state.dom) {
+      if (state.dom.area === area && state.dom.wrapper.parentNode === area) return state.dom;
+      removeSurface(true);
+    }
     if (!area || typeof area.insertBefore !== 'function') return null;
     var wrapper, statusBottomEl, listEl, cssEl;
     try {
@@ -1215,7 +1239,7 @@ function createSearchGlobal(ctx, deps) {
   }
 
   function onNativeKeyDown(ev) {
-    if (!ev || ev.key !== 'Enter') return;
+    if (!ev || ev.key !== 'Enter' || ev.isComposing || ev.keyCode === 229) return;
     if (typeof ev.preventDefault === 'function') ev.preventDefault();
     try {
       var target = ev.target;

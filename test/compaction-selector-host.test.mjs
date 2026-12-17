@@ -1,7 +1,8 @@
 /** Host integration of the toggleable compaction-selector component. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { pathToFileURL } from 'node:url';
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
@@ -29,6 +30,37 @@ async function tempDir(t) {
   t.after(() => rm(dir, { recursive: true, force: true }));
   return dir;
 }
+
+test('optional journal recovers after a missing sibling becomes available', async t => {
+  const dir = await tempDir(t);
+  const core = join(dir, 'src/core');
+  const sibling = join(dir, 'components/subscriptions/lib');
+  await mkdir(core, { recursive: true });
+  await mkdir(sibling, { recursive: true });
+  await writeFile(join(dir, 'package.json'), '{"type":"module"}');
+  const file = join(core, 'compaction-journal.js');
+  await copyFile(new URL('../src/core/compaction-journal.js', import.meta.url), file);
+  const journal = await import(pathToFileURL(file).href);
+  const fallback = await journal.loadCompactionJournal();
+  assert.equal(fallback.lifecycleLog, journal.lifecycleLog);
+  await writeFile(join(sibling, 'lifecycle-journal.js'), `export function newMountId(){return 'recovered'} export async function lifecycleLog(){}`);
+  const recovered = await journal.loadCompactionJournal();
+  assert.equal(recovered.newMountId(), 'recovered');
+  assert.equal(await journal.loadCompactionJournal(), recovered);
+});
+
+test('corrupt selector state warns once without logging its content or overwriting the file', async t => {
+  const file = join(await tempDir(t), 'selector.json');
+  const warnings = [];
+  const open = () => new CompactionSelectorStore(file, undefined, message => warnings.push(message));
+  assert.equal(open().get(), undefined);
+  assert.equal(warnings.length, 0);
+  await writeFile(file, '{synthetic-private');
+  assert.equal(open().get(), undefined);
+  assert.equal(warnings.length, 1);
+  assert.doesNotMatch(warnings[0], /synthetic-private/);
+  assert.equal(readFileSync(file, 'utf8'), '{synthetic-private');
+});
 
 function fakeLlm({ providers = [{ id: "deepseek", name: "DeepSeek" }], models = [{ id: "m1", name: "M1" }] } = {}) {
   return {
@@ -564,6 +596,104 @@ test("BUG-16: a slow validation finishing late never resurrects a superseded com
   assert.equal(late.ok, true);
   assert.equal(late.value.selection, null);
   assert.equal(store.get(), undefined);
+});
+
+for (const abort of [true, false]) test(`committed compaction choice survives a late catalog failure (abort=${abort})`, async t => {
+  const path = join(await tempDir(t), 'selector.json');
+  const lifetime = new AbortController();
+  const store = new CompactionSelectorStore(path, lifetime.signal);
+  const set = store.set.bind(store);
+  let committed = false;
+  store.set = async value => {
+    await set(value);
+    committed = true;
+    if (abort) lifetime.abort();
+  };
+  const result = await dispatchCompactionRpc({ store, llm() {
+    if (committed) throw new Error('catalog unavailable after commit');
+  } }, 'set', { value: { primary: { provider: 'deepseek', model: 'm1' }, scope: 'all' } });
+  const disk = new CompactionSelectorStore(path).get();
+  assert.equal(disk.primary.model, 'm1');
+  assert.equal(result.ok, true, result.error?.code);
+  assert.deepEqual(result.value.selection, disk);
+  assert.deepEqual(result.value.providers, []);
+});
+
+for (const failFirst of [false, true]) test(`same-file compaction stores serialize through rename (first fails=${failFirst})`, async t => {
+  const dir = await tempDir(t);
+  const path = join(dir, 'selector.json');
+  const order = [];
+  const signal = name => ({ throwIfAborted() {
+    order.push(name);
+    if (failFirst && name === 'old' && order.filter(x => x === name).length === 2) throw new Error('retired');
+  } });
+  const old = new CompactionSelectorStore(path, signal('old'));
+  const fresh = new CompactionSelectorStore(`${dir}/./selector.json`, signal('fresh'));
+  const choice = model => ({ primary: { provider: 'p', model }, scope: 'all' });
+  const results = await Promise.allSettled([old.set(choice('A')), fresh.set(choice('B'))]);
+  assert.deepEqual(order, ['old', 'old', 'fresh', 'fresh']);
+  assert.equal(results[0].status, failFirst ? 'rejected' : 'fulfilled');
+  assert.equal(results[1].status, 'fulfilled');
+  assert.deepEqual(new CompactionSelectorStore(path).get(), choice('B'));
+});
+
+test('independent compaction paths start without waiting on each other', async t => {
+  const dir = await tempDir(t);
+  const order = [];
+  const save = id => new CompactionSelectorStore(join(dir, `${id}.json`), {
+    throwIfAborted() { order.push(id); },
+  }).set(null);
+  await Promise.all([save('one'), save('two')]);
+  assert.deepEqual(order.slice(0, 2), ['one', 'two']);
+});
+
+test('a queued write cannot outlive its compaction mount', async t => {
+  const path = join(await tempDir(t), 'selector.json');
+  const lifetime = new AbortController();
+  const old = new CompactionSelectorStore(path, lifetime.signal);
+  const pending = old.set({ primary: { provider: 'deepseek', model: 'm1' }, scope: 'all' });
+  lifetime.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  assert.equal(new CompactionSelectorStore(path).exists(), false);
+});
+
+test('a retired compaction mount cannot overwrite the new choice after validation', { timeout: 8000 }, async t => {
+  const { compactionSelectorComponent } = await import('../src/components/compaction-selector.js');
+  const path = join(await tempDir(t), 'selector.json');
+  await new CompactionSelectorStore(path).set(null);
+  const started = Promise.withResolvers(), gate = Promise.withResolvers();
+  const mount = llm => {
+    const routes = [];
+    const peer = { principal: { kind: 'owner' } };
+    const connection = { browserPeer: peer, admit: () => ({ peer }), fetch: { register: route => { routes.push(route); } } };
+    const ctx = {
+      get: key => ({ llm, connection })[key], on: () => () => {}, effect: fn => fn(),
+      inject: (_, cb) => cb(ctx),
+    };
+    const dispose = compactionSelectorComponent.hostPlugin.apply(ctx, { statePath: path });
+    const set = async model => {
+      const method = 'spig-compaction.set';
+      const value = { primary: { provider: 'deepseek', model }, scope: 'all' };
+      const route = routes.find(r => r.path === `/api/${method}`);
+      const response = await route.fetch(new Request('http://fixture.invalid' + route.path, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ type: 'client-request', rpcId: 'r1', method, payload: { value, includeCatalog: false } }),
+      }));
+      return (await response.json()).result;
+    };
+    return { dispose, set };
+  };
+  const old = mount({ ...fakeLlm(), resolveModelInfo() { started.resolve(); return gate.promise; } });
+  const slow = old.set('m1');
+  await started.promise;
+  old.dispose();
+  const fresh = mount(fakeLlm());
+  t.after(fresh.dispose);
+  assert.equal((await fresh.set('m2')).ok, true);
+  gate.resolve({ provider: 'deepseek', id: 'm1', name: 'M1' });
+  const late = await slow;
+  assert.equal(new CompactionSelectorStore(path).get().primary.model, 'm2');
+  assert.equal(late.error?.code, 'compaction/cancelled');
 });
 
 test("BUG-16: an aborted compaction set reports cancelled and never writes late", async (t) => {

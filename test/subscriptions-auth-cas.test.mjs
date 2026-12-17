@@ -37,6 +37,31 @@ import { TokenManager } from '../components/subscriptions/lib/providers/common.j
 const bundle = readFileSync(new URL('../components/subscriptions/lib/index.js', import.meta.url), 'utf8');
 const PROVIDER = 'claude';
 
+for (const implementation of ['standalone', 'host']) test(`refresh across mounts is scoped to storage, provider, account and generation: ${implementation}`, async () => {
+  const extract = name => bundle.slice(bundle.indexOf(`var ${name} = class`), bundle.indexOf('\n};', bundle.indexOf(`var ${name} = class`)) + 3);
+  const Manager = implementation === 'standalone' ? AccountTokenManager : new Function('isDeepStrictEqual',
+    `${extract('TokenManager')}\n${extract('AccountTokenManager')}\nreturn AccountTokenManager;`)((await import('node:util')).isDeepStrictEqual);
+  const gate = deferred();
+  let calls = 0, generation = 'old';
+  const io = { get: async () => session(generation, 0), save: async () => {} };
+  const make = (provider = 'one', storage = io) => new Manager({ provider, io: storage, makeOptions: () => ({
+    preemptMs: 0, isPermanent: () => false, refresh: async value => { calls++; await gate.promise; return value; },
+  }) });
+  const requests = [make().session('a'), make().session('a'), make().session('b'), make('two').session('a'), make('one', { ...io }).session('a')];
+  await new Promise(resolve => setImmediate(resolve));
+  const before = calls;
+  generation = 'new';
+  requests.push(make().session('a'));
+  await new Promise(resolve => setImmediate(resolve));
+  gate.resolve();
+  const results = await Promise.all(requests);
+  assert.equal(before, 4);
+  assert.equal(calls, 5);
+  assert.equal(results.at(-1).accessToken, 'access-new');
+  await make().session('a');
+  assert.equal(calls, 6, 'completed flights are not cached');
+});
+
 function tmpAuth(t) {
   const dir = mkdtempSync(join(tmpdir(), 'spig-auth-cas-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

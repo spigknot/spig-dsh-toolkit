@@ -18,7 +18,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { debugLog } from './antigravity-cli-local.js';
 import { safeBudgetEvent } from './antigravity-budget-event.js';
-import { safeCompactionOutcomeEvent } from '../../../src/components/compaction-selector/outcome-event.js';
+import { safeCompactionOutcomeEvent } from '../../../src/core/compaction-outcome-event.js';
 
 const LIB_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(LIB_DIR, '..', '..', '..');
@@ -216,8 +216,18 @@ export function registerAdapterWithJournal(ctx, { provider, adapter, providers, 
 	let handle;
 	try {
 		handle = ctx.llm.registerAdapter([provider], adapter);
+		ctx.effect?.(() => () => {
+			void log({ event: `${provider}-unmount`, component: 'subscriptions', provider, mountId });
+		}, `dsh-plugin-subscriptions: ${provider} adapter lifecycle journal`);
 		void log({ event: `${provider}-register:ok`, component: 'subscriptions', provider, mountId });
 	} catch (error) {
+		// The caller cannot own a handle that we have not returned yet.
+		if (handle) {
+			try {
+				const cleanup = typeof handle === 'function' ? handle() : handle.dispose?.();
+				Promise.resolve(cleanup).catch(() => {});
+			} catch { /* preserve the registration failure */ }
+		}
 		void log({
 			event: `${provider}-register:failed`,
 			component: 'subscriptions',
@@ -226,8 +236,5 @@ export function registerAdapterWithJournal(ctx, { provider, adapter, providers, 
 		});
 		throw error;
 	}
-	ctx.effect?.(() => () => {
-		void log({ event: `${provider}-unmount`, component: 'subscriptions', provider, mountId });
-	}, `dsh-plugin-subscriptions: ${provider} adapter lifecycle journal`);
 	return handle;
 }

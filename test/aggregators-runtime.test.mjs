@@ -207,6 +207,10 @@ if (executable) {
       const { PROVIDER_IDS, llmRouteFor } = await import('../components/subscriptions/lib/auth/store.js');
       const names = (list) => Object.fromEntries(list.map(({ id, name }) => [id, name]));
       const original = names(providers);
+      await call('/api/subscriptions-auth.setProviderSettings', 'subscriptions-auth.setProviderSettings', {
+        provider: 'antigravity', settings: { displayName: 'Google' },
+      });
+      assert.equal(names(await ctx.llm.listProviders()).antigravity, 'Google');
       for (const reset of [false, true]) {
         for (const provider of PROVIDER_IDS) {
           await call('/api/subscriptions-auth.setProviderSettings', 'subscriptions-auth.setProviderSettings', {

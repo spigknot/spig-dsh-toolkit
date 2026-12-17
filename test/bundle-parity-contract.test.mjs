@@ -36,6 +36,32 @@ registerHooks({
 const bundlePath = new URL('../components/subscriptions/lib/index.js', import.meta.url);
 const bundle = readFileSync(bundlePath, 'utf8');
 
+test('standalone subscription cards match bundled provider order, names and categories', () => {
+	const cards = file => {
+		const source = readFileSync(new URL(file, bundlePath), 'utf8');
+		const rows = source.match(/const PROVIDERS = (\[[\s\S]*?\n\]);/u);
+		assert.ok(rows);
+		return new Function(`return ${rows[1]}`)();
+	};
+	const bundled = cards('./client.js');
+	assert.equal(bundled.length, 9);
+	assert.deepEqual(cards('./client/SubscriptionsSection.js'), bundled);
+});
+
+test('standalone subscription status matches bundled Codex and Antigravity settings', async () => {
+	const raw = readFileSync(new URL('./auth/rpc.js', bundlePath), 'utf8');
+	const invoke = async source => {
+		const dispatch = new Function('PROVIDER_IDS', 'agyTransport', 'agyPromptGuard', 'agyToolBridge', `${source}\nreturn dispatch;`)(
+			['codex', 'antigravity'], () => 'acp', () => true, () => false);
+		return dispatch({ status: async () => ({ accounts: [] }) }, null, null, null, 'status', {}, undefined,
+			{ codexFastAllowed: () => true, codexRotationAllowed: () => false });
+	};
+	const bundled = await invoke(extractRegion('src/auth/rpc.ts'));
+	assert.equal(bundled.value.providers.codex.fastAllowed, true);
+	assert.equal(bundled.value.providers.antigravity.agyTransport, 'acp');
+	assert.deepEqual(await invoke(raw.replace(/^import .*;$/gm, '').replace(/^export /gm, '')), bundled);
+});
+
 function extractRegion(regionName) {
 	const marker = `//#region ${regionName}`;
 	const start = bundle.indexOf(marker);

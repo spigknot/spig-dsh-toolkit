@@ -1,5 +1,18 @@
 import { dshHomePath } from "@deepseek-ai/dsh-home-paths";
-import { lifecycleLog, newMountId } from "../../components/subscriptions/lib/lifecycle-journal.js";
+import { loadCompactionJournal, newMountId as fallbackNewMountId } from "../core/compaction-journal.js";
+
+// Optional journal: resolves in the background (no top-level await); until
+// it lands, mounts use the silent fallback instead of a sibling import.
+let journal = { lifecycleLog: async () => {}, newMountId: fallbackNewMountId };
+function refreshJournal() {
+  if (journal.newMountId !== fallbackNewMountId) return;
+  void loadCompactionJournal().then(loaded => {
+    if (loaded.newMountId !== fallbackNewMountId) journal = loaded;
+  });
+}
+refreshJournal();
+const lifecycleLog = (record) => journal.lifecycleLog(record);
+const newMountId = () => journal.newMountId();
 import { installCompactionRouting, summaryChunkBudget, RECOVERY_MAX_CALLS, RECOVERY_PRESSURE_BYTES } from "./compaction-selector/routing.js";
 import {
   CompactionSelectorStore,
@@ -36,12 +49,14 @@ export const compactionSelectorComponent = {
     name: "spig-dsh-toolkit:compaction-selector",
     inject: [],
     apply(ctx, config = {}) {
+      refreshJournal();
       const mountId = newMountId();
       const onWarn = (msg) => ctx.logger?.warn?.(msg);
       void lifecycleLog({ event: "compaction-selector-mount:begin", component: "compaction-selector", mountId });
 
       const filePath = config.statePath ?? defaultCompactionSelectorPath(dshHomePath);
-      const store = new CompactionSelectorStore(filePath);
+      const lifetime = new AbortController();
+      const store = new CompactionSelectorStore(filePath, lifetime.signal, onWarn);
       // One-time migration from both legacy files; a persisted clear
       // (tombstone) counts as migrated and is never reimported.
       void migrateOnce(store, {
@@ -100,6 +115,7 @@ export const compactionSelectorComponent = {
       void lifecycleLog({ event: "compaction-selector-mount:returned", component: "compaction-selector", mountId });
       return () => {
         mounted = false;
+        lifetime.abort();
         try { disposeRouting?.(); } catch {}
         void lifecycleLog({ event: "compaction-selector-unmount", component: "compaction-selector", mountId });
       };

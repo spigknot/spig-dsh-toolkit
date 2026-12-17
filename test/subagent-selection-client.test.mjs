@@ -129,6 +129,35 @@ test("falls back to the exact Host catalogue and the live main-model projection 
   detach();
 });
 
+test('OFF then ON clears cached preferences without bypassing an in-flight write', async () => {
+  const code = readFileSync(source, 'utf8').replace('return { inject: ["slots", "connection", "locale"], apply, Section', 'return { preferencesFor, inject: ["slots", "connection", "locale"], apply, Section');
+  const mod = new Function(`${code}\nreturn createSubagentSelectionClient;`)()(() => ({}));
+  const pending = deferred();
+  let reads = 0;
+  const connection = { rpc: { async call(_, method) {
+    if (method === 'spig-subagent.set') return pending.promise;
+    return ok({ selection: ++reads === 1 ? mainRoute : childRoute });
+  } } };
+  const cleanup = [];
+  const mount = () => {
+    mod.apply({ get: () => connection, locale: { register() {}, bind() {} }, effect(fn) { const off = fn(); if (off) cleanup.push(off); } }, { registerSettingsTab() {} });
+    return mod.preferencesFor(connection).forSession('A');
+  };
+  const first = mount();
+  await first.reload();
+  const write = first.set(childRoute);
+  while (cleanup.length) cleanup.pop()();
+  const current = mount();
+  assert.equal(current.getSnapshot().loaded, false);
+  const refresh = current.reload();
+  assert.equal(reads, 1);
+  pending.resolve(ok({ selection: childRoute }));
+  await Promise.all([write, refresh]);
+  assert.equal(reads, 2);
+  assert.deepEqual(current.getSnapshot().selection, childRoute);
+  while (cleanup.length) cleanup.pop()();
+});
+
 test("coalesces a slider burst into the latest write without blocking another session", async () => {
   const { createPreferenceStore } = client();
   const calls = [];
@@ -151,7 +180,7 @@ test("coalesces a slider burst into the latest write without blocking another se
   const other = b.set(mainRoute);
   assert.equal(await superseded, false);
   assert.deepEqual(calls.map(call => call.payload), [
-    { sessionId: "A", selection: firstRoute }, { sessionId: "B", selection: mainRoute },
+    { sessionId: "A", expectedRootSessionId: "A", selection: firstRoute }, { sessionId: "B", expectedRootSessionId: "B", selection: mainRoute },
   ]);
   assert.deepEqual(a.getSnapshot().pending, childRoute);
   assert.deepEqual(b.getSnapshot().pending, mainRoute);
@@ -161,7 +190,7 @@ test("coalesces a slider burst into the latest write without blocking another se
   calls[0].request.resolve(ok({ selection: firstRoute }));
   assert.equal(await first, true);
   assert.equal(a.getSnapshot().saving, true);
-  assert.deepEqual(calls[2].payload, { sessionId: "A", selection: childRoute });
+  assert.deepEqual(calls[2].payload, { sessionId: "A", expectedRootSessionId: "A", selection: childRoute });
   calls[2].request.resolve(ok({ selection: childRoute }));
   assert.equal(await last, true);
   assert.deepEqual(a.getSnapshot().selection, childRoute);
@@ -188,7 +217,7 @@ test("serializes writes for the same root even after navigating from the chat to
   assert.deepEqual(child.getSnapshot().pending, childRoute);
   calls[0].request.resolve(ok({ rootSessionId: "root", selection: mainRoute }));
   assert.equal(await first, true);
-  assert.deepEqual(calls[1].payload, { sessionId: "child", selection: childRoute });
+  assert.deepEqual(calls[1].payload, { sessionId: "child", expectedRootSessionId: "root", selection: childRoute });
   calls[1].request.resolve(ok({ rootSessionId: "root", selection: childRoute }));
   assert.equal(await last, true);
   assert.deepEqual(root.getSnapshot().selection, childRoute);

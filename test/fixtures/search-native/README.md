@@ -3,6 +3,12 @@
 Integration test that types into the REAL installed sidebar search and proves
 the plugin never drives the native wire.
 
+## Toolkit stack modes (`search-client-stack.test.mjs`)
+
+The separate stack test uses this page with `client-stack.js`. By default it loads the six source scripts. Set `SPIG_SEARCH_BUNDLE=1` for a separate run using only the public Toolkit entry in `lib/client.js` instead. The loader keeps the WorkspaceBrowser and Toolkit registrations separate. Both modes check that Enter during IME composition is left untouched and that the following normal Enter triggers exactly one content scan. RPC replies and shell services are synthetic.
+
+This does not replace `search-browser.e2e.test.mjs`: its direct production modules provide access to internal navigation and failure probes that the public entry does not expose.
+
 ## What is REAL (production code, unmodified, loaded verbatim)
 
 | Piece | Source | How it is loaded |

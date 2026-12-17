@@ -25,9 +25,16 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
       sessionSearchDescription: "Search message content across sessions and find text in the current conversation.",
       archiveManagerTitle: "Archive Manager",
       archiveManagerDescription: "Search archived conversations by project, unarchive, or hide them in a simulated trash.",
+      mobileTitle: "Mobile",
+      mobileDescription: "Mobile-friendly web UI, response compression, session deletion, and native file transfer.",
       active: "Active",
       disabled: "Disabled",
+      waiting: "Waiting",
       conflict: "Conflict",
+      unavailable: "Unavailable",
+      unavailableTimeout: "We could not verify that no legacy plugin is active (the inventory check timed out). Your setting stays on — turn this component off and on again to retry the check.",
+      unavailableError: "We could not verify that no legacy plugin is active (the inventory check failed). Your setting stays on — turn this component off and on again to retry the check.",
+      unavailableUnknown: "We could not verify that no legacy plugin is active (the inventory check could not be completed). Your setting stays on — turn this component off and on again to retry the check.",
       error: "Error",
       loading: "Loading components...",
       refresh: "Refresh",
@@ -52,9 +59,16 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
       sessionSearchDescription: "Busca no conteúdo das sessões e adiciona uma lupa na conversa atual.",
       archiveManagerTitle: "Gerenciador de Arquivadas",
       archiveManagerDescription: "Busque conversas arquivadas por projeto, desarquive ou oculte na lixeira simulada.",
+      mobileTitle: "Mobile",
+      mobileDescription: "Mobile-friendly web UI, response compression, session deletion, and native file transfer.",
       active: "Ativo",
       disabled: "Desativado",
+      waiting: "Aguardando",
       conflict: "Conflito",
+      unavailable: "Indisponível",
+      unavailableTimeout: "Não foi possível verificar se nenhum plugin legado está ativo (a verificação de inventário expirou). Sua configuração permanece ativada — desligue e ligue este componente novamente para repetir a verificação.",
+      unavailableError: "Não foi possível verificar se nenhum plugin legado está ativo (a verificação de inventário falhou). Sua configuração permanece ativada — desligue e ligue este componente novamente para repetir a verificação.",
+      unavailableUnknown: "Não foi possível verificar se nenhum plugin legado está ativo (a verificação de inventário não pôde ser concluída). Sua configuração permanece ativada — desligue e ligue este componente novamente para repetir a verificação.",
       error: "Erro",
       loading: "Carregando componentes...",
       refresh: "Atualizar",
@@ -108,6 +122,19 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
     );
   }
 
+  // The host's unavailable message is diagnostic text and may carry raw
+  // errors or paths; the UI only maps the machine-readable reason to a
+  // generic, localized explanation and never renders the host string.
+  function unavailableText(component, t) {
+    const reason = component.unavailable?.reason;
+    const key = reason === "timeout"
+      ? "unavailableTimeout"
+      : reason === "error"
+        ? "unavailableError"
+        : "unavailableUnknown";
+    return t(key);
+  }
+
   function StatusBadge({ component, t }) {
     let text = t("disabled");
     let bg = "rgba(148,163,184,0.16)";
@@ -116,6 +143,10 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
       text = t("conflict");
       bg = "rgba(245,158,11,0.18)";
       color = "#f59e0b";
+    } else if (component.unavailable) {
+      text = t("unavailable");
+      bg = "rgba(167,139,250,0.18)";
+      color = "#a78bfa";
     } else if (component.error) {
       text = t("error");
       bg = "rgba(239,68,68,0.18)";
@@ -124,6 +155,8 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
       text = t("active");
       bg = "rgba(34,197,94,0.18)";
       color = "#22c55e";
+    } else if (component.state === "waiting") {
+      text = t("waiting");
     }
     return h(
       "span",
@@ -202,7 +235,7 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
     }, [controller]);
 
     const textFor = (component, field) => {
-      const prefix = { "session-search": "sessionSearch", "subagent-selection": "subagentSelection", "general-configs": "generalConfigs", "archive-manager": "archiveManager", "compaction-selector": "compactionSelector" }[component.id];
+      const prefix = { "session-search": "sessionSearch", "subagent-selection": "subagentSelection", "general-configs": "generalConfigs", "archive-manager": "archiveManager", "compaction-selector": "compactionSelector", "mobile": "mobile" }[component.id];
       return prefix ? t(prefix + (field === "title" ? "Title" : "Description")) : component[field];
     };
     const allDisabled = components.length > 0 && components.every((c) => !c.enabled);
@@ -322,6 +355,20 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
                   },
                 },
                 component.conflict.message,
+              ),
+              component.unavailable && h(
+                "div",
+                {
+                  style: {
+                    fontSize: "12px",
+                    padding: "8px 10px",
+                    borderRadius: "6px",
+                    background: "rgba(167,139,250,0.12)",
+                    border: "1px solid rgba(167,139,250,0.35)",
+                    color: "#a78bfa",
+                  },
+                },
+                unavailableText(component, t),
               ),
               component.error && h(
                 "div",
@@ -508,8 +555,11 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
     let selectorLocaleFork;
     const loadedModules = new Map();
     let lastThinkingActive;
+    const addressedPicks = new Map();
     async function selectAddressed(sessionId, selection) {
-      if (!clientForks.has('subagent-selection')) throw new Error('Enable Subagent Selection in Spig Toolkit.');
+      const previewHost = instanceId;
+      const selector = clientForks.get('subagent-selection');
+      if (!selector) throw new Error('Enable Subagent Selection in Spig Toolkit.');
       const { provider, model, reasoningEffort } = selection;
       const payload = { sessionId, scope: 'self', to: { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) } };
       const call = async (body) => {
@@ -517,10 +567,29 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
         if (!result?.ok) throw new Error(result?.error?.message ?? 'Model switch failed');
         return result.value;
       };
-      const preview = await call(payload);
-      if (!preview.count) return;
-      const result = await call({ ...payload, token: preview.token });
-      if (result.changed !== 1) throw new Error('Model switch failed. Check the session and retry.');
+      // Supersede previews, not commits. A newer preview must observe the
+      // result of any commit already sent for this session on this Host.
+      const previous = addressedPicks.get(sessionId);
+      const pick = { host: previewHost, commit: previous?.host === previewHost ? previous?.commit : undefined };
+      addressedPicks.set(sessionId, pick);
+      const assertCurrent = () => {
+        if (disposed || previewHost !== instanceId || clientForks.get('subagent-selection') !== selector
+          || addressedPicks.get(sessionId) !== pick) {
+          throw new DOMException('Model selection preview expired', 'AbortError');
+        }
+      };
+      try {
+        if (pick.commit) await pick.commit.catch(() => {});
+        assertCurrent();
+        const preview = await call(payload);
+        assertCurrent();
+        if (!preview.count) return;
+        pick.commit = call({ ...payload, token: preview.token });
+        const result = await pick.commit;
+        if (result.changed !== 1) throw new Error('Model switch failed. Check the session and retry.');
+      } finally {
+        if (addressedPicks.get(sessionId) === pick) addressedPicks.delete(sessionId);
+      }
     }
     const loadComponent = (id) => {
       if (loadedModules.has(id)) return loadedModules.get(id);
@@ -532,7 +601,7 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
       const thinkingActive = components.some((c) => c.id === "thinking-provider" && c.enabled === true && c.active === true && !c.conflict);
       const needsPicker = id === "subagent-selection" || id === "compaction-selector";
       const nativePicker = needsPicker ? loadComponent("native-model-picker") : undefined;
-      const Slider = needsPicker && thinkingActive ? loadComponent("thinking-provider").Slider : undefined;
+      const Slider = needsPicker && thinkingActive ? loadComponent("thinking-provider")?.Slider : undefined;
       const shared = needsPicker ? componentFactories["settings-picker"]?.(require, Slider, nativePicker?.ModelSelect) : undefined;
       const mod = needsPicker ? factory(require, Slider, nativePicker?.ModelSelect, { ...nativePicker, ...shared }) : factory(require);
       loadedModules.set(id, mod);
@@ -543,6 +612,26 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
       for (const listener of listeners) listener(components);
     };
 
+    // Retain ownership until cleanup actually succeeds. A failed disposal is
+    // quarantined for this controller's lifetime, never retried on each push.
+    const retiring = new Map();
+    const retire = (id, fork) => {
+      if (!fork || retiring.has(id)) return;
+      retiring.set(id, fork);
+      const failed = () => console.warn('[spig-dsh-toolkit] client cleanup incomplete; remount blocked', id);
+      try {
+        const result = fork.dispose();
+        if (typeof result?.then !== 'function') {
+          retiring.delete(id);
+          return;
+        }
+        Promise.resolve(result).then(() => {
+          retiring.delete(id);
+          if (!disposed) syncClientForks(components);
+        }).catch(failed);
+      } catch { failed(); }
+    };
+
     const syncClientForks = (list) => {
       const active = new Set(list.filter(c => c.enabled === true && c.active === true && !c.conflict).map(c => c.id));
       // The subagent renderer depends on Thinking being active: a Thinking
@@ -551,8 +640,9 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
       const thinkingNow = active.has("thinking-provider");
       if (lastThinkingActive !== undefined && thinkingNow !== lastThinkingActive) {
         for (const id of ["subagent-selection", "compaction-selector"]) {
-          clientForks.get(id)?.dispose?.();
+          const fork = clientForks.get(id);
           clientForks.delete(id);
+          retire(id, fork);
           loadedModules.delete(id);
         }
       }
@@ -560,11 +650,14 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
       for (const [id, fork] of clientForks) {
         if (active.has(id)) continue;
         clientForks.delete(id);
-        fork.dispose();
+        // Archive shares sidebar state between its panels. A new mount must not
+        // inherit that state or receive late settings from the previous panels.
+        if (id === "archive-manager") loadedModules.delete(id);
+        retire(id, fork);
       }
       // Both selectors use one dictionary, but neither owns the other's lifetime.
       if (active.has("subagent-selection") || active.has("compaction-selector")) {
-        selectorLocaleFork ??= ctx.plugin({
+        if (!retiring.has('selector-locale')) selectorLocaleFork ??= ctx.plugin({
           name: "spig-dsh-toolkit:client:selector-locale", inject: ["locale"],
           apply(subCtx) {
             const locales = loadComponent("native-model-picker")?.modelPickerLocales;
@@ -572,11 +665,11 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
           },
         });
       } else {
-        selectorLocaleFork?.dispose();
+        retire('selector-locale', selectorLocaleFork);
         selectorLocaleFork = undefined;
       }
       for (const comp of list) {
-        if (active.has(comp.id) && !clientForks.has(comp.id)) {
+        if (active.has(comp.id) && !clientForks.has(comp.id) && !retiring.has(comp.id)) {
           try {
             const mod = loadComponent(comp.id);
             if (mod && typeof mod.apply === "function") {
@@ -662,11 +755,9 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
     const disposeAll = () => {
       disposed = true;
       listeners.clear();
-      for (const fork of clientForks.values()) {
-        try { fork.dispose?.(); } catch {}
-      }
+      for (const [id, fork] of clientForks) retire(id, fork);
       clientForks.clear();
-      selectorLocaleFork?.dispose();
+      retire('selector-locale', selectorLocaleFork);
       selectorLocaleFork = undefined;
     };
 
@@ -724,16 +815,39 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
             controller.applyStatus(snapshot);
           } catch {}
         };
-        const onError = () => { needsResync = true; };
+        let generation = 0, retryTimer, refreshing = false;
+        const onError = () => {
+          generation++;
+          clearTimeout(retryTimer);
+          retryTimer = undefined;
+          refreshing = false;
+          needsResync = true;
+        };
+        const resync = async (attempt) => {
+          const current = generation;
+          refreshing = true;
+          try {
+            await controller.refresh();
+            if (current === generation) needsResync = false;
+          } catch {
+            if (current !== generation || attempt >= 3) return;
+            retryTimer = setTimeout(() => {
+              retryTimer = undefined;
+              if (current === generation) void resync(attempt + 1);
+            }, 500 * 2 ** attempt);
+          } finally {
+            if (current === generation) refreshing = false;
+          }
+        };
         const onOpen = () => {
-          if (!needsResync) return;
-          needsResync = false;
-          controller.refresh().catch(() => {});
+          if (needsResync && !refreshing && retryTimer === undefined) void resync(0);
         };
         source.addEventListener("status", onStatus);
         source.addEventListener("error", onError);
         source.addEventListener("open", onOpen);
         return () => {
+          generation++;
+          clearTimeout(retryTimer);
           source.removeEventListener("status", onStatus);
           source.removeEventListener("error", onError);
           source.removeEventListener("open", onOpen);

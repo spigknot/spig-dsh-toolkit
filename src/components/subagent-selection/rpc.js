@@ -25,9 +25,10 @@ function validPayload(endpoint, payload) {
     if (isGlobal && hasSession) return false;
     return Object.keys(payload).every((key) => key === "sessionId" || key === "scope");
   }
+  if (Object.hasOwn(payload, 'expectedRootSessionId') && (isGlobal || !validSessionId(payload.expectedRootSessionId))) return false;
   return Object.hasOwn(payload, "selection")
     && (!Object.hasOwn(payload, "role") || payload.role === "fallback")
-    && Object.keys(payload).every((key) => key === "sessionId" || key === "selection" || key === "role" || key === "scope");
+    && Object.keys(payload).every((key) => key === "sessionId" || key === "selection" || key === "role" || key === "scope" || key === "expectedRootSessionId");
 }
 
 function reply(rpcId, result) {
@@ -69,7 +70,7 @@ export function registerSubagentSelectionRpc(ctx, connection, { view, change, sw
         try {
           signal.throwIfAborted();
           const value = endpoint === 'spig-subagent.switch' ? await switchModel(payload, signal)
-            : endpoint === GET ? view(payload.sessionId) : await change(payload.sessionId, selection, signal, payload.role, payload.scope);
+            : endpoint === GET ? view(payload.sessionId) : await change(payload.sessionId, selection, signal, payload.role, payload.scope, payload.expectedRootSessionId);
           return reply(rpcId, { ok: true, value });
         } catch (error) {
           if (signal.aborted) return reply(rpcId, failure("cancelled", "Subagent model selection was cancelled."));
