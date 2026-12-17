@@ -541,6 +541,8 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
     let confirmedOrder = defaultOrder;
     const providerOrder = {
       getSnapshot: () => confirmedOrder,
+      // Follow the optional tab's lifetime without loading an inactive factory.
+      getSubscriptionRoutes: () => settingsTabs.getSnapshot().find(tab => tab.id === 'subscriptions')?.providerRoutes,
       subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
       async save(payload) {
         const number = ++requestNumber;

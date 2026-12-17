@@ -233,6 +233,55 @@ test('the toolkit owns one Settings entry whose tabs follow active components in
   h.dispose(); h2.dispose();
 });
 
+test('Thinking lists the mounted Subscriptions routes even without models, but never requires the module', async t => {
+  const groups = [{id:'opengateway', name:'OpenGateway'}, {id:'codex', name:'My Codex'}];
+  let catalogAvailable = true;
+  function client(id) {
+    let mod;
+    const source = readFileSync(new URL(`../components/${id}/lib/client.js`, import.meta.url), 'utf8');
+    new Function('window', source)({__ModuleLoader__: {load(entry) {
+      mod = entry.factory(key => key === 'react' ? {...react, forwardRef: fn => fn} : {});
+    }}});
+    return () => ({...mod, apply(ctx, options) {
+      const get = ctx.get;
+      ctx.get = key => key === 'remote.session' ? {modelCatalog: async () => catalogAvailable ? {ok:true, value:{groups}} : {ok:false}} : get(key);
+      const effect = ctx.effect;
+      ctx.effect = (fn, label) => label?.endsWith('settings panel breathing room') ? undefined : effect(fn, label);
+      mod.apply(ctx, options);
+    }});
+  }
+  const thinking = active('thinking-provider'), subscriptions = active('subscriptions');
+  const factories = {'thinking-provider': client('thinking-provider')};
+  const h = harness([], {}, {...factories, subscriptions:client('subscriptions')});
+  t.after(h.dispose);
+  const tab = instance => instance.list.options.inject().controller.settingsTabs.getSnapshot().find(entry => entry.id === thinking.id);
+  const load = async instance => (await tab(instance).inject().loadProviders()).rows;
+  await h.status(thinking, {...subscriptions, enabled:false, active:false});
+  assert.deepEqual(await load(h), groups);
+  const original = tab(h);
+  await h.status(thinking, subscriptions);
+  const rows = await load(h);
+  assert.deepEqual(rows.map(row => row.id).sort(), ['opengateway','codex','claude','antigravity','muse','grok','copilot','spig-commandcode','spig-opencode','spig-opengateway'].sort());
+  assert.equal(rows.find(row => row.id === 'codex').name, 'My Codex');
+  assert.equal(rows.find(row => row.id === 'spig-opengateway').name, 'OpenGateway');
+  catalogAvailable = false;
+  const partial = await tab(h).inject().loadProviders();
+  assert.equal(partial.partial, true);
+  assert.equal(partial.rows.length, 9);
+  assert.ok(partial.rows.every(row => row.subscription));
+  await h.status(thinking, {...subscriptions, enabled:false, active:false});
+  await assert.rejects(load(h), /Não foi possível carregar os providers/);
+  catalogAvailable = true;
+  await h.status(thinking, {...subscriptions, conflict:{message:'duplicate'}});
+  assert.deepEqual(await load(h), groups);
+  assert.equal(tab(h), original, 'changing Subscriptions does not remount Thinking');
+  const missing = harness([], {}, factories);
+  t.after(missing.dispose);
+  await missing.status(thinking, subscriptions);
+  assert.deepEqual(await load(missing), groups);
+  assert.ok([...h.calls,...missing.calls].every(method => method === 'spig-toolkit.status'));
+});
+
 test('Thinking tab and composer share the confirmed order, never the unsaved draft', async t => {
   let options;
   const snapshot = providerOrder => ({components: [active('thinking-provider')], providerOrder});

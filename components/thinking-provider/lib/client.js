@@ -12043,7 +12043,7 @@ const orderLocales = {
 	}
 };
 
-function ProviderOrderTab({ providerOrder, loadProviders, t }) {
+function ProviderOrderTab({ providerOrder, loadProviders, subscriptionRoutes, t }) {
 	const h = react.createElement;
 	const saved = react.useSyncExternalStore(providerOrder.subscribe, providerOrder.getSnapshot);
 	const [catalog, setCatalog] = react.useState(null);
@@ -12054,13 +12054,14 @@ function ProviderOrderTab({ providerOrder, loadProviders, t }) {
 		let live = true;
 		loadProviders().then(value => { if (live) setCatalog(value); }, () => { if (live) setCatalog(false); });
 		return () => { live = false; };
-	}, [loadProviders, attempt]);
+	}, [loadProviders, attempt, subscriptionRoutes]);
 	if (catalog === null) return h('p', { role: 'status' }, t('loading'));
 	if (!catalog) return h('div', { role: 'alert' }, t('failed'), ' ', h('button', { type: 'button', onClick: () => { setCatalog(null); setAttempt(attempt + 1); } }, t('retry')));
 	const enabled = draft?.enabled ?? saved.enabled;
-	const rows = draft?.rows ?? orderedProviders(catalog.rows, { enabled: true, ids: saved.ids });
+	// Reapply draft ranks to the current catalogue when a sibling module toggles.
+	const rows = orderedProviders(catalog.rows, { enabled: true, ids: draft?.ids ?? saved.ids });
 	const busy = notice === 'saving';
-	const change = (enabled, rows) => { setDraft({ enabled, rows }); setNotice('pending'); };
+	const change = (enabled, rows) => { setDraft({ enabled, ids: rows.map(row => row.id) }); setNotice('pending'); };
 	const apply = async () => {
 		setNotice('saving');
 		try {
@@ -12083,10 +12084,11 @@ function ProviderOrderTab({ providerOrder, loadProviders, t }) {
 			h('span', { role: notice === 'saveError' ? 'alert' : 'status' }, notice && t(notice))),
 		catalog.partial && h('div', { role: 'status' }, t('partial')),
 		rows.length === 0 && h('div', { role: 'status' }, t('empty')),
-		h('ol', { style: { margin: 0, padding: 0, maxHeight: '48dvh', overflowY: 'auto' } }, ...rows.map(({id, name}, i) =>
+		h('ol', { style: { margin: 0, padding: 0, maxHeight: '48dvh', overflowY: 'auto' } }, ...rows.map(({id, name, subscription}, i) =>
 			h('li', { key: id, style: { ...line, padding: '5px 0', borderBottom: '1px solid var(--dsw-alias-border-l2)' } },
 				h('span', { style: { opacity: 0.7 } }, i + 1),
-				h('span', { style: { flex: 1, minWidth: 0, overflowWrap: 'anywhere' }, title: id }, name),
+				h('span', { style: { flex: 1, minWidth: 0, overflowWrap: 'anywhere' }, title: id }, name,
+					subscription && h('small', { style: { display: 'block', color: 'var(--dsw-alias-label-secondary)' } }, 'Subscriptions')),
 				button('↑', () => change(true, reorderProviders(rows, 'up', i)), !enabled || i === 0, `${t('up')}: ${name}`),
 				button('↓', () => change(true, reorderProviders(rows, 'down', i)), !enabled || i === rows.length - 1, `${t('down')}: ${name}`)) )));
 }
@@ -12098,15 +12100,25 @@ function mountProviderOrder(context, registerSettingsTab, providerOrder) {
 	const t = locale.bind(ns);
 	const translate = locale.bind(LOCALE_NS);
 	const loadProviders = async () => {
-		const result = await context.get('remote.session').modelCatalog();
-		if (!result?.ok || !Array.isArray(result.value?.groups)) throw new Error(t('failed'));
-		const { groups, failures } = result.value;
-		const rows = groups.map(group => ({ id: group.id, name: providerGroupLabel(group, translate) || group.id }));
-		return { rows, partial: Boolean(failures?.length) };
+		let catalog;
+		try {
+			const result = await context.get('remote.session')?.modelCatalog?.();
+			if (result?.ok && Array.isArray(result.value?.groups)) catalog = result.value;
+		} catch { /* The optional module can still supply its own routes. */ }
+		const routes = providerOrder.getSubscriptionRoutes?.() ?? [];
+		if (!catalog && !routes.length) throw new Error(t('failed'));
+		const rows = new Map();
+		for (const group of catalog?.groups ?? []) {
+			rows.set(group.id, { id: group.id, name: providerGroupLabel(group, translate) || group.id });
+		}
+		for (const route of routes) {
+			rows.set(route.id, { ...(rows.get(route.id) ?? route), subscription: true });
+		}
+		return { rows: [...rows.values()], partial: !catalog || Boolean(catalog.failures?.length) };
 	};
 	context.effect(() => registerSettingsTab({
 		id: 'thinking-provider', order: 15, label: 'Thinking Provider', component: ProviderOrderTab,
-		inject: () => ({ providerOrder, loadProviders, t })
+		inject: () => ({ providerOrder, loadProviders, subscriptionRoutes: providerOrder.getSubscriptionRoutes?.(), t })
 	}), 'Thinking: provider order tab');
 }
 

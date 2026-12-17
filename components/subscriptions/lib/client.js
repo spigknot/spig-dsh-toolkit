@@ -7946,6 +7946,9 @@ function apply(ctx, host) {
 		id: "subscriptions",
 		order: 10,
 		label: "Subscriptions",
+		// Publish only route metadata, never account state. The composer uses
+		// LLM ids, not the bare account ids of the three aggregators.
+		providerRoutes: Object.entries(PROVIDER_ROUTE_ALIASES).map(([id, provider]) => ({ id, name: PROVIDER_NAMES[provider] })),
 		inject: injected,
 		component: SubscriptionsSection
 	}), "dsh-plugin-subscriptions: toolkit settings tab");

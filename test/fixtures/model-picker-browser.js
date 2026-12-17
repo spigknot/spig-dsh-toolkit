@@ -141,6 +141,14 @@
   (await wait(()=>main.querySelector('input[type=checkbox]'),'provider order checkbox')).click();
   (await wait(()=>button(main,/A–Z/),'Sort A–Z')).click();
   await wait(()=>main.querySelector('li')?.textContent.includes('Alpha'),'sorted provider rows');
+  // The settings registry re-injects props when a sibling tab mounts or leaves.
+  const unregister = controller.settingsTabs.register({id:'subscriptions',order:10,providerRoutes:[{id:'spig-opengateway',name:'OpenGateway'}]});
+  root.render(h(thinking.component,thinking.inject()));
+  await wait(()=>main.querySelector('li [title="spig-opengateway"]')?.textContent.includes('Subscriptions'),'subscription route and source while drafting');
+  assert(main.querySelector('li').textContent.includes('Alpha'),'mount lost the draft order');
+  unregister();
+  root.render(h(thinking.component,thinking.inject()));
+  await wait(()=>main.querySelectorAll('li').length===2 && !main.querySelector('[title="spig-opengateway"]'),'disabled subscription route removed');
   assert(!orders.length,'draft changed the composer before Apply');
   button(main,/^Apply$/).click();
   await wait(()=>main.textContent.includes('Order saved.'),'Apply confirmation');
