@@ -139,20 +139,20 @@
   const main=document.querySelector('main');
   await wait(()=>main.textContent.includes('Use this provider order'),'Thinking tab mounted');
   (await wait(()=>main.querySelector('input[type=checkbox]'),'provider order checkbox')).click();
+  await wait(()=>orders.length===1 && main.textContent.includes('Order saved.'),'toggle autosaved');
+  assert(orders[0].enabled && !button(main,/^Apply$/),'toggle requires manual Apply');
   (await wait(()=>button(main,/A–Z/),'Sort A–Z')).click();
+  await wait(()=>orders.length===2 && main.textContent.includes('Order saved.'),'sort autosaved');
   await wait(()=>main.querySelector('li')?.textContent.includes('Alpha'),'sorted provider rows');
   // The settings registry re-injects props when a sibling tab mounts or leaves.
   const unregister = controller.settingsTabs.register({id:'subscriptions',order:10,providerRoutes:[{id:'spig-opengateway',name:'OpenGateway'}]});
   root.render(h(thinking.component,thinking.inject()));
-  await wait(()=>main.querySelector('li [title="spig-opengateway"]')?.textContent.includes('Subscriptions'),'subscription route and source while drafting');
-  assert(main.querySelector('li').textContent.includes('Alpha'),'mount lost the draft order');
+  await wait(()=>main.querySelector('li [title="spig-opengateway"]')?.textContent.includes('Subscriptions'),'subscription route and source after autosave');
+  assert(main.querySelector('li').textContent.includes('Alpha'),'mount lost the saved order');
   unregister();
   root.render(h(thinking.component,thinking.inject()));
   await wait(()=>main.querySelectorAll('li').length===2 && !main.querySelector('[title="spig-opengateway"]'),'disabled subscription route removed');
-  assert(!orders.length,'draft changed the composer before Apply');
-  button(main,/^Apply$/).click();
-  await wait(()=>main.textContent.includes('Order saved.'),'Apply confirmation');
-  assert(orders.length===1 && orders[0].enabled && orders[0].ids.join(',')==='a,p','wrong saved provider order');
+  assert(orders.length===2 && orders[1].enabled && orders[1].ids.join(',')==='a,p','wrong autosaved provider order');
   const slot=await wait(()=>entries.get('conversation.input.model'),'registered composer');
   catalog.groups=providerGroups;
   main.style.cssText='position:fixed;bottom:20px;right:20px;width:360px';
@@ -169,7 +169,7 @@
     const alpha=menu.querySelector('button');
     alpha.click();
     await wait(()=>alpha.getAttribute('aria-expanded')==='true','expand a provider');
-    controller.applyStatus({components:status(true),providerOrder:structuredClone(orders[0])});
+    controller.applyStatus({components:status(true),providerOrder:structuredClone(orders[1])});
     await new Promise(resolve=>setTimeout(resolve,40));
     assert(alpha.getAttribute('aria-expanded')==='true','status refresh reset the active group');
   };
@@ -181,6 +181,6 @@
   await openList();
   assert(document.activeElement!==main.querySelector('[data-seat-model-search]'),'touch opened the keyboard');
   window.matchMedia=originalMedia;
-  assert(orders.length===1 && !unexpected.length,'reopening triggered a write');
+  assert(orders.length===2 && !unexpected.length,'reopening triggered a write');
   finish(null);
 })().catch(error=>finish(String(error.stack??error)));

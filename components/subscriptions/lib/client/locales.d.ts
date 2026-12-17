@@ -130,6 +130,8 @@ export declare const en: {
     rotationHint: string;
     rotationSave: string;
     rotationSaveOrder: string;
+    rotationOrderSaved: string;
+    rotationRestart: string;
     rotationSaving: string;
     rotationSaved: string;
     rotationSaveFailed: string;
@@ -408,6 +410,8 @@ export declare const zh: {
     rotationHint: string;
     rotationSave: string;
     rotationSaveOrder: string;
+    rotationOrderSaved: string;
+    rotationRestart: string;
     rotationSaving: string;
     rotationSaved: string;
     rotationSaveFailed: string;
