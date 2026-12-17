@@ -14,6 +14,26 @@ test('Hydrogen is resolved from CLI and yields DSH text and finish', async () =>
   assert.equal(chunks.find(chunk => chunk.type === 'text-delta').text,'OK');
   assert.equal(chunks.at(-1).reason.kind,'stop');
 });
+test('Google model aliases update cached list and resolved metadata without renaming the CLI catalog or wire ID', async () => {
+  const provider = 'antigravity';
+  const model = 'gemini-4-hydrogen';
+  let alias = 'Meu Gemini';
+  const adapter = createCliAdapter({
+    list: async () => [{ id: `${model}-medium`, name: 'Gemini 4 Hydrogen (Medium)' }],
+    modelName: (id, fallback) => id === model ? alias ?? fallback : fallback,
+    run: async (options) => { assert.equal(options.model, `${model}-medium`); return 'OK'; },
+  });
+  assert.equal((await adapter.listModels(provider))[0].name, alias);
+  assert.equal((await adapter.resolveModel(provider, `${model}-medium`)).name, alias);
+  const prepared = await adapter.prepareCall(provider, model);
+  assert.equal(prepared.model.id, model);
+  assert.equal(prepared.model.name, alias);
+  await Array.fromAsync(prepared.stream({ provider, model }));
+  assert.equal((await adapter.listCatalog(provider))[0].name, 'Gemini 4 Hydrogen');
+  alias = undefined;
+  assert.equal((await adapter.listModels(provider))[0].name, 'Gemini 4 Hydrogen');
+  assert.equal((await adapter.resolveModel(provider, model)).name, 'Gemini 4 Hydrogen');
+});
 test('quota error propagates after one call', async () => {
   let calls=0;
   const error=Object.assign(new Error('quota'),{code:'RATE_LIMIT'});

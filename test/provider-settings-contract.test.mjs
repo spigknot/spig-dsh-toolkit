@@ -211,6 +211,18 @@ test('Antigravity Settings renders the transport selector at the card bottom and
 	assert.match(hint[0][1], /DSH.*sandbox.*agy.*blocked/iu);
 });
 
+test('Manage models help identifies the picker and the Codex web search exception in both locales', async () => {
+	const client = readFileSync(new URL('client.js', root), 'utf8');
+	const { en, zh } = await import(new URL('client/locales.js', root));
+	for (const [locale, picker, search] of [[en, /model picker/iu, /Codex web search.*immediately/iu], [zh, /模型选择器/u, /Codex.*搜索.*立即/u]]) {
+		assert.match(locale.subscriptionDisplayNameHint, picker);
+		assert.match(locale.modelsToolsHint, search);
+		for (const key of ['subscriptionDisplayNameHint', 'modelsHint', 'modelsToolsHint']) {
+			assert.ok(client.includes(`${key}: ${JSON.stringify(locale[key])}`), `bundled ${key} matches locale`);
+		}
+	}
+});
+
 test('both locales explain when each Antigravity transport sends history', () => {
 	const client = readFileSync(new URL('client.js', root), 'utf8');
 	const readDescriptions = (key) => Array.from(client.matchAll(new RegExp(`${key}: "([^"\\n]+)"`, 'gu')), ([, description]) => description);

@@ -36,11 +36,16 @@ if (executable) {
 
     const home = await mkdtemp(join(tmpdir(), 'dsh-aggregators-'));
     const prevHome = process.env.DSH_HOME;
+    const prevAgy = process.env.DSH_AGY_BIN;
     const prevFetch = globalThis.fetch;
     process.env.DSH_HOME = home;
+    // Full status must not invoke the user's signed-in CLI.
+    process.env.DSH_AGY_BIN = join(home, 'no-live-agy');
     assert.notEqual(home, prevHome ?? '');
     t.after(async () => {
       globalThis.fetch = prevFetch;
+      if (prevAgy === undefined) delete process.env.DSH_AGY_BIN;
+      else process.env.DSH_AGY_BIN = prevAgy;
       if (prevHome === undefined) delete process.env.DSH_HOME;
       else process.env.DSH_HOME = prevHome;
       await rm(home, { recursive: true, force: true });
@@ -182,6 +187,48 @@ if (executable) {
       assert.equal(result.ok, true, JSON.stringify(result).slice(0, 500));
       return result.value;
     };
+
+    // Before login there are no per-account catalog changes to mask a missing refresh notification.
+    await t.test('Manage models refresh notifies the composer even for empty aggregator catalogs', async () => {
+      let updates = 0;
+      const stop = ctx.on('llm/adapters-updated', () => { updates++; });
+      try {
+        for (const provider of ['commandcode', 'opencode']) {
+          const before = updates;
+          await call('/api/subscriptions-auth.providerSettings', 'subscriptions-auth.providerSettings', { provider, force: true });
+          assert.ok(updates > before, `missing catalog update for spig-${provider}`);
+        }
+      } finally {
+        stop();
+      }
+    });
+
+    await t.test('Manage models publishes and resets every subscription name in Settings and the composer', async () => {
+      const { PROVIDER_IDS, llmRouteFor } = await import('../components/subscriptions/lib/auth/store.js');
+      const names = (list) => Object.fromEntries(list.map(({ id, name }) => [id, name]));
+      const original = names(providers);
+      await call('/api/subscriptions-auth.setProviderSettings', 'subscriptions-auth.setProviderSettings', {
+        provider: 'antigravity', settings: { displayName: 'Google' },
+      });
+      assert.equal(names(await ctx.llm.listProviders()).antigravity, 'Google');
+      for (const reset of [false, true]) {
+        for (const provider of PROVIDER_IDS) {
+          await call('/api/subscriptions-auth.setProviderSettings', 'subscriptions-auth.setProviderSettings', {
+            provider, settings: reset ? {} : { displayName: `  Custom ${provider}  ` },
+          });
+        }
+        const fast = await call('/api/subscriptions-auth.statusAccounts', 'subscriptions-auth.statusAccounts');
+        const full = await call('/api/subscriptions-auth.status', 'subscriptions-auth.status');
+        const composer = names(await ctx.llm.listProviders());
+        for (const provider of PROVIDER_IDS) {
+          const route = llmRouteFor(provider);
+          const expected = reset ? undefined : `Custom ${provider}`;
+          assert.equal(fast.providers[provider].displayName, expected);
+          assert.equal(full.providers[provider].displayName, expected);
+          assert.equal(composer[route], expected ?? original[route]);
+        }
+      }
+    });
 
     await call('/api/subscriptions-auth.loginApiKey', 'subscriptions-auth.loginApiKey', { provider: 'commandcode', apiKey: 'cmd-key-one', label: 'alice' });
     await call('/api/subscriptions-auth.loginApiKey', 'subscriptions-auth.loginApiKey', { provider: 'commandcode', apiKey: 'cmd-key-two', label: 'bob' });
@@ -362,5 +409,17 @@ if (executable) {
     assert.deepEqual(cmdInfo.reasoning.efforts.map((effort) => effort.id), ['low', 'high']);
     const opcInfo = await ctx.llm.resolveModelInfo('spig-opencode', 'go/gpt-5');
     assert.deepEqual(opcInfo.reasoning.efforts.map((effort) => effort.id), ['low', 'max']);
+
+    await t.test('Manage models validates reasoning defaults against the registered aggregator routes', async () => {
+      for (const [provider, model, effort] of [['commandcode', 'cmd-model', 'high'], ['opencode', 'go/gpt-5', 'max']]) {
+        const save = (value) => call('/api/subscriptions-auth.setModelDefault', 'subscriptions-auth.setModelDefault', {
+          provider, model, effort: value,
+        });
+        await assert.rejects(save('medium'), /does not advertise/);
+        await save(effort);
+        const info = await ctx.llm.resolveModelInfo(`spig-${provider}`, model);
+        assert.equal(info.reasoning.defaultEffort, effort);
+      }
+    });
   });
 }
