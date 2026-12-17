@@ -59,6 +59,35 @@ async function openTrashTab(render) {
   return tree;
 }
 
+test('Delete permanently opens above a long Trash list and cancellation never spends the token', async () => {
+  const items = Array.from({ length: 40 }, (_, i) => ({
+    entryId: `e${i}`, sessionId: `s${i}`, revision: 1, title: `Session ${i}`, state: 'trash', trashedAt: 1,
+  }));
+  const calls = [];
+  const render = mountPanel(async (method, payload) => {
+    calls.push(method);
+    if (method === 'spig-archive.listTrash') return { items };
+    if (method === 'spig-archive.preparePurge') return {
+      ...items.find((item) => item.entryId === payload.entryId), token: 'tok', projectTitle: 'Alpha', physicalDeleteSupported: true,
+    };
+    return {};
+  }, { get: () => undefined });
+  const tree = await openTrashTab(render);
+  buttonsWith(tree, 'Delete permanently')[0].props.onClick();
+  await flush();
+  const [dialog] = find(render(), (node) => node.type === 'dialog');
+  assert.ok(dialog, 'confirmation must open in the top layer, not inline below the last row');
+  let opened = false;
+  dialog.props.ref({ showModal() { opened = true; } });
+  assert.ok(opened);
+  assert.match(text(dialog), /Session 0.*Alpha.*cannot be undone/);
+  const [cancel] = buttonsWith(dialog, 'Cancel');
+  assert.equal(cancel.props.autoFocus, true);
+  cancel.props.onClick();
+  assert.equal(find(render(), (node) => node.type === 'dialog').length, 0);
+  assert.ok(!calls.includes('spig-archive.confirmPurge'));
+});
+
 test('purging entry: warning shown, restore blocked, retry goes through preparePurge + confirmPurge', async () => {
   const calls = [];
   const entries = [
