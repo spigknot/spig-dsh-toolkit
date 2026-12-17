@@ -327,7 +327,7 @@ const en = {
 	codexRotationLabel: "Allow account rotation",
 	codexFastLabel: "Allow Fast Mode",
 	accountRotationLabel: "Allow account rotation",
-	rotationOrderHint: "Drag rows or use the arrow buttons to set the rotation order.",
+	rotationOrderHint: "Drag rows or use the arrows. Account order saves automatically.",
 	rotationDragHint: "Drag to reorder",
 	rotationMoveUp: "Move {account} up",
 	rotationMoveDown: "Move {account} down",
@@ -336,8 +336,10 @@ const en = {
 	rotationAtInvalid: "Use a whole number from 1 to 100.",
 	rotationNextInvalid: "Use a whole number from 0 to 100.",
 	rotationHint: "When an account reaches the trigger, rotation tries the next usable account in this order using cached usage, skipping accounts at the trigger or above the max. If none qualifies, the current usable account stays; without a percentage, order is followed.",
-	rotationSave: "Save order and limits",
-	rotationSaveOrder: "Save order",
+	rotationSave: "Save limits",
+	rotationSaveOrder: "Retry saving order",
+	rotationOrderSaved: "Account order saved.",
+	rotationRestart: "Not saved. Restart DeepSeek Harness to load the updated Subscriptions service, then try again.",
 	rotationSaving: "Saving…",
 	rotationSaved: "Rotation preferences saved.",
 	rotationSaveFailed: "Could not save rotation preferences: {message}",
@@ -644,7 +646,7 @@ const zh = {
 	codexRotationLabel: "允许账号轮换",
 	codexFastLabel: "允许快速模式",
 	accountRotationLabel: "允许账号轮换",
-	rotationOrderHint: "拖动行或使用箭头按钮设置轮换顺序。",
+	rotationOrderHint: "拖动行或使用箭头调整账号顺序，变更将自动保存。",
 	rotationDragHint: "拖动排序",
 	rotationMoveUp: "上移 {account}",
 	rotationMoveDown: "下移 {account}",
@@ -653,8 +655,10 @@ const zh = {
 	rotationAtInvalid: "请输入 1 到 100 的整数。",
 	rotationNextInvalid: "请输入 0 到 100 的整数。",
 	rotationHint: "账号达到阈值时，轮换会按此顺序寻找下一个可用账号，读取缓存的用量并跳过已达到阈值或超过上限的账号。没有可用账号时保留当前可用账号；没有用量百分比时按顺序处理。",
-	rotationSave: "保存顺序与阈值",
-	rotationSaveOrder: "保存顺序",
+	rotationSave: "保存阈值",
+	rotationSaveOrder: "重新保存顺序",
+	rotationOrderSaved: "账号顺序已保存。",
+	rotationRestart: "未保存。请重启 DeepSeek Harness 加载更新后的订阅服务，然后重试。",
 	rotationSaving: "保存中…",
 	rotationSaved: "轮换偏好已保存。",
 	rotationSaveFailed: "轮换偏好保存失败：{message}",
@@ -4191,12 +4195,16 @@ function SubscriptionsSection(props) {
 		}
 		return next;
 	};
+	// A slow status response from before a move must not undo the saved order.
+	const statusGeneration = (0, react.useRef)(0);
 	/** Refetch every provider's status; stop a provider's poller once its attempt settles. */
 	const refresh = (0, react.useCallback)(async () => {
 		if (rpc === void 0) return;
+		const generation = ++statusGeneration.current;
 		try {
 			const fast = await callSubscriptionsAuth(rpc, "statusAccounts", {});
-			if (mountedRef.current && fast && typeof fast === "object" && fast.providers) {
+			if (generation !== statusGeneration.current || !mountedRef.current) return;
+			if (fast && typeof fast === "object" && fast.providers) {
 				const normalized = withProviderDefaults(fast.providers);
 				setStatuses(normalized);
 				setSelectedProvider((current) => current ?? sortedSubscriptionProviders(normalized)[0].id);
@@ -4208,10 +4216,10 @@ function SubscriptionsSection(props) {
 			response = await callSubscriptionsAuth(rpc, "status", {});
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
-			for (const { id } of PROVIDERS) setProviderError(id, message);
+			if (generation === statusGeneration.current && mountedRef.current) for (const { id } of PROVIDERS) setProviderError(id, message);
 			return;
 		}
-		if (!mountedRef.current) return;
+		if (generation !== statusGeneration.current || !mountedRef.current) return;
 		const focused = document.activeElement;
 		const provider = focused instanceof HTMLElement ? focused.closest("[data-subscription-provider]")?.dataset.subscriptionProvider : void 0;
 		focusToRestore.current = focused instanceof HTMLElement && provider ? {
@@ -4336,18 +4344,17 @@ function SubscriptionsSection(props) {
 				...patch
 			}
 		}));
+		// React has not committed this draft yet. Send the move itself, never
+		// the old render's order or percentages still being edited.
+		if (patch.accountOrder) return saveRotationPreferences(provider, patch.accountOrder);
 	}
-	/**
-	 * Save one provider's account order and, while rotation is enabled, its two
-	 * limits. A pending draft survives every status refresh until this succeeds.
-	 */
-	async function saveRotationPreferences(provider) {
+	async function saveRotationPreferences(provider, movedOrder) {
 		if (rpc === void 0 || rotationSaveLocks.current.has(provider)) return;
 		const status = statuses[provider];
 		const accounts = status?.accounts ?? [];
 		const draft = rotationDrafts[provider] ?? {};
-		const keys = reconcileAccountOrder(draft.accountOrder, accounts.map((account) => account.key));
-		const rotationAllowed = status?.rotationAllowed === true;
+		const keys = reconcileAccountOrder(movedOrder ?? draft.accountOrder, accounts.map((account) => account.key));
+		const rotationAllowed = !movedOrder && status?.rotationAllowed === true;
 		const atPercent = parseRotationPercent(draft.rotationAtPercent ?? String(status?.rotationAtPercent ?? 95), 1);
 		const nextMaxPercent = parseRotationPercent(draft.rotationNextMaxPercent ?? String(status?.rotationNextMaxPercent ?? 95), 0);
 		if (rotationAllowed && (atPercent === void 0 || nextMaxPercent === void 0)) return;
@@ -4383,14 +4390,17 @@ function SubscriptionsSection(props) {
 				const next = {
 					...prev
 				};
-				delete next[provider];
+				if (movedOrder) {
+					const { accountOrder, ...limits } = prev[provider];
+					next[provider] = limits;
+				} else delete next[provider];
 				return next;
 			});
 			setRotationFeedback((prev) => ({
 				...prev,
 				[provider]: {
 					tone: "success",
-					message: t("rotationSaved")
+					message: t(movedOrder ? "rotationOrderSaved" : "rotationSaved")
 				}
 			}));
 			void refresh();
@@ -4399,7 +4409,7 @@ function SubscriptionsSection(props) {
 				...prev,
 				[provider]: {
 					tone: "error",
-					message: t("rotationSaveFailed", {
+					message: /HTTP 404\b/.test(messageOf(error)) ? t("rotationRestart") : t("rotationSaveFailed", {
 						message: messageOf(error)
 					})
 				}
@@ -5022,7 +5032,7 @@ function SubscriptionsSection(props) {
 					const rotationNextInvalid = rotationAllowed && rotationNextValue === void 0;
 					const rotationOrderDirty = orderedKeys.some((key, index) => key !== serverAccountKeys[index]);
 					const rotationLimitsDirty = rotationAllowed && (rotationAtValue !== (status?.rotationAtPercent ?? 95) || rotationNextValue !== (status?.rotationNextMaxPercent ?? 95));
-					const rotationDirty = rotationOrderDirty || rotationLimitsDirty;
+					const rotationDirty = rotationLimitsDirty && !rotationOrderDirty;
 					const rotationFeedbackForProvider = rotationFeedback[id];
 					const rotationAtId = `${rotationIdPrefix}-${id}-at`;
 					const rotationNextId = `${rotationIdPrefix}-${id}-next`;
@@ -5680,7 +5690,13 @@ function SubscriptionsSection(props) {
 											style: rotationFeedbackForProvider.tone === "error" ? styles$5.errorLine : styles$5.successLine,
 											children: rotationFeedbackForProvider.message
 										}),
-										/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+										rotationSavingForProvider && (0, react_jsx_runtime.jsx)("span", { role: "status", children: t("rotationSaving") }),
+										rotationOrderDirty && !rotationSavingForProvider && (0, react_jsx_runtime.jsx)("button", {
+											type: "button",
+											onClick: () => saveRotationPreferences(id, orderedKeys),
+											children: t("rotationSaveOrder")
+										}),
+										rotationAllowed && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
 											style: styles$5.actions,
 											children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
 												type: "button",
@@ -5689,7 +5705,7 @@ function SubscriptionsSection(props) {
 												onClick: () => {
 													void saveRotationPreferences(id);
 												},
-												children: rotationSavingForProvider ? t("rotationSaving") : t(rotationAllowed ? "rotationSave" : "rotationSaveOrder")
+												children: t("rotationSave")
 											})
 										})
 									]

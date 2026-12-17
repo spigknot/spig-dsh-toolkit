@@ -12023,12 +12023,12 @@ function reorderProviders(rows, action, index) {
 const orderLocales = {
 	en: {
 		force: 'Use this provider order in the composer', hint: 'New providers are added at the end. Turn this off to use the default order.',
-		up: 'Move up', down: 'Move down', sort: 'Sort A–Z', apply: 'Apply', saving: 'Saving…', saved: 'Order saved.', pending: 'Unsaved changes',
+		up: 'Move up', down: 'Move down', sort: 'Sort A–Z', saving: 'Saving…', saved: 'Order saved.', restart: 'Order not saved. Restart DeepSeek Harness to load the updated plugin, then try again.',
 		loading: 'Loading providers…', retry: 'Retry', empty: 'No providers available.', failed: 'Could not load providers.', saveError: 'Could not save the order. Try again.', partial: 'Some providers are unavailable. Their positions will be kept.'
 	},
 	'pt-BR': {
 		force: 'Usar esta ordem de providers no composer', hint: 'Novos providers entram no fim da lista. Desmarque para usar a ordem padrão.',
-		up: 'Mover para cima', down: 'Mover para baixo', sort: 'Ordenar A–Z', apply: 'Aplicar', saving: 'Salvando…', saved: 'Ordem salva.', pending: 'Alterações não salvas',
+		up: 'Mover para cima', down: 'Mover para baixo', sort: 'Ordenar A–Z', saving: 'Salvando…', saved: 'Ordem salva.', restart: 'Ordem não salva. Reinicie o DeepSeek Harness para carregar o plugin atualizado e tente novamente.',
 		loading: 'Carregando providers…', retry: 'Tentar novamente', empty: 'Nenhum provider disponível.', failed: 'Não foi possível carregar os providers.', saveError: 'Não foi possível salvar a ordem. Tente novamente.', partial: 'Alguns providers estão indisponíveis. Suas posições serão preservadas.'
 	}
 };
@@ -12051,14 +12051,18 @@ function ProviderOrderTab({ providerOrder, loadProviders, subscriptionRoutes, t 
 	// Reapply draft ranks to the current catalogue when a sibling module toggles.
 	const rows = orderedProviders(catalog.rows, { enabled: true, ids: draft?.ids ?? saved.ids });
 	const busy = notice === 'saving';
-	const change = (enabled, rows) => { setDraft({ enabled, ids: rows.map(row => row.id) }); setNotice('pending'); };
-	const apply = async () => {
+	const change = async (enabled, rows) => {
+		if (busy) return;
+		const next = { enabled, ids: rows.map(row => row.id) };
+		setDraft(next);
 		setNotice('saving');
 		try {
-			await providerOrder.save({ enabled, ids: rows.map(row => row.id) });
+			await providerOrder.save(next);
 			setDraft(null);
 			setNotice('saved');
-		} catch { setNotice('saveError'); }
+		} catch (error) {
+			setNotice(/HTTP 404\b/.test(error?.message) ? 'restart' : 'saveError');
+		}
 	};
 	const button = (text, onClick, disabled, label) => h('button', {
 		type: 'button', onClick, disabled: busy || disabled, 'aria-label': label, title: label,
@@ -12070,8 +12074,8 @@ function ProviderOrderTab({ providerOrder, loadProviders, subscriptionRoutes, t 
 		h('div', { style: { color: 'var(--dsw-alias-label-secondary)' } }, t('hint')),
 		h('div', { style: { ...line, flexWrap: 'wrap' } },
 			button(t('sort'), () => change(true, reorderProviders(rows, 'az')), !enabled || rows.length < 2),
-			button(t('apply'), apply, !draft),
-			h('span', { role: notice === 'saveError' ? 'alert' : 'status' }, notice && t(notice))),
+			draft && !busy && button(t('retry'), () => change(enabled, rows), false),
+			h('span', { role: draft && !busy ? 'alert' : 'status' }, notice && t(notice))),
 		catalog.partial && h('div', { role: 'status' }, t('partial')),
 		rows.length === 0 && h('div', { role: 'status' }, t('empty')),
 		h('ol', { style: { margin: 0, padding: 0, maxHeight: '48dvh', overflowY: 'auto' } }, ...rows.map(({id, name, subscription}, i) =>

@@ -285,6 +285,35 @@ describe('subscriptions direct frontend: account rotation preferences', () => {
 describe('subscriptions direct frontend: rotation order and limit controls', () => {
   const types = readFileSync(join(root, 'components', 'subscriptions', 'lib', 'client', 'SubscriptionsSection.d.ts'), 'utf8');
 
+  it('autosaves the moved keys alone, retains unfinished limits, and supports retry after HTTP 404', async () => {
+    const start = bundle.indexOf('function clearRotationFeedback(');
+    const end = bundle.indexOf('/** Persist the Codex fast-tier permission', start);
+    const state = { statuses: { codex: { accounts: [{key:'a'}, {key:'b'}], rotationAllowed:true } },
+      rotationDrafts: { codex: {rotationAtPercent:'', rotationNextMaxPercent:'40'} }, rotationFeedback: {} };
+    const writes = [];
+    let missing = true;
+    const update = key => fn => { state[key] = fn(state[key]); };
+    const actions = () => {
+      const env = { ...loadAccountPreferences(), ...state, rpc: {}, mountedRef:{current:true}, rotationSaveLocks:{current:new Set()},
+        setRotationSaving() {}, setRotationFeedback:update('rotationFeedback'), setRotationDrafts:update('rotationDrafts'),
+        setStatuses:update('statuses'), refresh() {}, t:key=>key, messageOf:error=>error.message,
+        async callSubscriptionsAuth(_, method, payload) { writes.push({method,payload}); if (missing) throw Error('transport failure: HTTP 404'); } };
+      return new Function(...Object.keys(env), `${bundle.slice(start,end)}\nreturn {editRotationDraft, saveRotationPreferences}`)(...Object.values(env));
+    };
+    await actions().editRotationDraft('codex', {accountOrder:['b','a']});
+    assert.deepEqual(writes, [{method:'setRotationPreferences',payload:{provider:'codex',accountOrder:['b','a']}}]);
+    assert.equal(state.rotationFeedback.codex.message, 'rotationRestart');
+    assert.deepEqual(state.rotationDrafts.codex.accountOrder, ['b','a']);
+    missing = false;
+    await actions().saveRotationPreferences('codex', state.rotationDrafts.codex.accountOrder);
+    assert.deepEqual(state.statuses.codex.accounts.map(a=>a.key), ['b','a']);
+    assert.deepEqual(state.rotationDrafts.codex, {rotationAtPercent:'', rotationNextMaxPercent:'40'});
+    actions().editRotationDraft('codex', {rotationAtPercent:'80'});
+    assert.equal(writes.length, 2);
+    await actions().saveRotationPreferences('codex');
+    assert.deepEqual(writes[2].payload, {provider:'codex',accountOrder:['b','a'],rotationAtPercent:80,rotationNextMaxPercent:40});
+  });
+
   it('renders per-provider save, order handles and accessible move controls for multi-account providers', () => {
     for (const marker of [
       'setRotationPreferences',

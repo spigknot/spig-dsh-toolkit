@@ -13,7 +13,7 @@ function loadThinkingClient(reactStub) {
       load(entry) { loaded = entry; },
     },
   };
-  new Function('window', source.replace('exports.apply = apply;', 'exports.resolver = createModelDirectoryFaceResolver; exports.rememberProviders = rememberProviders; exports.reorderProviders = reorderProviders; exports.orderedProviders = orderedProviders; exports.composerMenuRoom = composerMenuRoom; exports.apply = apply;'))(win);
+  new Function('window', source.replace('exports.apply = apply;', 'exports.ProviderOrderTab = ProviderOrderTab; exports.resolver = createModelDirectoryFaceResolver; exports.rememberProviders = rememberProviders; exports.reorderProviders = reorderProviders; exports.orderedProviders = orderedProviders; exports.composerMenuRoom = composerMenuRoom; exports.apply = apply;'))(win);
   assert.ok(loaded && typeof loaded.factory === 'function', 'client bundle registers factory');
   return loaded.factory((specifier) => {
     if (specifier === 'react') return reactStub;
@@ -43,6 +43,36 @@ test('Thinking tab uses catalogue labels, supports A–Z and manual moves, and d
     assert.deepEqual(rows.map(r => r.id), ['a','b','c']);
   } finally { for (const off of cleanups.reverse()) off(); }
   assert.equal(tab, null);
+});
+
+test('provider order saves the new ranks immediately and retries a failed toggle', async () => {
+  const rows = [{id:'a', name:'Zulu'}, {id:'b', name:'Beta'}, {id:'c', name:'Alpha'}];
+  const state = [{rows}, 0, null, ''];
+  let cursor, nodes, saved = { enabled:true, ids:[] }, fail = false;
+  const { ProviderOrderTab } = loadThinkingClient({
+    createElement(type, props, ...children) { nodes.push({type, props, children}); },
+    useState() { const i = cursor++; return [state[i], value => { state[i] = value; }]; },
+    useEffect() {}, useSyncExternalStore: () => saved,
+  });
+  const writes = [];
+  const providerOrder = { async save(next) { writes.push(next); if (fail) throw Error('offline'); saved = next; } };
+  const render = () => {
+    nodes = []; cursor = 0;
+    ProviderOrderTab({ providerOrder, t: key => key });
+    assert.ok(!nodes.some(n => n.children.includes('apply')));
+    return key => nodes.find(n => n.type === key || n.children.includes(key) || n.props?.['aria-label'] === key).props;
+  };
+  await render()('up: Beta').onClick();
+  assert.deepEqual(saved.ids, ['b','a','c']);
+  await render()('sort').onClick();
+  assert.deepEqual(saved.ids, ['c','b','a']);
+  fail = true;
+  await render()('input').onChange({target:{checked:false}});
+  assert.equal(saved.enabled, true);
+  fail = false;
+  await render()('retry').onClick();
+  assert.deepEqual(saved, {enabled:false, ids:['c','b','a']});
+  assert.equal(writes.length, 4);
 });
 
 test('provider order is stable across refreshes without mutating model or reasoning data', () => {
