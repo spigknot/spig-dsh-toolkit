@@ -7,6 +7,15 @@
  */
 import type { LlmModelInfo } from '@deepseek-ai/dsh-llm';
 import type { ProviderId } from '../auth/store.js';
+export declare function orderedAccounts<T extends { key: string }>(accounts: T[], order?: string[]): T[];
+export declare function orderedAccounts<T>(accounts: T[], order: string[] | undefined, keyOf: (entry: T) => string): T[];
+export interface RotationPolicy {
+    accountOrder?: string[];
+    rotationAtPercent: number;
+    rotationNextMaxPercent: number;
+    refreshAfterUse?: boolean;
+}
+export declare function rotationCandidates(members: ConcretePoolMember[], quotas: Map<ConcretePoolMember, import('./pool-usage.js').MemberQuota>, current: string | undefined, policy: RotationPolicy): ConcretePoolMember[];
 /** One pool member: an exact provider/account/model route. */
 export interface PoolMemberRef {
     provider: ProviderId;

@@ -8,7 +8,7 @@
  * content chunk has been emitted (leading usage remains buffered).
  */
 import { EMPTY_RESPONSE_CODE, LlmAdapter, LlmError, QUOTA_EXCEEDED_CODE, } from '@deepseek-ai/dsh-llm';
-import { poolKey } from './pool-family.js';
+import { poolKey, rotationCandidates } from './pool-family.js';
 import { accountKey, classifyPoolFailure, memberKey, PoolHealthRegistry } from './pool-health.js';
 import { llmErrorFromFailure, withAbortSignal } from './common.js';
 import { streamAccountWithReplay } from './replay.js';
@@ -306,6 +306,7 @@ export class PoolAdapter extends LlmAdapter {
                 }
             }
             finally {
+                if (this.options.rotationFor?.(member.provider)?.refreshAfterUse) this.options.usage.expire(member.provider, member.account);
                 try {
                     await iterator.return?.();
                 }
@@ -341,6 +342,14 @@ export class PoolAdapter extends LlmAdapter {
                 + ' 订阅额度已耗尽且没有剩余 Codex credits，已停止请求。补充 credits 或使用重置卡后，请在设置 → 订阅中刷新对应账号的用量。';
             this.options.onWarn(message);
             throw new LlmError(message, QUOTA_EXCEEDED_CODE);
+        }
+        const provider = members[0].provider;
+        const policy = members.every(member => member.provider === provider) && this.options.rotationFor?.(provider);
+        if (policy) {
+            const current = sessionId === undefined ? undefined : this.servingAccount(provider, sessionId, poolId);
+            const candidates = rotationCandidates(members, quotas, current, policy);
+            if (!candidates.length) throw new LlmError('No available account meets the rotation limits. Review Settings > Subscriptions.', QUOTA_EXCEEDED_CODE);
+            return candidates;
         }
         const included = eligible.filter(member => quotas.get(member)?.creditFunded !== true);
         const creditFunded = eligible.filter(member => quotas.get(member)?.creditFunded === true);

@@ -5,6 +5,32 @@
  * sent to that account. No extra pool identity, no cross-provider
  * aggregation.
  */
+/** Stable sort: ignore removed logins and append new ones in discovery order. */
+export function orderedAccounts(accounts, order, keyOf = entry => entry.key) {
+    if (!order?.length) return accounts;
+    const rank = new Map(order.map((key, index) => [key, index]));
+    return [...accounts].sort((a, b) => (rank.get(keyOf(a)) ?? order.length) - (rank.get(keyOf(b)) ?? order.length));
+}
+/** Walk once from the serving account, even when it is now cooling or exhausted.
+ * The entry cap applies only to replacements, never to the current account.
+ * Unknown usage (e.g. no metered windows) keeps normal ordered failover.
+ */
+export function rotationCandidates(members, quotas, current, policy) {
+    const { accountOrder, rotationAtPercent, rotationNextMaxPercent } = policy;
+    const ordered = orderedAccounts(members, accountOrder, member => member.account);
+    const index = current === undefined ? 0 : ordered.findIndex(member => member.account === current);
+    const active = ordered[index];
+    const cycle = [...ordered.slice(index + 1), ...ordered.slice(0, Math.max(0, index))];
+    const usable = member => {
+        const quota = quotas.get(member);
+        return quota && !quota.exhausted && (quota.available || quota.usedPercent !== undefined || quota.creditFunded);
+    };
+    const belowTrigger = member => (quotas.get(member).usedPercent ?? 0) < rotationAtPercent;
+    const next = cycle.filter(member => usable(member) && belowTrigger(member)
+        && (quotas.get(member).usedPercent ?? 0) <= rotationNextMaxPercent);
+    if (usable(active) && (belowTrigger(active) || next.length === 0)) return [active, ...next];
+    return next;
+}
 /** Map key for one provider's pool of one model (ids collide across providers). */
 export function poolKey(provider, model) {
     return `${provider}/${model}`;

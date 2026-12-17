@@ -35,6 +35,10 @@ export interface ProviderStatus {
     detail?: string;
     cliManaged?: boolean;
     rotationAllowed?: boolean;
+    /** Percentage at which rotation seeks a replacement; status always answers (1–100, default 95). */
+    rotationAtPercent?: number;
+    /** Inclusive maximum for the replacement; status always answers (0–100, default 95). */
+    rotationNextMaxPercent?: number;
     fastAllowed?: boolean;
     agyTransport?: string;
     agyFix?: boolean;

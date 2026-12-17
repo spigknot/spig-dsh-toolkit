@@ -22,7 +22,7 @@ export const SUBSCRIPTIONS_AUTH_ENDPOINTS = [
     'providerSettings', 'setProviderSettings',
     'status', 'statusAccounts', 'servingAccount', 'login', 'loginApiKey', 'manual', 'cancel', 'logout', 'setDefault', 'usage',
     'image', 'video', 'prepareReset', 'consumeReset',
-    'speed', 'setSpeed', 'setAccountRotation',
+    'speed', 'setSpeed', 'setAccountRotation', 'setRotationPreferences',
     'proxyGet', 'proxySet', 'proxyTest',
     'modelDefaults', 'setModelDefault',
 ];
@@ -397,7 +397,7 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
             return ok({ providers: Object.fromEntries(entries.map(([provider, status]) => {
                     const displayName = providerSettings?.displayName?.(provider);
                     const visibleModels = providerSettings?.visibleModels?.(provider);
-                    return [provider, { ...status, ...(displayName ? { displayName } : {}),
+                    return [provider, { ...status, ...providerSettings?.rotationStatus?.(provider, status.accounts), ...(displayName ? { displayName } : {}),
                             ...(visibleModels === undefined ? {} : { visibleModels }),
                             ...(provider === 'commandcode' || provider === 'opencode' || provider === 'opengateway' ? {
                                 rotationAllowed: providerSettings?.rotationAllowedFor?.(provider) === true } : {}) }];
@@ -422,7 +422,7 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
                 }))]));
             return ok({ providers: Object.fromEntries(entries.map(([provider, status]) => {
                     const displayName = providerSettings?.displayName?.(provider);
-                    return [provider, { ...status, ...(displayName ? { displayName } : {}) }];
+                    return [provider, { ...status, ...providerSettings?.rotationStatus?.(provider, status.accounts), ...(displayName ? { displayName } : {}) }];
                 })) });
         }
         case 'login': {
@@ -459,6 +459,20 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
         case 'setDefault': {
             const provider = readProvider(payload);
             await controller.setDefault(provider, readString(payload, 'account'));
+            return ok({ ok: true });
+        }
+        case 'setRotationPreferences': {
+            if (!providerSettings) throw new BadRequest('provider settings are unavailable');
+            const provider = readProvider(payload);
+            const { accountOrder, rotationAtPercent, rotationNextMaxPercent } = payload;
+            const { accounts } = await controller.statusAccounts(provider);
+            const keys = new Set(accounts.map(({ key }) => key));
+            if (!Array.isArray(accountOrder) || accountOrder.length !== keys.size || !accountOrder.every(key => keys.delete(key)))
+                throw new BadRequest('Accounts changed. Refresh and reorder the current accounts.');
+            const patch = { accountOrder };
+            if (rotationAtPercent !== undefined) patch.rotationAtPercent = rotationAtPercent;
+            if (rotationNextMaxPercent !== undefined) patch.rotationNextMaxPercent = rotationNextMaxPercent;
+            await providerSettings.patch(provider, patch);
             return ok({ ok: true });
         }
         case 'setAccountRotation': {

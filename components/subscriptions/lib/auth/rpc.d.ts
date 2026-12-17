@@ -25,7 +25,7 @@ export declare const SUBSCRIPTIONS_AUTH_PREFIX = "subscriptions-auth.";
  * Every endpoint {@link dispatch} answers; each gets one exact Fetch route.
  * Kept in one place so the route table and the switch cannot drift apart.
  */
-export declare const SUBSCRIPTIONS_AUTH_ENDPOINTS: readonly ["providerSettings", "setProviderSettings", "setAgyTransport", "setAgyFix", "setAgyPromptGuard", "setAgyToolBridge", "setCodexRotation", "setCodexFast", "setAccountRotation", "status", "statusAccounts", "servingAccount", "login", "loginApiKey", "manual", "cancel", "logout", "setDefault", "usage", "image", "video", "prepareReset", "consumeReset", "speed", "setSpeed", "proxyGet", "proxySet", "proxyTest", "modelDefaults", "setModelDefault"];
+export declare const SUBSCRIPTIONS_AUTH_ENDPOINTS: readonly ["providerSettings", "setProviderSettings", "setAgyTransport", "setAgyFix", "setAgyPromptGuard", "setAgyToolBridge", "setCodexRotation", "setCodexFast", "setAccountRotation", "setRotationPreferences", "status", "statusAccounts", "servingAccount", "login", "loginApiKey", "manual", "cancel", "logout", "setDefault", "usage", "image", "video", "prepareReset", "consumeReset", "speed", "setSpeed", "proxyGet", "proxySet", "proxyTest", "modelDefaults", "setModelDefault"];
 /** Decoded image bytes returned by the `image` endpoint. */
 export interface ImageBytesResult {
     mediaType: string;
@@ -75,7 +75,10 @@ export interface ProviderStatus {
     displayName?: string;
     /** Whether a login attempt is currently waiting for its code. */
     busy: boolean;
-    /** Logged-in accounts, default first. */
+    rotationAtPercent?: number;
+    rotationNextMaxPercent?: number;
+    rotationAllowed?: boolean;
+    /** Logged-in accounts in saved order; isDefault identifies the direct login. */
     accounts: AccountStatus[];
     /** The last login error, shown until the next success. */
     detail?: string;
@@ -131,6 +134,8 @@ export interface ProviderAccountCatalog {
 /** Provider and account preference operations behind providerSettings/setProviderSettings. */
 export interface ProviderSettingsController {
     servingAccount?(provider: ProviderId, sessionId: string, model: string): string | undefined;
+    rotationStatus?(provider: ProviderId, accounts: AccountStatus[]): Partial<ProviderStatus>;
+    patch(provider: ProviderId, changes: Partial<import('../provider-settings.js').ProviderPreferences>): Promise<void>;
     /** Local preferences only: status must not fetch a model catalog. */
     displayName?(provider: ProviderId): string | undefined;
     /** Local picker selection, without triggering model discovery. */

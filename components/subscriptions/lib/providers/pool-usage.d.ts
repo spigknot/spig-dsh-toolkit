@@ -12,6 +12,8 @@ export declare const QUOTA_EXHAUSTED_PERCENT = 100;
 export declare const USAGE_TTL_MS: number;
 /** The scheduling view of one member's quota. */
 export interface MemberQuota {
+    /** Highest measured usage across enforcing windows for this model. */
+    usedPercent?: number;
     /** False when a window is near-full or the login is gone. */
     available: boolean;
     /** A known exhausted window with no remaining Codex credits. */

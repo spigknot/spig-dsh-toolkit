@@ -327,6 +327,20 @@ const en = {
 	codexRotationLabel: "Allow account rotation",
 	codexFastLabel: "Allow Fast Mode",
 	accountRotationLabel: "Allow account rotation",
+	rotationOrderHint: "Drag rows or use the arrow buttons to set the rotation order.",
+	rotationDragHint: "Drag to reorder",
+	rotationMoveUp: "Move {account} up",
+	rotationMoveDown: "Move {account} down",
+	rotationAtLabel: "Rotate at usage (%)",
+	rotationNextMaxLabel: "Next account max usage (%)",
+	rotationAtInvalid: "Use a whole number from 1 to 100.",
+	rotationNextInvalid: "Use a whole number from 0 to 100.",
+	rotationHint: "When an account reaches the trigger, rotation tries the next usable account in this order using cached usage, skipping accounts at the trigger or above the max. If none qualifies, the current usable account stays; without a percentage, order is followed.",
+	rotationSave: "Save order and limits",
+	rotationSaveOrder: "Save order",
+	rotationSaving: "Saving…",
+	rotationSaved: "Rotation preferences saved.",
+	rotationSaveFailed: "Could not save rotation preferences: {message}",
 	providerCategorySubscription: "Subscriptions",
 	providerCategoryProviders: "Providers",
 	providerCategoryDirect: "Direct",
@@ -630,6 +644,20 @@ const zh = {
 	codexRotationLabel: "允许账号轮换",
 	codexFastLabel: "允许快速模式",
 	accountRotationLabel: "允许账号轮换",
+	rotationOrderHint: "拖动行或使用箭头按钮设置轮换顺序。",
+	rotationDragHint: "拖动排序",
+	rotationMoveUp: "上移 {account}",
+	rotationMoveDown: "下移 {account}",
+	rotationAtLabel: "达到使用率时轮换（%）",
+	rotationNextMaxLabel: "下一个账号最大使用率（%）",
+	rotationAtInvalid: "请输入 1 到 100 的整数。",
+	rotationNextInvalid: "请输入 0 到 100 的整数。",
+	rotationHint: "账号达到阈值时，轮换会按此顺序寻找下一个可用账号，读取缓存的用量并跳过已达到阈值或超过上限的账号。没有可用账号时保留当前可用账号；没有用量百分比时按顺序处理。",
+	rotationSave: "保存顺序与阈值",
+	rotationSaveOrder: "保存顺序",
+	rotationSaving: "保存中…",
+	rotationSaved: "轮换偏好已保存。",
+	rotationSaveFailed: "轮换偏好保存失败：{message}",
 	providerCategorySubscription: "订阅",
 	providerCategoryProviders: "服务商",
 	providerCategoryDirect: "直连",
@@ -1186,9 +1214,69 @@ function accountModelRows(account, preferences) {
 		unavailable: true
 	}))];
 }
+/** Keep the pending order stable across refreshes, adding new accounts at the end. */
+function reconcileAccountOrder(order, keys) {
+	const available = new Set(keys);
+	const seen = new Set();
+	const next = [];
+	for (const key of Array.isArray(order) ? order : []) {
+		if (available.has(key) && !seen.has(key)) {
+			next.push(key);
+			seen.add(key);
+		}
+	}
+	for (const key of keys) {
+		if (!seen.has(key)) {
+			next.push(key);
+			seen.add(key);
+		}
+	}
+	return next;
+}
+/** Move one account a bounded keyboard step, returning the same array on no-op. */
+function moveAccountKey(order, key, delta) {
+	const index = order.indexOf(key);
+	const target = index + delta;
+	if (index === -1 || delta === 0 || target < 0 || target >= order.length || target === index) return order;
+	const next = [...order];
+	next[index] = order[target];
+	next[target] = order[index];
+	return next;
+}
+/** Move one account onto a drag target's position, returning the same array on no-op. */
+function moveAccountKeyTo(order, fromKey, toKey) {
+	const from = order.indexOf(fromKey);
+	const to = order.indexOf(toKey);
+	if (from === -1 || to === -1 || from === to) return order;
+	const next = order.filter((key) => key !== fromKey);
+	next.splice(to, 0, fromKey);
+	return next;
+}
+/** Whole percentages only; each field owns its lower bound (1 or 0), both end at 100. */
+function parseRotationPercent(value, min) {
+	let parsed;
+	if (typeof value === "number") parsed = value;
+	else if (typeof value === "string") {
+		const text = value.trim();
+		if (!/^[0-9]+$/.test(text)) return void 0;
+		parsed = Number(text);
+	} else return void 0;
+	return Number.isSafeInteger(parsed) && parsed >= min && parsed <= 100 ? parsed : void 0;
+}
+/** Save the order; percentages belong to the same request only while rotation is on. */
+function rotationPreferencesPayload(provider, accountOrder, rotationAllowed, rotationAtPercent, rotationNextMaxPercent) {
+	return {
+		provider,
+		accountOrder: [...accountOrder],
+		...rotationAllowed === true ? {
+			rotationAtPercent,
+			rotationNextMaxPercent
+		} : {}
+	};
+}
 /** Preserve preferences managed outside the model editor. */
 function mergeLatestAccounts(draft, latest) {
-	const { accounts: _accounts, agyTransport: _transport, agyFix: _fix, agyPromptGuard: _guard, agyToolBridge: _bridge, fastAllowed: _fast, rotationAllowed: _rotation, ...settings } = draft;
+	const { accounts: _accounts, agyTransport: _transport, agyFix: _fix, agyPromptGuard: _guard, agyToolBridge: _bridge, fastAllowed: _fast, rotationAllowed: _rotation, accountOrder: _order, rotationAtPercent: _at, rotationNextMaxPercent: _next, ...settings } = draft;
 	return {
 		...settings,
 		...latest.accounts === void 0 ? {} : { accounts: latest.accounts },
@@ -1197,7 +1285,10 @@ function mergeLatestAccounts(draft, latest) {
 		...latest.agyPromptGuard === void 0 ? {} : { agyPromptGuard: latest.agyPromptGuard },
 		...latest.agyToolBridge === void 0 ? {} : { agyToolBridge: latest.agyToolBridge },
 		...latest.fastAllowed === void 0 ? {} : { fastAllowed: latest.fastAllowed },
-		...latest.rotationAllowed === void 0 ? {} : { rotationAllowed: latest.rotationAllowed }
+		...latest.rotationAllowed === void 0 ? {} : { rotationAllowed: latest.rotationAllowed },
+		...latest.accountOrder === void 0 ? {} : { accountOrder: latest.accountOrder },
+		...latest.rotationAtPercent === void 0 ? {} : { rotationAtPercent: latest.rotationAtPercent },
+		...latest.rotationNextMaxPercent === void 0 ? {} : { rotationNextMaxPercent: latest.rotationNextMaxPercent }
 	};
 }
 /** Only touched accounts replace their latest preferences; other settings survive. */
@@ -3475,6 +3566,28 @@ const styles$5 = {
 		lineHeight: "18px",
 		color: "var(--dsw-alias-state-error-primary)"
 	},
+	successLine: {
+		margin: 0,
+		fontSize: 12,
+		lineHeight: "18px",
+		color: "var(--dsw-alias-state-success-primary)"
+	},
+	rotationPanel: {
+		display: "grid",
+		gap: 8,
+		paddingTop: 8,
+		borderTop: "0.5px solid var(--dsw-alias-border-l2)"
+	},
+	rotationLimits: {
+		display: "grid",
+		gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))",
+		gap: 12,
+		alignItems: "start"
+	},
+	rotationField: {
+		display: "grid",
+		gap: 4
+	},
 	actions: {
 		display: "flex",
 		gap: 8,
@@ -3538,6 +3651,31 @@ const styles$5 = {
 		lineHeight: "20px",
 		color: "var(--dsw-alias-label-primary)",
 		userSelect: "all"
+	},
+	dragHandle: {
+		cursor: "grab",
+		userSelect: "none",
+		flexShrink: 0,
+		color: "var(--dsw-alias-label-tertiary)",
+		fontSize: 14,
+		letterSpacing: -2
+	},
+	orderButtons: {
+		display: "inline-flex",
+		gap: 2,
+		flexShrink: 0
+	},
+	orderButton: {
+		border: "none",
+		padding: 0,
+		width: 22,
+		height: 22,
+		font: "inherit",
+		fontSize: 13,
+		lineHeight: "20px",
+		cursor: "pointer",
+		color: "var(--dsw-alias-label-tertiary)",
+		background: "transparent"
 	},
 	starButton: {
 		border: "none",
@@ -3930,6 +4068,12 @@ function SubscriptionsSection(props) {
 	const [codexRotationBusy, setCodexRotationBusy] = (0, react.useState)(false);
 	const [codexFastBusy, setCodexFastBusy] = (0, react.useState)(false);
 	const [rotationBusy, setRotationBusy] = (0, react.useState)({});
+	const [rotationDrafts, setRotationDrafts] = (0, react.useState)({});
+	const [rotationSaving, setRotationSaving] = (0, react.useState)({});
+	const [rotationFeedback, setRotationFeedback] = (0, react.useState)({});
+	const rotationSaveLocks = (0, react.useRef)(/* @__PURE__ */ new Set());
+	const rotationDrag = (0, react.useRef)(null);
+	const rotationIdPrefix = (0, react.useId)();
 	const [selectedProvider, setSelectedProvider] = (0, react.useState)();
 	const tabIdPrefix = (0, react.useId)();
 	const tabRefs = (0, react.useRef)({});
@@ -4171,6 +4315,103 @@ function SubscriptionsSection(props) {
 			}));
 		}
 	}, [rpc, refresh, setProviderError]);
+	/** Drop feedback for one provider after a new edit. */
+	function clearRotationFeedback(provider) {
+		setRotationFeedback((prev) => {
+			if (prev[provider] === void 0) return prev;
+			const next = {
+				...prev
+			};
+			delete next[provider];
+			return next;
+		});
+	}
+	/** One provider's pending order/limit draft, preserving the other providers. */
+	function editRotationDraft(provider, patch) {
+		clearRotationFeedback(provider);
+		setRotationDrafts((prev) => ({
+			...prev,
+			[provider]: {
+				...prev[provider],
+				...patch
+			}
+		}));
+	}
+	/**
+	 * Save one provider's account order and, while rotation is enabled, its two
+	 * limits. A pending draft survives every status refresh until this succeeds.
+	 */
+	async function saveRotationPreferences(provider) {
+		if (rpc === void 0 || rotationSaveLocks.current.has(provider)) return;
+		const status = statuses[provider];
+		const accounts = status?.accounts ?? [];
+		const draft = rotationDrafts[provider] ?? {};
+		const keys = reconcileAccountOrder(draft.accountOrder, accounts.map((account) => account.key));
+		const rotationAllowed = status?.rotationAllowed === true;
+		const atPercent = parseRotationPercent(draft.rotationAtPercent ?? String(status?.rotationAtPercent ?? 95), 1);
+		const nextMaxPercent = parseRotationPercent(draft.rotationNextMaxPercent ?? String(status?.rotationNextMaxPercent ?? 95), 0);
+		if (rotationAllowed && (atPercent === void 0 || nextMaxPercent === void 0)) return;
+		rotationSaveLocks.current.add(provider);
+		setRotationSaving((prev) => ({
+			...prev,
+			[provider]: true
+		}));
+		clearRotationFeedback(provider);
+		try {
+			await callSubscriptionsAuth(rpc, "setRotationPreferences", rotationPreferencesPayload(provider, keys, rotationAllowed, atPercent, nextMaxPercent));
+			if (!mountedRef.current) return;
+			// Keep the saved order visible if the heavier status reload fails.
+			setStatuses((prev) => {
+				const current = prev[provider];
+				if (current === void 0) return prev;
+				const byKey = new Map((current.accounts ?? []).map((account) => [account.key, account]));
+				const ordered = reconcileAccountOrder(keys, current.accounts.map((account) => account.key)).map((key) => byKey.get(key)).filter(Boolean);
+				return {
+					...prev,
+					[provider]: {
+						...current,
+						accounts: ordered,
+						...(rotationAllowed ? {
+							rotationAtPercent: atPercent,
+							rotationNextMaxPercent: nextMaxPercent
+						} : {})
+					}
+				};
+			});
+			setRotationDrafts((prev) => {
+				if (prev[provider] === void 0) return prev;
+				const next = {
+					...prev
+				};
+				delete next[provider];
+				return next;
+			});
+			setRotationFeedback((prev) => ({
+				...prev,
+				[provider]: {
+					tone: "success",
+					message: t("rotationSaved")
+				}
+			}));
+			void refresh();
+		} catch (error) {
+			if (mountedRef.current) setRotationFeedback((prev) => ({
+				...prev,
+				[provider]: {
+					tone: "error",
+					message: t("rotationSaveFailed", {
+						message: messageOf(error)
+					})
+				}
+			}));
+		} finally {
+			rotationSaveLocks.current.delete(provider);
+			if (mountedRef.current) setRotationSaving((prev) => ({
+				...prev,
+				[provider]: false
+			}));
+		}
+	}
 	/** Persist the Codex fast-tier permission, then re-read the status. */
 	const setCodexFast = (0, react.useCallback)(async (enabled) => {
 		if (rpc === void 0) return;
@@ -4766,6 +5007,26 @@ function SubscriptionsSection(props) {
 					const deviceCode = deviceCodes[id];
 					const accounts = status?.accounts ?? [];
 					const providerCategory = category ?? providerCategoryOf(id);
+					const rotationDraft = rotationDrafts[id] ?? {};
+					const rotationAllowed = status?.rotationAllowed === true;
+					const serverAccountKeys = accounts.map((account) => account.key);
+					const orderedKeys = reconcileAccountOrder(rotationDraft.accountOrder, serverAccountKeys);
+					const accountsByKey = new Map(accounts.map((account) => [account.key, account]));
+					const orderedAccounts = orderedKeys.map((key) => accountsByKey.get(key)).filter(Boolean);
+					const rotationSavingForProvider = rotationSaving[id] === true;
+					const rotationAtText = rotationDraft.rotationAtPercent ?? String(status?.rotationAtPercent ?? 95);
+					const rotationNextText = rotationDraft.rotationNextMaxPercent ?? String(status?.rotationNextMaxPercent ?? 95);
+					const rotationAtValue = parseRotationPercent(rotationAtText, 1);
+					const rotationNextValue = parseRotationPercent(rotationNextText, 0);
+					const rotationAtInvalid = rotationAllowed && rotationAtValue === void 0;
+					const rotationNextInvalid = rotationAllowed && rotationNextValue === void 0;
+					const rotationOrderDirty = orderedKeys.some((key, index) => key !== serverAccountKeys[index]);
+					const rotationLimitsDirty = rotationAllowed && (rotationAtValue !== (status?.rotationAtPercent ?? 95) || rotationNextValue !== (status?.rotationNextMaxPercent ?? 95));
+					const rotationDirty = rotationOrderDirty || rotationLimitsDirty;
+					const rotationFeedbackForProvider = rotationFeedback[id];
+					const rotationAtId = `${rotationIdPrefix}-${id}-at`;
+					const rotationNextId = `${rotationIdPrefix}-${id}-next`;
+					const rotationHintId = `${rotationIdPrefix}-${id}-rotation-hint`;
 					return /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
 						role: "tabpanel",
 						"data-subscription-provider": id,
@@ -4965,7 +5226,7 @@ function SubscriptionsSection(props) {
 									useModelsKeySavingKey: "opengatewayUseModelsKeySaving",
 									useModelsKeySaving: opengatewayImporting
 								}),
-								accounts.map((account) => {
+								orderedAccounts.map((account, accountIndex) => {
 									const usageKey = `${id}:${account.key}`;
 									const usage = usages[usageKey];
 									const shownWindows = visibleUsageWindows(id, usage?.windows, status?.visibleModels);
@@ -4983,9 +5244,53 @@ function SubscriptionsSection(props) {
 									const showUsage = usage !== void 0 || usageError !== void 0 || usageLoading[usageKey] === true;
 									return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 										style: styles$5.accountRow,
+										"data-account-key": account.key,
+										draggable: orderedAccounts.length > 1 && !rotationSavingForProvider,
+										onDragStart: (event) => {
+											if (rotationSavingForProvider || orderedAccounts.length < 2) return;
+											if (event.target instanceof Element && event.target.closest("button, input, textarea, select, a")) {
+												event.preventDefault();
+												return;
+											}
+											rotationDrag.current = {
+												provider: id,
+												key: account.key
+											};
+											if (event.dataTransfer) {
+												event.dataTransfer.effectAllowed = "move";
+												event.dataTransfer.setData("text/plain", account.key);
+											}
+										},
+										onDragOver: (event) => {
+											const drag = rotationDrag.current;
+											if (!drag || drag.provider !== id || rotationSavingForProvider) return;
+											event.preventDefault();
+											if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+										},
+										onDrop: (event) => {
+											const drag = rotationDrag.current;
+											if (!drag || drag.provider !== id || rotationSavingForProvider) return;
+											event.preventDefault();
+											rotationDrag.current = null;
+											if (drag.key === account.key) return;
+											const next = moveAccountKeyTo(orderedKeys, drag.key, account.key);
+											if (next !== orderedKeys) editRotationDraft(id, { accountOrder: next });
+										},
+										onDragEnd: () => {
+											if (rotationDrag.current?.provider === id) rotationDrag.current = null;
+										},
 										children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 											style: styles$5.accountHeader,
 											children: [
+												orderedAccounts.length > 1 && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+													"aria-hidden": "true",
+													title: t("rotationDragHint"),
+													style: {
+														...styles$5.dragHandle,
+														...(rotationSavingForProvider ? { opacity: .35, cursor: "default" } : {})
+													},
+													children: "\u22EE\u22EE"
+												}),
 												/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
 													type: "button",
 													style: styles$5.starButton,
@@ -4998,6 +5303,36 @@ function SubscriptionsSection(props) {
 												/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
 													style: styles$5.accountName,
 													children: display
+												}),
+												orderedAccounts.length > 1 && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("span", {
+													style: styles$5.orderButtons,
+													children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+														type: "button",
+														style: {
+															...styles$5.orderButton,
+															...(accountIndex === 0 || rotationSavingForProvider ? { opacity: .35, cursor: "default" } : {})
+														},
+														disabled: accountIndex === 0 || rotationSavingForProvider,
+														"aria-label": t("rotationMoveUp", { account: display }),
+														onClick: () => {
+															const next = moveAccountKey(orderedKeys, account.key, -1);
+															if (next !== orderedKeys) editRotationDraft(id, { accountOrder: next });
+														},
+														children: "\u2191"
+													}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+														type: "button",
+														style: {
+															...styles$5.orderButton,
+															...(accountIndex === orderedAccounts.length - 1 || rotationSavingForProvider ? { opacity: .35, cursor: "default" } : {})
+														},
+														disabled: accountIndex === orderedAccounts.length - 1 || rotationSavingForProvider,
+														"aria-label": t("rotationMoveDown", { account: display }),
+														onClick: () => {
+															const next = moveAccountKey(orderedKeys, account.key, 1);
+															if (next !== orderedKeys) editRotationDraft(id, { accountOrder: next });
+														},
+														children: "\u2193"
+													})]
 												}),
 												account.plan !== void 0 && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
 													style: styles$5.usagePlan,
@@ -5270,6 +5605,94 @@ function SubscriptionsSection(props) {
 									bridgeBusy: agyBridgeBusy,
 									onBridgeChange: setAgyToolBridge,
 									t
+								}),
+								(rotationAllowed || accounts.length > 1) && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+									style: styles$5.rotationPanel,
+									"data-rotation-provider": id,
+									children: [
+										accounts.length > 1 && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
+											style: styles$5.statusLine,
+											children: t("rotationOrderHint")
+										}),
+										rotationAllowed && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+											style: styles$5.rotationLimits,
+											children: [
+												/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+													style: styles$5.rotationField,
+													children: [
+														/* @__PURE__ */ (0, react_jsx_runtime.jsx)("label", {
+															htmlFor: rotationAtId,
+															children: t("rotationAtLabel")
+														}),
+														/* @__PURE__ */ (0, react_jsx_runtime.jsx)("input", {
+															id: rotationAtId,
+															type: "text",
+															inputMode: "numeric",
+															value: rotationAtText,
+															disabled: rotationSavingForProvider,
+															"aria-invalid": rotationAtInvalid || void 0,
+															"aria-describedby": rotationAtInvalid ? rotationAtId + "-error " + rotationHintId : rotationHintId,
+															"data-rotation-limit": "at",
+															onChange: (event) => editRotationDraft(id, { rotationAtPercent: event.target.value })
+														}),
+														rotationAtInvalid && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("small", {
+															id: rotationAtId + "-error",
+															role: "alert",
+															children: t("rotationAtInvalid")
+														})
+													]
+												}),
+												/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+													style: styles$5.rotationField,
+													children: [
+														/* @__PURE__ */ (0, react_jsx_runtime.jsx)("label", {
+															htmlFor: rotationNextId,
+															children: t("rotationNextMaxLabel")
+														}),
+														/* @__PURE__ */ (0, react_jsx_runtime.jsx)("input", {
+															id: rotationNextId,
+															type: "text",
+															inputMode: "numeric",
+															value: rotationNextText,
+															disabled: rotationSavingForProvider,
+															"aria-invalid": rotationNextInvalid || void 0,
+															"aria-describedby": rotationNextInvalid ? rotationNextId + "-error " + rotationHintId : rotationHintId,
+															"data-rotation-limit": "next",
+															onChange: (event) => editRotationDraft(id, { rotationNextMaxPercent: event.target.value })
+														}),
+														rotationNextInvalid && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("small", {
+															id: rotationNextId + "-error",
+															role: "alert",
+															children: t("rotationNextInvalid")
+														})
+													]
+												})
+											]
+										}),
+										rotationAllowed && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
+											id: rotationHintId,
+											style: styles$5.statusLine,
+											children: t("rotationHint")
+										}),
+										rotationFeedbackForProvider && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
+											"data-rotation-feedback": rotationFeedbackForProvider.tone,
+											role: rotationFeedbackForProvider.tone === "error" ? "alert" : "status",
+											style: rotationFeedbackForProvider.tone === "error" ? styles$5.errorLine : styles$5.successLine,
+											children: rotationFeedbackForProvider.message
+										}),
+										/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+											style: styles$5.actions,
+											children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+												type: "button",
+												"data-rotation-save": "",
+												disabled: rotationSavingForProvider || !rotationDirty || rotationAtInvalid || rotationNextInvalid,
+												onClick: () => {
+													void saveRotationPreferences(id);
+												},
+												children: rotationSavingForProvider ? t("rotationSaving") : t(rotationAllowed ? "rotationSave" : "rotationSaveOrder")
+											})
+										})
+									]
 								})
 							]
 						})

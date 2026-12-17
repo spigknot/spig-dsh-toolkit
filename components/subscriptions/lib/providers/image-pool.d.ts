@@ -21,6 +21,8 @@ export declare class ImageAccountPool {
     private sticky;
     constructor(options?: {
         enabled?: boolean;
+        isEnabled?: (provider: ImageProvider) => boolean;
+        accountOrder?: (provider: ImageProvider) => string[] | undefined;
         onWarn?: (message: string) => void;
     });
     /** Login/logout clears cooling image members and stale session affinity. */

@@ -286,7 +286,7 @@ test('toggles merge into the stored provider document instead of replacing it', 
 	// `set` replaces the whole document; spreading the async `get` used to wipe
 	// the display name and visible models on the first toggle.
 	assert.doesNotMatch(bundle, /\.\.\.providerSettings\.get\(/u);
-	assert.match(bundle, /async patch\(provider, partial\) \{\s*await this\.set\(provider, \{\s*\.\.\.preferences\.get\(provider\),\s*\.\.\.partial/u);
+	assert.match(bundle, /async patch\(provider, partial\) \{\s*await this\.set\(provider, partial, true\)/u);
 	for (const endpoint of ['setAgyFix', 'setAgyPromptGuard', 'setAgyToolBridge', 'setCodexRotation', 'setCodexFast']) {
 		assert.match(bundle, new RegExp(`"${endpoint}",`, 'u'), `${endpoint} must be a registered endpoint`);
 	}
@@ -396,6 +396,32 @@ test('compaction lives in compaction-selector, never in Subscriptions or General
 	const generalClient = readFileSync(new URL('../src/client/general-configs-client.js', import.meta.url), 'utf8');
 	assert.doesNotMatch(generalClient, /spig-general\.compactionGet/u);
 	assert.doesNotMatch(generalClient, /subscriptions\.compactionModel|subscriptions\.setCompactionModel|subMethod/u);
+});
+
+test('per-provider rotation limits and account order survive restart and reject invalid settings', async (t) => {
+	const Standalone = loadStore(readFileSync(new URL('provider-settings.js', root), 'utf8')
+		.replace(/^import .*;\r?$/gmu, '').replace(/^export /gmu, ''));
+	for (const [label, Store] of [['bundle', BundleStore], ['standalone', Standalone]]) await t.test(label, async (t) => {
+		const dir = mkdtempSync(join(tmpdir(), 'rotation-settings-'));
+		t.after(() => rmSync(dir, { recursive: true, force: true }));
+		const file = join(dir, 'settings.json');
+		const store = new Store(file);
+		const settings = { rotationAllowed: true, rotationAtPercent: 82, rotationNextMaxPercent: 0, accountOrder: ['b', 'a'] };
+		await store.set('codex', settings);
+		await store.set('claude', { accountOrder: ['c', 'd'] });
+		assert.deepEqual(new Store(file).get('codex'), settings);
+		assert.deepEqual(new Store(file).get('claude'), { accountOrder: ['c', 'd'] });
+		await Promise.all([
+			store.patch('codex', { rotationAtPercent: 87 }),
+			store.patch('codex', { accountOrder: ['a', 'b'] }),
+		]);
+		assert.deepEqual(new Store(file).get('codex'), { ...settings, rotationAtPercent: 87, accountOrder: ['a', 'b'] });
+		for (const invalid of [{ accountOrder: ['a', 'a'] }, { accountOrder: [' '] }, { accountOrder: 'a' },
+			{ rotationAtPercent: 0 }, { rotationAtPercent: '90' }, { rotationAtPercent: 101 },
+			{ rotationNextMaxPercent: -1 }, { rotationNextMaxPercent: 50.5 }, { rotationNextMaxPercent: 101 }]) {
+			await assert.rejects(async () => store.set('codex', invalid), /accountOrder|Percent/);
+		}
+	});
 });
 
 test('standalone provider-settings.js does not drift from the bundled copy', () => {

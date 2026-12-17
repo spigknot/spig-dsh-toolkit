@@ -1,3 +1,4 @@
+import { orderedAccounts, rotationCandidates } from "./providers/pool-family.js";
 import { createCliAdapter } from "./antigravity-cli-adapter.js";
 import { createAcpTransport } from "./antigravity-acp-transport.js";
 import { installAdapterRecovery } from "./antigravity-cli-recovery.js";
@@ -1729,6 +1730,7 @@ const SUBSCRIPTIONS_AUTH_ENDPOINTS = [
 	"setCodexRotation",
 	"setCodexFast",
 	"setAccountRotation",
+	"setRotationPreferences",
 	"status",
 	"statusAccounts",
 	"servingAccount",
@@ -2116,6 +2118,19 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
 			await providerSettings.patch("codex", { fastAllowed: enabled });
 			return ok({ ok: true, fastAllowed: enabled });
 		}
+		case "setRotationPreferences": {
+			if (!providerSettings) throw new BadRequest("provider settings are unavailable");
+			const provider = readProvider(payload);
+			const { accountOrder, rotationAtPercent, rotationNextMaxPercent } = payload;
+			const { accounts } = await controller.statusAccounts(provider);
+			const keys = new Set(accounts.map(({ key }) => key));
+			if (!Array.isArray(accountOrder) || accountOrder.length !== keys.size || !accountOrder.every((key) => keys.delete(key))) throw new BadRequest("Accounts changed. Refresh and reorder the current accounts.");
+			const patch = { accountOrder };
+			if (rotationAtPercent !== void 0) patch.rotationAtPercent = rotationAtPercent;
+			if (rotationNextMaxPercent !== void 0) patch.rotationNextMaxPercent = rotationNextMaxPercent;
+			await providerSettings.patch(provider, patch);
+			return ok({ ok: true });
+		}
 		case "setAccountRotation": {
 			if (!providerSettings) throw new BadRequest("provider settings are unavailable");
 			const provider = readAccountRotationProvider(payload);
@@ -2134,6 +2149,7 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
 				const visibleModels = providerSettings?.visibleModels?.(provider);
 				return [provider, {
 					...status,
+					...providerSettings?.rotationStatus?.(provider, status.accounts),
 					...displayName ? { displayName } : {},
 					...visibleModels === void 0 ? {} : { visibleModels },
 					...provider === "codex" ? {
@@ -2166,6 +2182,7 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
 				const displayName = providerSettings?.displayName?.(provider);
 				return [provider, {
 					...status,
+					...providerSettings?.rotationStatus?.(provider, status.accounts),
 					...displayName ? { displayName } : {}
 				}];
 			})) });
@@ -8121,6 +8138,7 @@ var PoolAdapter = class extends LlmAdapter {
 				yield first.value;
 				for (let next = await iterator.next(); next.done !== true; next = await iterator.next()) yield next.value;
 			} finally {
+				if (this.options.rotationFor?.(member.provider)?.refreshAfterUse) this.options.usage.expire(member.provider, member.account);
 				try {
 					await iterator.return?.();
 				} catch {}
@@ -8149,6 +8167,14 @@ var PoolAdapter = class extends LlmAdapter {
 			const message = `pool "${poolId}": all currently usable accounts have exhausted subscription quota (>=100% in an applicable window) and have no remaining Codex credits. Request stopped. Wait for a quota reset, add credits, or refresh this account’s usage in Settings > Subscriptions after using a reset card. 订阅额度已耗尽且没有剩余 Codex credits，已停止请求。补充 credits 或使用重置卡后，请在设置 → 订阅中刷新对应账号的用量。`;
 			this.options.onWarn(message);
 			throw new LlmError(message, QUOTA_EXCEEDED_CODE);
+		}
+		const provider = members[0].provider;
+		const policy = members.every((member) => member.provider === provider) && this.options.rotationFor?.(provider);
+		if (policy) {
+			const current = sessionId === void 0 ? void 0 : this.servingAccount(provider, sessionId, poolId);
+			const candidates = rotationCandidates(members, quotas, current, policy);
+			if (!candidates.length) throw new LlmError("No available account meets the rotation limits. Review Settings > Subscriptions.", QUOTA_EXCEEDED_CODE);
+			return candidates;
 		}
 		const included = eligible.filter((member) => quotas.get(member)?.creditFunded !== true);
 		const creditFunded = eligible.filter((member) => quotas.get(member)?.creditFunded === true);
@@ -8502,9 +8528,11 @@ var ImageAccountPool = class {
 			throw new LlmError("image_generate: no image account is logged in", "MISSING_CREDENTIAL");
 		}
 		const pooling = this.options.enabled !== false && (this.options.isEnabled?.(provider) ?? true);
-		const members = (pooling ? accounts : accounts.slice(0, 1)).map((entry) => entry.key);
+		const order = pooling ? this.options.accountOrder?.(provider) : void 0;
+		const members = (pooling ? orderedAccounts(accounts, order) : accounts.slice(0, 1)).map((entry) => entry.key);
 		const sticky = pooling && owner !== void 0 ? this.sticky.get(owner)?.get(provider) : void 0;
-		const ordered = sticky !== void 0 && members.includes(sticky) ? [sticky, ...members.filter((key) => key !== sticky)] : members;
+		const start = members.indexOf(sticky);
+		const ordered = start < 0 ? members : order?.length ? [...members.slice(start), ...members.slice(0, start)] : [sticky, ...members.filter((key) => key !== sticky)];
 		let lastError;
 		for (const account of ordered) {
 			signal.throwIfAborted();
@@ -8727,9 +8755,10 @@ var PoolUsageTracker = class {
 			...degraded,
 			available: false,
 			urgency: 0,
+			usedPercent: previous.usedPercent,
 			creditFunded: true
 		};
-		return degraded;
+		return degraded.available && previous?.usedPercent !== void 0 ? { ...degraded, usedPercent: previous.usedPercent } : degraded;
 	}
 	/**
 	* Same cache as {@link quotaFor}, for direct display (the Settings page):
@@ -8847,7 +8876,9 @@ var PoolUsageTracker = class {
 		const windows = (entry.snapshot.windows ?? []).filter((window) => window.enforcement !== 'soft' && window.enforcement !== 'none' && windowApplies(window, member.model, member.provider));
 		let available = true;
 		let urgency = 0;
+		let usedPercent;
 		for (const window of windows) {
+			if (Number.isFinite(window.usedPercent)) usedPercent = Math.max(usedPercent ?? 0, window.usedPercent);
 			if (window.usedPercent >= QUOTA_FULL_PERCENT) available = false;
 			urgency = Math.max(urgency, normalized ? normalizedWindowUrgency(window, Date.now()) : windowUrgency(window));
 		}
@@ -8855,6 +8886,7 @@ var PoolUsageTracker = class {
 		const creditFunded = windowExhausted && codexCreditsFunded(entry.snapshot, member.provider);
 		const exhausted = windowExhausted && !creditFunded;
 		return {
+			usedPercent,
 			available: available && !creditFunded,
 			urgency: creditFunded ? 0 : urgency,
 			fetchedAt: entry.at,
@@ -13183,6 +13215,16 @@ function validatePreferences(provider, input) {
 		if (typeof raw.fastAllowed !== "boolean") throw new Error("fastAllowed must be a boolean");
 		result.fastAllowed = raw.fastAllowed;
 	}
+	if (raw.accountOrder !== void 0) {
+		const order = raw.accountOrder;
+		if (!Array.isArray(order) || order.some((key) => typeof key !== "string" || !key.trim()) || new Set(order).size !== order.length) throw new Error("accountOrder must contain unique account keys");
+		result.accountOrder = [...order];
+	}
+	for (const [field, min] of [["rotationAtPercent", 1], ["rotationNextMaxPercent", 0]]) {
+		if (raw[field] === void 0) continue;
+		if (!Number.isInteger(raw[field]) || raw[field] < min || raw[field] > 100) throw new Error(`${field} must be an integer from ${min} to 100`);
+		result[field] = raw[field];
+	}
 	if (raw.rotationAllowed !== void 0) {
 		if (provider !== "codex" && provider !== "commandcode" && provider !== "opencode" && provider !== "opengateway") throw new Error("rotationAllowed is currently supported only for Codex, CommandCode, OpenCode and OpenGateway");
 		if (typeof raw.rotationAllowed !== "boolean") throw new Error("rotationAllowed must be a boolean");
@@ -13352,10 +13394,14 @@ var ProviderSettingsStore = class {
 		}
 		return enabled;
 	}
-	set(provider, input) {
-		const preferences = validatePreferences(provider, input);
+	patch(provider, changes) {
+		return this.set(provider, changes, true);
+	}
+	set(provider, input, merge = false) {
+		const validated = validatePreferences(provider, input);
 		const run = this.writes.then(async () => {
 			const next = structuredClone(this.current);
+			const preferences = merge ? { ...next.providers[provider], ...validated } : validated;
 			const before = next.providers[provider]?.tools ?? {};
 			next.providers[provider] = preferences;
 			if (PROVIDER_TOOLS[provider].some((tool) => before[tool] !== false !== (preferences.tools?.[tool] !== false))) next.toolHistory.push({
@@ -14246,9 +14292,20 @@ function apply(ctx, config) {
 	let poolHealth;
 	let poolUsage;
 	let poolAdapter;
+	const rotationFor = (provider) => {
+		const { accountOrder, rotationAllowed, rotationAtPercent, rotationNextMaxPercent } = preferences.get(provider);
+		if (!rotationAllowed && !accountOrder?.length) return;
+		return {
+			accountOrder,
+			rotationAtPercent: rotationAtPercent ?? QUOTA_FULL_PERCENT,
+			rotationNextMaxPercent: rotationNextMaxPercent ?? QUOTA_FULL_PERCENT,
+			refreshAfterUse: rotationAllowed === true
+		};
+	};
 	const imagePool = new ImageAccountPool({
 		enabled: config.pool?.enabled !== false && (config.pool?.autoAccounts ?? config.pool?.autoFamilies ?? true),
 		isEnabled: (provider) => provider !== "codex" || preferences.codexRotationAllowed(),
+		accountOrder: (provider) => preferences.get(provider).accountOrder,
 		onWarn
 	});
 	const catalogChanged = () => {
@@ -14818,6 +14875,7 @@ function apply(ctx, config) {
 			health: poolHealth,
 			usage: poolUsage,
 			strategy: poolConfig?.strategy ?? "quota_aware",
+			rotationFor,
 			switchMargin: poolConfig?.switchMargin ?? 2,
 			defaultAccount: (provider) => accountTokens.get(provider)?.defaultAccount() ?? Promise.resolve(void 0),
 			resolveAccount: (provider, account) => accountTokens.get(provider)?.resolveAccount(account) ?? Promise.resolve(account),
@@ -14956,14 +15014,20 @@ function apply(ctx, config) {
 		codexFastAllowed: () => preferences.codexFastAllowed(),
 		codexRotationAllowed: () => preferences.codexRotationAllowed(),
 		rotationAllowedFor: (provider) => preferences.rotationAllowedFor(provider),
+		rotationStatus(provider, accounts) {
+			const { accountOrder, rotationAtPercent, rotationNextMaxPercent } = preferences.get(provider);
+			return {
+				accounts: orderedAccounts(accounts, accountOrder),
+				rotationAtPercent: rotationAtPercent ?? QUOTA_FULL_PERCENT,
+				rotationNextMaxPercent: rotationNextMaxPercent ?? QUOTA_FULL_PERCENT,
+				rotationAllowed: preferences.rotationAllowedFor(provider)
+			};
+		},
 		servingAccount: (provider, sessionId, model) => (provider !== "codex" && !Object.hasOwn(LLM_ROUTE_FOR, provider)) || preferences.rotationAllowedFor(provider)
 			? poolAdapter?.servingAccount(provider, sessionId, model) : void 0,
 		/** Merge one toggle into the stored provider document (`set` replaces it whole). */
 		async patch(provider, partial) {
-			await this.set(provider, {
-				...preferences.get(provider),
-				...partial
-			});
+			await this.set(provider, partial, true);
 		},
 		async get(provider, force) {
 			await loadModelDefaults();
@@ -15032,7 +15096,7 @@ function apply(ctx, config) {
 				})
 			};
 		},
-		async set(provider, settings) {
+		async set(provider, settings, merge = false) {
 			if (!adapters.has(provider)) throw new BadRequest(`provider ${provider} is not configured`);
 			let validated;
 			try {
@@ -15040,7 +15104,8 @@ function apply(ctx, config) {
 			} catch (error) {
 				throw new BadRequest(error instanceof Error ? error.message : String(error));
 			}
-			await preferences.set(provider, validated);
+			if (merge) await preferences.patch(provider, validated);
+			else await preferences.set(provider, validated);
 			poolAdapter?.invalidate();
 			for (const [route, handle] of handles) handle.replace([route]);
 		}

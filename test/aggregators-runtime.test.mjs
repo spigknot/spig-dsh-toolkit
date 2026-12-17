@@ -52,13 +52,14 @@ if (executable) {
     });
 
     const inferences = [];
+    let linkedSpend = 70;
     globalThis.fetch = async (input, init = {}) => {
       const url = String(typeof input === 'string' ? input : input.url);
       const auth = init.headers?.Authorization ?? init.headers?.authorization ?? '';
       const key = String(auth).replace(/^Bearer\s+/u, '');
       if (url.startsWith('https://apis.opengateway.ai/v1/')) {
         assert.ok(['fixture-og', 'fixture-og-manual'].includes(key));
-        if (url.endsWith('/credits')) return Response.json({ object: 'credits', currency: 'USD', available_balance: 2.35, model_credits: [], key: { status: 'active', spending_limit: null } });
+        if (url.endsWith('/credits')) return Response.json({ object: 'credits', currency: 'USD', available_balance: 2.35, model_credits: [], key: { status: 'active', spending_limit: { enforcement: 'hard', daily: { spent: key === 'fixture-og' ? linkedSpend : 40, limit: 100 } } } });
         if (url.endsWith('/models')) return Response.json({ data: [{ id: 'deepseek/demo', status: 'active', endpoints: ['chat_completions'], modalities: { input: ['text'], output: ['text'] }, context_window: 64000, reasoning: { supported_efforts: null, default_effort: 'high' } },
           { id: 'amazon/demo', endpoints: ['chat_completions'], reasoning: { supported_efforts: null, default_effort: 'high' } },
           { id: 'explicit/demo', endpoints: ['chat_completions'], reasoning: { supported_efforts: ['high'], default_effort: 'high' } }] });
@@ -310,6 +311,19 @@ if (executable) {
       assert.deepEqual(await efforts('deepseek/demo'), ['high']);
       await rpc('setAccountRotation', { value: true });
       assert.equal((await rpc('status')).providers.opengateway.rotationAllowed, true);
+      const accountOrder = accounts.map(a => a.key);
+      await rpc('setRotationPreferences', { accountOrder, rotationAtPercent: 80, rotationNextMaxPercent: 40 });
+      for (const method of ['statusAccounts', 'status']) {
+        const saved = (await rpc(method)).providers.opengateway;
+        assert.deepEqual(saved.accounts.map(a => a.key), accountOrder);
+        assert.equal(saved.accounts[1].isDefault, true, 'order does not change the direct login');
+        assert.equal(saved.rotationAtPercent, 80);
+        assert.equal(saved.rotationNextMaxPercent, 40);
+      }
+      assert.equal((await rpc('status')).providers.opengateway.rotationAllowed, true);
+      assert.equal((await streamFull('spig-opengateway', 'deepseek/demo')).text, 'linked', 'saved first account wins over default and urgency');
+      linkedSpend = 80;
+      assert.equal((await streamFull('spig-opengateway', 'deepseek/demo')).text, 'manual', 'switch at 80% to the next account with exactly 40% used');
       await rpc('logout', { account: accounts[1].key });
       assert.equal(records.size, 0);
       await rpc('logout', { account: accounts[0].key });
