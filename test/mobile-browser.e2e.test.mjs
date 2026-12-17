@@ -43,11 +43,74 @@ function buildPage() {
   for (const [id, pkg, stem] of [['react', 'react', 'react'], ['react/jsx-runtime', 'react', 'react-jsx-runtime'], ['scheduler', 'scheduler', 'scheduler'], ['react-dom', 'react-dom', 'react-dom'], ['react-dom/client', 'react-dom', 'react-dom-client']]) {
     scripts.push(script(`modules[${JSON.stringify(id)}] = (()=>{const exports={}; const module={exports};\n${readFileSync(join(pin, pkg, 'cjs', stem + '.production.js'), 'utf8')}\nreturn module.exports;})();`));
   }
-  scripts.push(script(source('../lib/client.js')));
+  // Expose the shipped slider and its stylesheet only in this offline page.
+  scripts.push(script(source('../lib/client.js').replace('const toolkitExports = createToolkitClient(', `
+    const sliderFactory = TOOLKIT_CLIENT_FACTORIES['thinking-provider'];
+    window.mountTestSlider = () => sliderFactory(require).Slider;
+    const toolkitExports = createToolkitClient(`).replace('exports.Slider = Slider;', `
+    mountThinkingStyle(tagId, css);
+    exports.Slider = Slider;`)));
   scripts.push(script(source('./fixtures/mobile-browser/harness.js')));
   return '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
     + '<meta http-equiv="Content-Security-Policy" content="connect-src \'none\'">'
     + SHELL_HTML + scripts.join('\n');
+}
+
+// Two adjacent hidden options produce "5Step" in textContent. Without the
+// official stats row the legacy detector must not style the picker as metrics.
+async function reasoningProbe() {
+  const stack = document.createElement('div');
+  stack.className = 'probe_composerStack';
+  stack.innerHTML = `<div class="probe_card" data-composer-card style="position:fixed!important;inset:auto 16px 50px;width:auto!important;z-index:5000">
+    <div data-composer-input>Sample</div><div class="probe_row" style="display:flex;position:relative">
+    <div class="probe_tools" style="display:flex;width:105px"></div><div class="probe_trailing" style="display:flex;min-width:0">
+    <div class="probe_standardControls" data-slot="conversation.input.model" style="display:flex"></div>
+    <button class="probe_primary">↑</button></div></div></div>`;
+  document.querySelector('#frame [data-phase]').prepend(stack);
+  const get = selector => stack.querySelector(selector);
+  const root = modules['react-dom/client'].createRoot(get('[data-slot]'));
+  const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  const efforts = ['Low', 'Medium', 'High'].map(name => ({ id: name.toLowerCase(), name }));
+  const models = ['Flash', 'Flash Eco', 'LongCat-2.5', 'Step 5'].map((name, i) => ({
+    id: String(i), name, reasoning: { efforts: i === 1 ? efforts.slice(-1) : efforts, defaultEffort: 'high' },
+  }));
+  let state = { current: { provider: 'og', model: '0' }, status: 'ready', groups: [{ id: 'og', name: 'OG', models }] };
+  const listeners = new Set();
+  const directory = { getSnapshot: () => state, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } };
+  const select = async current => { state = { ...state, current }; listeners.forEach(fn => fn()); };
+  const t = key => ({ seatModelLabel: 'Model', seatReasoningLabel: 'Reasoning level' }[key] ?? key);
+  root.render(modules.react.createElement(window.mountTestSlider(), { directory, select, t, load: async () => {} }));
+  await settle();
+  get('[data-seat-trigger]').click();
+  await settle();
+  const measure = () => ({
+    model: state.current.model, width: get('[data-seat-input]').getBoundingClientRect().width,
+    direction: getComputedStyle(get('[data-seat-panel]')).flexDirection,
+    marked: !!get('[data-mobile-nav="stats"]'),
+  });
+  const opened = measure();
+  for (const index of [1, 0]) {
+    get('[aria-haspopup="listbox"]').click();
+    await settle();
+    stack.querySelectorAll('[role="option"]')[index].click();
+    await settle();
+    if (state.current.model !== String(index)) throw Error('model did not change');
+  }
+  const switched = measure();
+  // A marker left by an older client must not survive a new reconciliation.
+  get('[data-seat-root]').dataset.mobileNav = 'stats';
+  stack.insertAdjacentHTML('beforeend', '<div class="metrics_root">4 turns</div>');
+  await settle();
+  const recovered = get('.metrics_root').dataset.mobileNav === 'stats' && !get('[data-seat-root]').dataset.mobileNav;
+  const rect = get('[data-seat-input]').getBoundingClientRect();
+  window.finishReasoningProbe = async () => {
+    await settle();
+    const effort = state.current.reasoningEffort;
+    root.unmount();
+    stack.remove();
+    return effort;
+  };
+  return { opened, switched, recovered, x: rect.left + 12, y: rect.top + rect.height / 2 };
 }
 
 // Run inside the existing, offline browser target with the mounted bundle.
@@ -372,6 +435,17 @@ test('Mobile client behaves per viewport in headless Chrome (desktop/phone/table
     let c = await headerCheck();
     assertHeaderCheck(c, '390x844/coarse (pointer flip)');
     assert.equal(c.focusPatched, true, `390 coarse after flip: focus guard re-armed by pointer alone (mobileMq=${c.mobileMq} touchMq=${c.touchMq})`);
+
+    const slider = await evaluate2(`(${reasoningProbe.toString()})().catch(error => ({ error: error.stack }))`);
+    assert.ok(!slider.error, slider.error);
+    for (const check of [slider.opened, slider.switched]) {
+      assert.ok(!check.marked && check.direction === 'column' && check.width > 200, JSON.stringify(slider));
+      assert.equal(check.model, '0');
+    }
+    assert.equal(slider.recovered, true, 'release stale seat marker and find legacy metrics');
+    await send2('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: slider.x, y: slider.y }] });
+    await send2('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    assert.equal(await evaluate2('window.finishReasoningProbe()'), 'low', 'touch selects Low after switching models');
 
     for (const width of [390, 320, 344, 360, 375, 383, 384, 412, 424, 430, 480, 540, 767]) {
       await send2('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: false });
