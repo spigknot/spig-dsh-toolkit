@@ -50,14 +50,18 @@ export function openGatewayAccounts(ctx, fetchFn) {
     if (!service) throw new Error('OpenGateway requires the DSH credential service');
     return service;
   };
-  const modelKey = async (route) => {
+  const modelProfile = (route) => {
     const rows = ctx.get('settings')?.describe({ redactSecrets: true }) ?? [];
     const providers = rows.find(row => row.ns === 'llm-pi-ai' || row.ns === 'include:llm-pi-ai')?.value?.providers;
     const matches = Object.entries(providers ?? {}).filter(([id, config]) =>
       (route === undefined || id === route) && typeof config?.baseURL === 'string'
       && config.baseURL.replace(/\/$/, '') === OPENGATEWAY_API_BASE && /^[A-Za-z_][A-Za-z_0-9]*$/.test(config.apiKeyEnv ?? ''));
-    if (matches.length !== 1) throw new Error('Expected one OpenGateway provider with an API key in Settings → Models. Alternatively, use a manual API key.');
-    const [id, profile] = matches[0];
+    return matches.length === 1 ? matches[0] : undefined;
+  };
+  const modelKey = async (route) => {
+    const match = modelProfile(route);
+    if (!match) throw new Error('Expected one OpenGateway provider with an API key in Settings → Models. Alternatively, use a manual API key.');
+    const [id, profile] = match;
     const key = (await credentials().resolve(profile.apiKeyEnv))?.value?.trim();
     if (!key) throw new Error('Configure the OpenGateway API key in Settings → Models first.');
     return { id, key };
@@ -68,6 +72,11 @@ export function openGatewayAccounts(ctx, fetchFn) {
   const owned = id => /^og-[a-f0-9]{24}$/.test(id);
   const record = id => `spig-dsh-toolkit/${id}`;
   return {
+    reasoningEfforts(route, model) {
+      if (!route) return;
+      const models = modelProfile(route)?.[1].models;
+      if (Array.isArray(models)) return models.find(row => row?.id === model)?.reasoningEfforts;
+    },
     async link(signal) {
       const { id, key } = await modelKey();
       await fetchOpenGatewayUsage({ accessToken: key }, fetchFn, signal);

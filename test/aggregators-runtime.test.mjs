@@ -54,8 +54,13 @@ if (executable) {
       if (url.startsWith('https://apis.opengateway.ai/v1/')) {
         assert.ok(['fixture-og', 'fixture-og-manual'].includes(key));
         if (url.endsWith('/credits')) return Response.json({ object: 'credits', currency: 'USD', available_balance: 2.35, model_credits: [], key: { status: 'active', spending_limit: null } });
-        if (url.endsWith('/models')) return Response.json({ data: [{ id: 'deepseek/demo', status: 'active', endpoints: ['chat_completions'], modalities: { input: ['text'], output: ['text'] }, context_window: 64000 }] });
-        if (url.endsWith('/chat/completions')) return sse([delta(key === 'fixture-og' ? 'linked' : 'manual'), done()]);
+        if (url.endsWith('/models')) return Response.json({ data: [{ id: 'deepseek/demo', status: 'active', endpoints: ['chat_completions'], modalities: { input: ['text'], output: ['text'] }, context_window: 64000, reasoning: { supported_efforts: null, default_effort: 'high' } },
+          { id: 'amazon/demo', endpoints: ['chat_completions'], reasoning: { supported_efforts: null, default_effort: 'high' } },
+          { id: 'explicit/demo', endpoints: ['chat_completions'], reasoning: { supported_efforts: ['high'], default_effort: 'high' } }] });
+        if (url.endsWith('/chat/completions')) {
+          ogBodies.push(JSON.parse(init.body));
+          return sse([delta(key === 'fixture-og' ? 'linked' : 'manual'), done()]);
+        }
       }
       if (url === 'https://auth.meta.com/oidc/device/authorization/') {
         return Response.json({ device_code: 'fixture-device', user_code: 'TEST-CODE', verification_uri: 'https://auth.meta.com/device', interval: 0.01, expires_in: 60 });
@@ -128,7 +133,11 @@ if (executable) {
     const fibers = [];
     t.after(async () => { for (const f of fibers.reverse()) { try { await f.dispose(); } catch {} } });
     const records = new Map();
-    ctx.reflect.provide('settings', { describe: () => [{ ns: 'llm-pi-ai', value: { providers: { gateway: { baseURL: 'https://apis.opengateway.ai/v1', apiKeyEnv: 'OG_FIXTURE' } } } }] });
+    ctx.reflect.provide('settings', { describe: () => [{ ns: 'llm-pi-ai', value: { providers: { gateway: { baseURL: 'https://apis.opengateway.ai/v1', apiKeyEnv: 'OG_FIXTURE', models: [
+      { id: 'deepseek/demo', reasoningEfforts: { off: null, low: 'low', high: 'high', max: 'max' } },
+      { id: 'amazon/demo', reasoningEfforts: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'ultra' } },
+      { id: 'explicit/demo', reasoningEfforts: { low: 'low', high: 'high' } },
+    ] } } } }] });
     ctx.reflect.provide('credentials', {
       async resolve(ref) { assert.equal(ref, 'OG_FIXTURE'); return { value: 'fixture-og' }; },
       async readRecord(id) { return records.get(id); },
@@ -220,8 +229,9 @@ if (executable) {
     assert.equal(opcQuota.supported, true);
     assert.deepEqual(opcQuota.windows.map((w) => w.kind).sort(), ['session', 'weekly']);
 
-    const streamFull = async (route, model) => {
-      const prepared = await ctx.llm.prepareCall({ provider: route, model });
+    const ogBodies = [];
+    const streamFull = async (route, model, reasoningEffort) => {
+      const prepared = await ctx.llm.prepareCall({ provider: route, model, reasoningEffort });
       let text = '';
       let finish;
       for await (const chunk of prepared.stream({ ...prepared.config, sessionId: 'fixture', messages: [{ role: 'user', content: [{ type: 'text', text: 'ping' }] }] })) {
@@ -242,9 +252,19 @@ if (executable) {
       assert.equal(accounts[0].modelsRoute, 'gateway');
       assert.equal(accounts[1].modelsRoute, undefined);
       assert.equal((await rpc('usage', { account: accounts[0].key })).credits.balance, '2.35');
-      assert.equal((await streamFull('spig-opengateway', 'deepseek/demo')).text, 'linked');
+      const efforts = async model => (await ctx.llm.resolveModelInfo('spig-opengateway', model)).reasoning.efforts.map(e => e.id);
+      assert.deepEqual(await efforts('deepseek/demo'), ['off', 'low', 'high', 'max']);
+      assert.deepEqual(await efforts('amazon/demo'), ['low', 'medium', 'high', 'xhigh', 'max']);
+      assert.deepEqual(await efforts('explicit/demo'), ['high']);
+      assert.equal((await streamFull('spig-opengateway', 'deepseek/demo', 'low')).text, 'linked');
+      assert.equal(ogBodies.at(-1).reasoning_effort, 'low');
+      await streamFull('spig-opengateway', 'amazon/demo', 'max');
+      assert.equal(ogBodies.at(-1).reasoning_effort, 'ultra');
+      await streamFull('spig-opengateway', 'deepseek/demo', 'off');
+      assert.ok(!Object.hasOwn(ogBodies.at(-1), 'reasoning_effort'));
       await rpc('setDefault', { account: accounts[1].key });
       assert.equal((await streamFull('spig-opengateway', 'deepseek/demo')).text, 'manual');
+      assert.deepEqual(await efforts('deepseek/demo'), ['high']);
       await rpc('setAccountRotation', { value: true });
       assert.equal((await rpc('status')).providers.opengateway.rotationAllowed, true);
       await rpc('logout', { account: accounts[1].key });

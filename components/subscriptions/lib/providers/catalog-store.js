@@ -137,6 +137,7 @@ function sanitizeModel(value) {
         ...fastTier === undefined ? {} : { fastTier },
         ...catalogView === undefined ? {} : { catalogView },
         ...aggregatorWire === undefined ? {} : { aggregatorWire },
+        ...raw.explicitGatewayEfforts === true ? { explicitGatewayEfforts: true } : {},
         ...copilotWire === undefined ? {} : { copilotWire: copilotWire },
         ...copilotResponses === undefined ? {} : { copilotResponses },
         ...inputModalities === undefined ? {} : { inputModalities: [...inputModalities] },
