@@ -11,6 +11,7 @@
 function createMobileClient(require) {
   const MOBILE_SWAP_RESTORE_MS = 10_000;
   const MOBILE_STYLE_PLUGIN = "spig-dsh-toolkit-mobile";
+  const MOBILE_STYLE_PROPS_ID = "spig-dsh-toolkit/mobile-properties.css";
   const MOBILE_STYLE_CSS_ID = "spig-dsh-toolkit/mobile.css";
   const MOBILE_CSS = [
     MOBILE_STYLE_BASE,
@@ -89,9 +90,18 @@ function createMobileClient(require) {
       // 2. Inject mobile stylesheet in strict base -> layout -> compat -> misc order.
       ctx.effect(() => {
         if (typeof document === "undefined" || !document.head) return () => {};
-        for (const stale of document.querySelectorAll(`style[data-plugin-css="${MOBILE_STYLE_CSS_ID}"]`)) {
+        for (const stale of document.querySelectorAll(`style[data-plugin-css="${MOBILE_STYLE_PROPS_ID}"], style[data-plugin-css="${MOBILE_STYLE_CSS_ID}"]`)) {
           if (!activeStyleTags.has(stale)) stale.remove();
         }
+        // Keep @property declarations in a dedicated static stylesheet,
+        // isolated from the @media (max-height) rules in MOBILE_CSS: Blink
+        // then does not rebuild the global property registry on keyboard
+        // viewport changes.
+        const propsTag = document.createElement("style");
+        propsTag.dataset.plugin = MOBILE_STYLE_PLUGIN;
+        propsTag.dataset.pluginCss = MOBILE_STYLE_PROPS_ID;
+        propsTag.textContent = typeof MOBILE_STYLE_PROPERTIES === "string" ? MOBILE_STYLE_PROPERTIES : "";
+        document.head.appendChild(propsTag);
         const tag = document.createElement("style");
         tag.dataset.plugin = MOBILE_STYLE_PLUGIN;
         tag.dataset.pluginCss = MOBILE_STYLE_CSS_ID;
@@ -107,6 +117,7 @@ function createMobileClient(require) {
           scrollPreserver.remember();
           activeStyleTags.delete(tag);
           tag.remove();
+          propsTag.remove();
           if (activeStyleTags.size === 0 && typeof clearComponentsFallbackNotice === "function") {
             clearComponentsFallbackNotice();
           }

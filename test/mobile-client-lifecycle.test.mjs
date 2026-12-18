@@ -247,7 +247,8 @@ describe('Mobile client — toolkit-client lifecycle & coexistence', () => {
       { id: 'general-configs', enabled: true, active: true },
     ];
     await controller.refresh();
-    assert.equal(dom.styles.filter((s) => s.dataset.plugin === 'spig-dsh-toolkit-mobile').length, 1);
+    assert.deepEqual(dom.styles.filter(s => s.dataset.plugin === 'spig-dsh-toolkit-mobile').map(s => s.dataset.pluginCss),
+      ['spig-dsh-toolkit/mobile-properties.css', 'spig-dsh-toolkit/mobile.css']);
     assert.equal(registeredLocales.has('spigToolkit.mobile'), true);
     assert.deepEqual(Object.keys(registeredLocales.get('spigToolkit.mobile')), ['en']);
     assert.equal(registeredSlots.has('conversation.session.header.actions:mobile-nav-toggle'), true);
@@ -273,7 +274,8 @@ describe('Mobile client — toolkit-client lifecycle & coexistence', () => {
       { id: 'general-configs', enabled: false, active: false },
     ];
     await controller.refresh();
-    assert.equal(dom.styles.filter((s) => s.dataset.plugin === 'spig-dsh-toolkit-mobile').length, 1);
+    assert.deepEqual(dom.styles.filter(s => s.dataset.plugin === 'spig-dsh-toolkit-mobile').map(s => s.dataset.pluginCss),
+      ['spig-dsh-toolkit/mobile-properties.css', 'spig-dsh-toolkit/mobile.css']);
     assert.equal(registeredLocales.has('spigToolkit.mobile'), true);
 
     // 5. Turn Mobile OFF again (2nd time)

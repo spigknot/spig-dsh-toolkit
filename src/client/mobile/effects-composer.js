@@ -2529,6 +2529,7 @@ function installQuestionFullscreen(ctx, reconciler){
       const host = getFrame()
       if (host !== null && host.hasAttribute(QUESTION_FULL_MARKER)) host.removeAttribute(QUESTION_FULL_MARKER)
       published?.style.removeProperty(QUESTION_RESERVE_VAR)
+      published?.style.removeProperty(QUESTION_VISIBLE_VH_VAR)
       published = null
       reserveText = ''
       syncButton()
@@ -2609,8 +2610,21 @@ function installQuestionFullscreen(ctx, reconciler){
       const nextReserve = `${Math.round(band.reservePx)}px`
       if (published !== card) {
         published?.style.removeProperty(QUESTION_RESERVE_VAR)
+        published?.style.removeProperty(QUESTION_VISIBLE_VH_VAR)
         published = card
         reserveText = ''
+      }
+      // This card frame is the direct consumer that defines the band; the
+      // registered property does not inherit from <html>, so write it here
+      // before arming the fullscreen marker. A missing root value also clears
+      // any stale inline value (fail-open: the CSS band becomes invalid).
+      if (Number.isFinite(visible)) {
+        const visibleCss = `${visible}px`
+        if (card.style.getPropertyValue(QUESTION_VISIBLE_VH_VAR) !== visibleCss) {
+          card.style.setProperty(QUESTION_VISIBLE_VH_VAR, visibleCss)
+        }
+      } else if (card.style.getPropertyValue(QUESTION_VISIBLE_VH_VAR) !== '') {
+        card.style.removeProperty(QUESTION_VISIBLE_VH_VAR)
       }
       if (reserveText !== nextReserve) {
         reserveText = nextReserve

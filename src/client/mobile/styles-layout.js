@@ -20,7 +20,14 @@ const MOBILE_STYLE_LAYOUT = `
     height: 100% !important;
     overflow: hidden !important;
     overscroll-behavior: none !important;
-
+  }
+  /* Keep html background unset/transparent so CSS Canvas Background Propagation
+     (CSS Backgrounds & Borders §2.11.2) propagates body's --dsw-alias-bg-base
+     (which DSH declares on body / body[data-ds-dark-theme], never on html/:root).
+     Setting background: var(--dsw-alias-bg-base, #fff) on html resolved to #fff
+     in dark/custom/wallpaper themes and painted a white canvas during WebView
+     adjustResize. */
+  body {
     background: var(--dsw-alias-bg-base, #fff) !important;
   }
   html [data-mobile-nav="frame"] {

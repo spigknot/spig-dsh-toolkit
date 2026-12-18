@@ -5,6 +5,21 @@
 // comments that describe them; every safe-area inset call wrapped in its
 // --dsha-safe-area-inset var (env fallback kept, already-wrapped calls left
 // untouched, no double wrapping). All other rules preserved faithfully.
+/* Height-only Blink isolation: register the visible-band property in this
+   static sheet, which contains no @media rules. Blink rebuilds a stylesheet's
+   rule set (and the property registry) when a media query in the same sheet
+   changes, so keeping @property out of the @media (max-height) sheets avoids
+   a full-document style invalidation on every keyboard resize. Universal
+   syntax omits initial-value on purpose: the property's initial value stays
+   guaranteed-invalid, preserving the existing var(..., 100%) fallback until
+   an inline value is published. */
+const MOBILE_STYLE_PROPERTIES = `
+@property --dsha-mobile-visible-vh {
+  syntax: "*";
+  inherits: false;
+}
+`;
+
 const MOBILE_STYLE_BASE = `
 /* ---------- base control styles (rendered at any width, hidden where unused) ---------- */
 

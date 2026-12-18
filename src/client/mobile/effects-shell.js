@@ -220,6 +220,28 @@ const VIEWPORT_META_CONTENT = 'width=device-width, initial-scale=1, viewport-fit
 /** CSS custom property carrying the keyboard-less viewport height (px). */
 const STABLE_VIEWPORT_VAR = '--dsh-web-mobile-vh';
 
+/** Visible-band height consumed directly by the frame and the question card.
+ *  Registered non-inherited in MOBILE_STYLE_PROPERTIES, so writers must target
+ *  those DOM consumers rather than relying on inheritance from <html>. */
+const VISIBLE_BAND_VAR = '--dsha-mobile-visible-vh';
+
+/** Copy the root-published band to the frame's own inline style. The frame is
+ *  a direct consumer once the property is registered non-inherited, so a
+ *  replacement frame cannot rely on inheritance from <html>. */
+function syncVisibleBandFrame(frame) {
+  if (frame === null || frame === undefined || !frame.style) return;
+  const value = document.documentElement.style.getPropertyValue(VISIBLE_BAND_VAR);
+  if (value === '') {
+    if (frame.style.getPropertyValue(VISIBLE_BAND_VAR) !== '') {
+      frame.style.removeProperty(VISIBLE_BAND_VAR);
+    }
+    return;
+  }
+  if (frame.style.getPropertyValue(VISIBLE_BAND_VAR) !== value) {
+    frame.style.setProperty(VISIBLE_BAND_VAR, value);
+  }
+}
+
 /** The current viewport meta element, or null. */
 function viewportMetaFind() {
   return document.querySelector('meta[name="viewport"]');
@@ -281,8 +303,23 @@ function syncStableViewportHeight() {
   let pendingVisible = '';
   let pendingVisibleFrames = 0;
   let pendingVisibleFrame = 0;
+  let publishedFrame = null;
+  const resolveFrame = () => {
+    const frame = typeof getFrame === 'function'
+      ? getFrame()
+      : document.querySelector('[data-mobile-nav="frame"]');
+    if (frame !== publishedFrame) {
+      // The frame was replaced or detached: do not leave an orphaned inline
+      // height on the old consumer.
+      if (publishedFrame !== null) publishedFrame.style.removeProperty(VISIBLE_BAND_VAR);
+      publishedFrame = frame;
+    }
+    return frame;
+  };
   const publishVisible = (value) => {
-    root.style.setProperty('--dsha-mobile-visible-vh', value);
+    root.style.setProperty(VISIBLE_BAND_VAR, value);
+    const frame = resolveFrame();
+    if (frame !== null) frame.style.setProperty(VISIBLE_BAND_VAR, value);
     document.dispatchEvent(new CustomEvent(VISIBLE_BAND_EVENT));
   };
   const syncStableViewport = () => {
@@ -295,8 +332,10 @@ function syncStableViewportHeight() {
     const atRest = pendingVisibleFrames >= 2;
     pendingVisibleFrames = visibleValue === pendingVisible ? pendingVisibleFrames + 1 : 0;
     pendingVisible = visibleValue;
+    const frame = resolveFrame();
     if ((atRest || pendingVisibleFrames >= 2) &&
-        root.style.getPropertyValue('--dsha-mobile-visible-vh') !== visibleValue) {
+        (root.style.getPropertyValue(VISIBLE_BAND_VAR) !== visibleValue ||
+         (frame !== null && frame.style.getPropertyValue(VISIBLE_BAND_VAR) !== visibleValue))) {
       publishVisible(visibleValue);
     }
     if (pendingVisibleFrames < 2 && pendingVisibleFrame === 0) {
@@ -332,7 +371,10 @@ function syncStableViewportHeight() {
     }
     if (pendingVisibleFrame !== 0) cancelAnimationFrame(pendingVisibleFrame);
     pendingVisibleFrame = 0;
-    root.style.removeProperty('--dsha-mobile-visible-vh');
+    resolveFrame();
+    root.style.removeProperty(VISIBLE_BAND_VAR);
+    if (publishedFrame !== null) publishedFrame.style.removeProperty(VISIBLE_BAND_VAR);
+    publishedFrame = null;
     root.style.removeProperty('--dsha-mobile-viewport-top');
     stableValue = '';
     root.style.removeProperty(STABLE_VIEWPORT_VAR);
@@ -713,10 +755,15 @@ function installPhoneFrameController(reconciler, ctx) {
     name: 'frame-marker',
     scopes: ['*'],
     ensure: () => {
+      const previous = frame;
       frame = findFrame();
+      if (previous !== null && previous !== frame) {
+        previous.style.removeProperty(VISIBLE_BAND_VAR);
+      }
       if (frame !== null && !frame.hasAttribute('data-mobile-nav')) {
         frame.setAttribute('data-mobile-nav', 'frame');
       }
+      syncVisibleBandFrame(frame);
       ensurePhoneChromeDismissShadow();
     },
     dispose: () => {
@@ -725,6 +772,7 @@ function installPhoneFrameController(reconciler, ctx) {
         frame.removeAttribute('data-mobile-preview-full');
         frame.removeAttribute('data-aionui-explorer-open');
         frame.removeAttribute('data-aionui-preview-open');
+        frame.style.removeProperty(VISIBLE_BAND_VAR);
       }
       if (typeof document !== 'undefined') {
         const shadow = document.querySelector(PHONE_CHROME_DISMISS_SHADOW_SELECTOR);

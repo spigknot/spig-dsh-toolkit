@@ -269,6 +269,10 @@ it('Mobile apply owns one header observer and releases its geometry on dispose',
   sb.getSelection = () => null;
   sb.scrollTo = sb.scrollBy = () => {};
   frame.removeAttribute = key => frame.attributes?.delete?.(key);
+  const frameStyle = new Map();
+  frame.style = {
+    getPropertyValue: key => frameStyle.get(key) ?? '', setProperty: (key, value) => frameStyle.set(key, value), removeProperty: key => frameStyle.delete(key),
+  };
   frame.getBoundingClientRect = () => ({ top: 4 });
   header.getBoundingClientRect = () => ({ bottom: 60 });
   header.offsetHeight = 56;
