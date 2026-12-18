@@ -11,6 +11,15 @@ export function orderedAccounts(accounts, order, keyOf = entry => entry.key) {
     const rank = new Map(order.map((key, index) => [key, index]));
     return [...accounts].sort((a, b) => (rank.get(keyOf(a)) ?? order.length) - (rank.get(keyOf(b)) ?? order.length));
 }
+/** Advance the complete provider queue, not just this model's eligible pool. */
+export function rotationQueue(accounts, order, previous, serving) {
+    const keys = orderedAccounts(accounts, order).map(entry => entry.key);
+    if (!keys.includes(serving)) return;
+    const retired = previous !== serving && keys.includes(previous) ? previous : undefined;
+    const next = [serving, ...keys.filter(key => key !== serving && key !== retired)];
+    if (retired !== undefined) next.push(retired);
+    return next.some((key, index) => key !== keys[index]) ? next : undefined;
+}
 /** Walk once from the serving account, even when it is now cooling or exhausted.
  * The entry cap applies only to replacements, never to the current account.
  * Unknown usage (e.g. no metered windows) keeps normal ordered failover.

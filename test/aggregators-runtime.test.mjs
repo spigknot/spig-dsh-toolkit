@@ -328,6 +328,14 @@ if (executable) {
       assert.equal((await streamFull('spig-opengateway', 'deepseek/demo')).text, 'linked', 'saved first account wins over default and urgency');
       linkedSpend = 80;
       assert.equal((await streamFull('spig-opengateway', 'deepseek/demo')).text, 'manual', 'switch at 80% to the next account with exactly 40% used');
+      for (const method of ['statusAccounts', 'status']) {
+        const rotated = (await rpc(method)).providers.opengateway;
+        assert.deepEqual(rotated.accounts.map(a => a.key), [accountOrder[1], accountOrder[0]], 'the serving account leads both status views');
+        assert.equal(rotated.accounts[0].isDefault, true);
+      }
+      const after = (await rpc('providerSettings')).settings;
+      assert.deepEqual(after.accountOrder, [accountOrder[1], accountOrder[0]], 'the next request and both views share the saved queue');
+      assert.equal(after.rotationNextMaxPercent, 40);
       await rpc('logout', { account: accounts[1].key });
       assert.equal(records.size, 0);
       await rpc('logout', { account: accounts[0].key });

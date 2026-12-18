@@ -215,6 +215,45 @@ test('rotation follows the saved cycle at the exact threshold, not urgency, incl
   assert.equal((await creditUsage.quotaFor(members[1])).usedPercent, 100, 'credit-funded account retains known 100% during outage');
 });
 
+test('confirmed rotation moves the old account behind skipped and model-ineligible accounts', async () => {
+  const { rotationQueue } = await import('../components/subscriptions/lib/providers/pool-family.js');
+  const accounts = ['a', 'b', 'c', 'd', 'new'].map(key => ({ key }));
+  const order = ['gone', 'b', 'd', 'a', 'c'];
+  assert.deepEqual(rotationQueue(accounts, order, 'b', 'a'), ['a', 'd', 'c', 'new', 'b']);
+  assert.deepEqual(rotationQueue(accounts, order, 'c', 'a'), ['a', 'b', 'd', 'new', 'c']);
+  assert.equal(rotationQueue(accounts, order, 'b', 'gone'), undefined, 'logout during dispatch');
+  assert.equal(rotationQueue(accounts, order, 'b', 'b'), undefined, 'no replacement, no write');
+  assert.deepEqual(rotationQueue(accounts, undefined, 'a', 'c'), ['c', 'b', 'd', 'new', 'a']);
+});
+
+test('only a confirmed response moves the queue, never an aborted replacement or a quota probe', async () => {
+  const members = ['a', 'b', 'c'].map(account => ({ provider: 'codex', account, model: 'm' }));
+  const changes = [];
+  let aborted = true;
+  const pool = new PoolAdapter({
+    adapters: { codex: { async *streamAccount(_, account) {
+      assert.equal(account, 'c');
+      yield { type: 'usage' };
+      if (aborted) yield { type: 'finish', reason: { kind: 'aborted' } };
+      else yield { type: 'text-delta', text: 'ok' };
+    } } },
+    health: { isMemberAvailable: () => true },
+    usage: { quotaFor: async m => ({ available: true, usedPercent: { a: 80, b: 70, c: 10 }[m.account] }) },
+    rotationFor: () => ({ accountOrder: ['a', 'b', 'c'], rotationAtPercent: 80, rotationNextMaxPercent: 40 }),
+    onServing: async (...args) => { changes.push(args); throw new Error('offline write failure'); },
+    onWarn() {},
+  });
+  const run = () => Array.fromAsync(pool.streamMembers({ model: 'm', sessionId: 's', messages: [] }, members));
+  pool.remember('m', 's', members[0]);
+  await pool.select('m', members, 's');
+  await run();
+  assert.deepEqual(changes, []);
+  assert.equal(pool.servingAccount('codex', 's', 'm'), 'a');
+  aborted = false;
+  assert.equal((await run()).at(-1).text, 'ok', 'a failed queue write must not interrupt delivered output');
+  assert.deepEqual(changes, [['codex', 'a', 'c']]);
+});
+
 test('image account failover follows the saved order without changing direct login', async () => {
   const { ImageAccountPool } = await import('../components/subscriptions/lib/providers/image-pool.js');
   const tokens = { list: async () => [{ key: 'a' }, { key: 'b' }, { key: 'c' }], session: async key => key };

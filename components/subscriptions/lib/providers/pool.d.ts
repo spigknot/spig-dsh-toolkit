@@ -23,6 +23,7 @@ export interface PoolAdapterOptions {
     usage: PoolUsageTracker;
     strategy: PoolStrategy;
     rotationFor?: (provider: ProviderId) => import('./pool-family.js').RotationPolicy | undefined;
+    onServing?: (provider: ProviderId, previous: string | undefined, serving: string) => Promise<void>;
     /** A challenger must out-urgency the sticky member by this factor to take over. */
     switchMargin: number;
     /** The default account of one provider (for config members omitting `account`). */
@@ -92,6 +93,7 @@ export declare class PoolAdapter extends LlmAdapter {
     prepareCall(provider: string, model: string, signal?: AbortSignal): Promise<PreparedAdapterCall>;
     stream(options: GenerateOptions): AsyncIterable<StreamChunk>;
     private streamMembers;
+    private confirmServing;
     /**
      * Health and known quota exhaustion filter BOTH strategies. An applicable
      * window at >=100% is skipped unless Codex reports remaining credits; those

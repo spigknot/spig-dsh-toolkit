@@ -61,7 +61,7 @@
     if (!endpoint) { unexpected.push(method); throw Error('unexpected method ' + method); }
     let value;
     switch (endpoint) {
-      case 'servingAccount': value = { account: null }; break;
+      case 'servingAccount': value = { account: statuses[payload.provider]?.serving ?? null }; break;
       case 'statusAccounts':
       case 'status':
         value = { providers: structuredClone(statuses) };
@@ -316,6 +316,21 @@
   assert(!pillFor('s-bare-commandcode'), 'bare commandcode shows no Toolkit badge');
   assert(!pillFor('s-external-go'), 'external dsh-opencode-go shows no Toolkit badge');
 
+  // Keep both views open while the host confirms a switch past a skipped account.
+  const [old, skipped, serving] = statuses.opencode.accounts;
+  const namesInBadge = () => [...document.querySelectorAll('.dsh-subscription-usage-panel section:first-of-type span[title]')]
+    .map(node => node.title).filter(title => statuses.opencode.accounts.some(a => a.account === title));
+  const keysInSettings = () => [...ocQuota.querySelectorAll('[data-account-key]')].map(row => row.dataset.accountKey);
+  pillFor('s-spig-opencode').click();
+  await wait(() => namesInBadge().length === 3, 'open all three accounts in composer');
+  const draft = ocQuota.querySelector('[data-rotation-limit="at"]');
+  typeInput(draft, '77');
+  statuses.opencode.accounts = [serving, skipped, old];
+  statuses.opencode.serving = serving.key;
+  await wait(() => keysInSettings().join() === [serving.key, skipped.key, old.key].join(), 'Settings follows a live rotation');
+  await wait(() => namesInBadge().join() === [serving.account, skipped.account, old.account].join(), 'composer follows the same rotation instead of sorting the default first');
+  assert(draft.value === '77', 'rotation keeps an unfinished limit edit');
+  assert(ocQuota.querySelector(`[data-account-key="${old.key}"]`).textContent.includes('★'), 'the former account keeps the default star');
   assert(unexpected.length === 0, 'unexpected RPC/channel: ' + unexpected.join(','));
   finish(null);
 })().catch((error) => finish(String(error?.stack ?? error)));

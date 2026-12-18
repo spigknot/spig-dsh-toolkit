@@ -3,8 +3,8 @@ import { jsx as _jsx, Fragment as _Fragment, jsxs as _jsxs } from "react/jsx-run
  * Subscriptions settings section: one card per subscription provider with an
  * OAuth login/logout flow driven by the node half's `/subscriptions-auth` RPC
  * channel. Login state lives server-side; the page polls `status` only while
- * a login attempt is busy, so an idle page never polls. Usage snapshots also synchronize
- * through a connection-local memory cache shared with the badge.
+ * a login attempt is busy. Visible multi-account lists share a light roster
+ * poll and a connection-local usage cache with the badge.
  *
  * Every color resolves through a `--dsw-alias-*` design token (the ui-theme
  * design-platform.css values flip under `body[data-ds-dark-theme]`), and
@@ -28,7 +28,7 @@ import { SettingHelp } from './SettingHelp.js';
 import { SubscriptionTabs } from './SubscriptionTabs.js';
 import { providerSettingsCss } from './provider-settings-styles.js';
 import { UsageBadgeDisplaySetting } from './UsageBadgeDisplaySetting.js';
-import { callSubscriptionsAuth, SubscriptionsAuthError } from './subscriptions-rpc.js';
+import { callSubscriptionsAuth, SubscriptionsAuthError, watchAccountOrder, syncAccountOrder } from './subscriptions-rpc.js';
 export { callSubscriptionsAuth } from './subscriptions-rpc.js';
 /** Poll cadence while a provider login attempt is busy. */
 const POLL_INTERVAL_MS = 2000;
@@ -346,6 +346,18 @@ export function SubscriptionsSection(props) {
     }, [statuses]);
     const sortedProviders = sortedSubscriptionProviders(statuses);
     const activeProvider = selectedProvider ?? sortedProviders[0].id;
+    const watchQueue = statuses[activeProvider]?.accounts.length > 1;
+    useEffect(() => {
+        if (!rpc || !watchQueue) return;
+        return watchAccountOrder(rpc, providers => {
+            setStatuses(prev => {
+                const row = prev[activeProvider];
+                if (!row) return prev;
+                const next = syncAccountOrder(row, providers[activeProvider]);
+                return row === next ? prev : { ...prev, [activeProvider]: next };
+            });
+        });
+    }, [rpc, activeProvider, watchQueue]);
     const [errors, setErrors] = useState({});
     const [manualDrafts, setManualDrafts] = useState({
         codex: '', claude: '', grok: '', copilot: '', antigravity: '',

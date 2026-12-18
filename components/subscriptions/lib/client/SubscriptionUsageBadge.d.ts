@@ -40,7 +40,7 @@ export interface AccountUsageDisplay {
 export interface ProviderUsageDisplay {
     provider: SubscriptionProvider;
     name: string;
-    /** Default account first, then the rest in the `status` endpoint's order. */
+    /** Same account queue as Settings; the direct login keeps its star. */
     accounts: AccountUsageDisplay[];
 }
 /** True when the displayed snapshot still has spendable Codex credits. */

@@ -6,8 +6,8 @@ import { jsx as _jsx, jsxs as _jsxs, Fragment as _Fragment } from "react/jsx-run
  * session's CURRENT model (a GPT model → Codex usage, a Claude model → Claude
  * usage); clicking it opens a trigger-anchored dialog listing every logged-in
  * account of every provider, with long window lists collapsed into previews,
- * the current provider first and the default account (starred) first within
- * a provider. Model-scoped Antigravity usage follows the current model.
+ * the current provider first and accounts in the same order as Settings.
+ * Model-scoped Antigravity usage follows the current model.
  *
  * Usage rides the `subscriptions-auth` `status` + `usage` endpoints on a slow
  * poll (the server shares its cache across UI surfaces); the current model
@@ -35,6 +35,7 @@ import * as primitives from '@deepseek-ai/dsh-client-ui-primitives';
 import { useDismissOnOutsidePointer } from '@deepseek-ai/dsh-client-ui-primitives';
 import { useBadgePosition } from './use-badge-position.js';
 import { callSubscriptionsAuth, usageBarColor } from './SubscriptionsSection.js';
+import { watchAccountOrder, syncAccountOrder } from './subscriptions-rpc.js';
 import { en } from './locales.js';
 import { hostIcon } from './host-icons.js';
 import { useUsageBadgeMode, useQuotaDisplayMode } from './usage-badge-preferences.js';
@@ -295,15 +296,9 @@ export function expandedDisplays(displays, current) {
     const match = displays.find(d => d.provider === current);
     return match === undefined ? displays : [match, ...displays.filter(d => d !== match)];
 }
-/**
- * A provider's logged-in accounts, configured default first. Do not invent a
- * default flag when the server does not report one.
- */
+/** The star marks the direct login, not priority in the rotation queue. */
 function accountsOf(status) {
-    if (status === undefined || status.accounts.length === 0)
-        return [];
-    return [...status.accounts]
-        .sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
+    return status?.accounts ?? [];
 }
 /** English-dictionary fallback for a missing inject `t` (standalone renders). */
 function fallbackTranslate(key, params) {
@@ -354,6 +349,12 @@ export function SubscriptionUsageBadge({ rpc, currentModel, t }) {
     const namesRevision = useRef(0);
     const recentNames = useRef(new Map());
     const statusRef = useRef();
+    const [queueStatus, setQueueStatus] = useState();
+    const watchQueue = open && displays.some(row => row.accounts.length > 1);
+    useEffect(() => {
+        if (!rpc || !watchQueue) return;
+        return watchAccountOrder(rpc, setQueueStatus);
+    }, [rpc, watchQueue]);
     const refresh = useCallback(async (cacheOnly = false) => {
         if (rpc === undefined)
             return;
@@ -371,9 +372,7 @@ export function SubscriptionUsageBadge({ rpc, currentModel, t }) {
             statusRef.current = statusResp;
             if (!mountedRef.current)
                 return;
-            // Every logged-in account of every provider, in a stable order (the
-            // `status` provider order, default account first) so rows don't jump
-            // around as polls settle at different times.
+            // Keep the host queue independent of the order in which quota reads settle.
             const roster = [];
             for (const provider of Object.keys(statusResp.providers)) {
                 for (const account of accountsOf(statusResp.providers[provider]))
@@ -568,7 +567,7 @@ export function SubscriptionUsageBadge({ rpc, currentModel, t }) {
     // The dialog opens from the badge, so it follows the provider and model the
     // badge shows (the subscription this view retained while the shell reports no
     // current model at all).
-    const expanded = expandedDisplays(displays, badgeSelection?.provider);
+    const expanded = expandedDisplays(displays, badgeSelection?.provider).map(row => syncAccountOrder(row, queueStatus?.[row.provider]));
     const title = translate('usageBadgeTitle');
     const toggle = () => {
         const next = !open;

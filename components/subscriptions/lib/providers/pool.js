@@ -8,7 +8,7 @@
  * content chunk has been emitted (leading usage remains buffered).
  */
 import { EMPTY_RESPONSE_CODE, LlmAdapter, LlmError, QUOTA_EXCEEDED_CODE, } from '@deepseek-ai/dsh-llm';
-import { poolKey, rotationCandidates } from './pool-family.js';
+import { orderedAccounts, poolKey, rotationCandidates } from './pool-family.js';
 import { accountKey, classifyPoolFailure, memberKey, PoolHealthRegistry } from './pool-health.js';
 import { llmErrorFromFailure, withAbortSignal } from './common.js';
 import { streamAccountWithReplay } from './replay.js';
@@ -291,7 +291,6 @@ export class PoolAdapter extends LlmAdapter {
                     emptied.push(member);
                 continue;
             }
-            this.remember(options.model, options.sessionId, member);
             // Past the first content chunk there is no clean attempt boundary: whatever
             // the member does next (including failing) reaches the caller as-is.
             // The finally closes the member stream when the CALLER walks away
@@ -299,6 +298,9 @@ export class PoolAdapter extends LlmAdapter {
             // closure the way `yield*` would, and a half-consumed member stream
             // must not linger holding its connection.
             try {
+                if (!options.signal?.aborted && !(first.value.type === 'finish' && first.value.reason.kind === 'aborted')) {
+                    await this.confirmServing(options, members, member);
+                }
                 yield* leadingUsage;
                 yield first.value;
                 for (let next = await iterator.next(); next.done !== true; next = await iterator.next()) {
@@ -384,6 +386,21 @@ export class PoolAdapter extends LlmAdapter {
             quotaFull.unshift(stickyMember);
         }
         return [...scored, ...quotaFull];
+    }
+    /** Never advance the queue for probes, failed attempts or aborted streams. */
+    async confirmServing({ sessionId, model }, members, member) {
+        const { provider, account } = member;
+        const previous = sessionId === undefined ? undefined : this.servingAccount(provider, sessionId, model);
+        this.remember(model, sessionId, member);
+        const policy = this.options.rotationFor?.(provider);
+        if (!policy || !this.options.onServing || !members.every(m => m.provider === provider)) return;
+        const prior = previous ?? orderedAccounts(members, policy.accountOrder, m => m.account)[0]?.account;
+        if (prior === account && policy.accountOrder?.[0] === account) return;
+        try {
+            await this.options.onServing(provider, prior, account);
+        } catch {
+            this.options.onWarn(`pool ${provider}: could not save account order`);
+        }
     }
     /** Pin the serving member to the session (with bounded memory). */
     remember(poolId, sessionId, member) {

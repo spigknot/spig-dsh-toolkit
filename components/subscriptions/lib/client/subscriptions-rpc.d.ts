@@ -2,6 +2,9 @@ import type { ConnectionHandle } from '@deepseek-ai/dsh-api-remotes/client';
 /** Business error returned by a `subscriptions-auth` endpoint (error branch message). */
 export declare class SubscriptionsAuthError extends Error {
 }
+type AccountList = { accounts: { key: string }[] };
+export declare function watchAccountOrder(rpc: ConnectionHandle['rpc'], listener: (providers: Record<string, AccountList>) => void): () => void;
+export declare function syncAccountOrder<T extends AccountList>(view: T, status?: AccountList): T;
 /**
  * Call one `subscriptions-auth` endpoint and unwrap the business result.
  * Shared by the settings section, the composer Speed toggle, the usage

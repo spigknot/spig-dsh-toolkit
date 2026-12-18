@@ -1161,6 +1161,45 @@ function visibleUsageWindows(provider, windows, visibleModels) {
 */
 const SUBSCRIPTIONS_AUTH_CHANNEL = "/api";
 const SUBSCRIPTIONS_AUTH_PREFIX = "subscriptions-auth.";
+// Share a single light roster poll while either multi-account list is visible.
+// Do not fetch usage or CLI/catalog data just to observe a rotation.
+const orderPolls = new WeakMap();
+function watchAccountOrder(rpc, listener) {
+	let poll = orderPolls.get(rpc);
+	if (!poll) {
+		const listeners = new Set();
+		let pending = false;
+		const update = async () => {
+			if (pending || document.hidden) return;
+			pending = true;
+			try {
+				const { providers } = await callSubscriptionsAuth(rpc, "statusAccounts", {});
+				for (const notify of listeners) notify(providers);
+			} catch { /* A failed read must not reset the last known queue. */ }
+			finally { pending = false; }
+		};
+		poll = { listeners, timer: setInterval(update, 3000), update };
+		orderPolls.set(rpc, poll);
+	}
+	poll.listeners.add(listener);
+	void poll.update();
+	return () => {
+		poll.listeners.delete(listener);
+		if (!poll.listeners.size) {
+			clearInterval(poll.timer);
+			orderPolls.delete(rpc);
+		}
+	};
+}
+/** Reorder existing rows only: never associate cached usage with another login. */
+function syncAccountOrder(view, status) {
+	const rows = view.accounts;
+	const order = status?.accounts;
+	if (!order || rows.length !== order.length || rows.every((row, i) => row.key === order[i].key)) return view;
+	const keyed = new Map(rows.map(row => [row.key, row]));
+	const accounts = order.map(row => keyed.get(row.key));
+	return accounts.every(Boolean) ? { ...view, accounts } : view;
+}
 /** Business error returned by a `subscriptions-auth` endpoint (error branch message). */
 var SubscriptionsAuthError = class extends Error {};
 /**
@@ -4094,6 +4133,18 @@ function SubscriptionsSection(props) {
 	}, [statuses]);
 	const sortedProviders = sortedSubscriptionProviders(statuses);
 	const activeProvider = selectedProvider ?? sortedProviders[0].id;
+	const watchQueue = statuses[activeProvider]?.accounts.length > 1 && !rotationSaving[activeProvider];
+	(0, react.useEffect)(() => {
+		if (!rpc || !watchQueue) return;
+		return watchAccountOrder(rpc, (providers) => {
+			setStatuses((prev) => {
+				const row = prev[activeProvider];
+				if (!row) return prev;
+				const next = syncAccountOrder(row, providers[activeProvider]);
+				return row === next ? prev : { ...prev, [activeProvider]: next };
+			});
+		});
+	}, [rpc, activeProvider, watchQueue]);
 	const [errors, setErrors] = (0, react.useState)({});
 	const [manualDrafts, setManualDrafts] = (0, react.useState)({
 		codex: "",
@@ -7211,13 +7262,9 @@ function expandedDisplays(displays, current) {
 	const match = displays.find((d) => d.provider === normalized);
 	return match === void 0 ? displays : [match, ...displays.filter((d) => d !== match)];
 }
-/**
-* A provider's logged-in accounts, configured default first. Do not invent a
-* default flag when the server does not report one.
-*/
+/** The star marks the direct login, not priority in the rotation queue. */
 function accountsOf(status) {
-	if (status === void 0 || status.accounts.length === 0) return [];
-	return [...status.accounts].sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
+	return status?.accounts ?? [];
 }
 /** English-dictionary fallback for a missing inject `t` (standalone renders). */
 function fallbackTranslate(key, params) {
@@ -7260,6 +7307,12 @@ function SubscriptionUsageBadge({ rpc, currentModel, t }) {
 	const namesRevision = (0, react.useRef)(0);
 	const recentNames = (0, react.useRef)(/* @__PURE__ */ new Map());
 	const statusRef = (0, react.useRef)();
+	const [queueStatus, setQueueStatus] = (0, react.useState)();
+	const watchQueue = open && displays.some(row => row.accounts.length > 1);
+	(0, react.useEffect)(() => {
+		if (!rpc || !watchQueue) return;
+		return watchAccountOrder(rpc, setQueueStatus);
+	}, [rpc, watchQueue]);
 	const refresh = (0, react.useCallback)(async (cacheOnly = false) => {
 		if (rpc === void 0) return;
 		if (inflightRef.current) {
@@ -7495,7 +7548,7 @@ function SubscriptionUsageBadge({ rpc, currentModel, t }) {
 	}, [visible]);
 	if (!visible) return seat;
 	const label = compactSegment(collapsed[0], badgeSelection?.model, translate, quotaMode, badgeSelection?.servingAccount);
-	const expanded = expandedDisplays(displays, badgeSelection?.provider);
+	const expanded = expandedDisplays(displays, badgeSelection?.provider).map(row => syncAccountOrder(row, queueStatus?.[row.provider]));
 	const title = [translate("usageBadgeTitle"), collapsed[0].accounts.length > 1 ? shownAccount?.account : void 0].filter(Boolean).join(" · ");
 	const toggle = () => {
 		const next = !open;

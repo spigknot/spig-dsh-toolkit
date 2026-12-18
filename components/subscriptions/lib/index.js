@@ -1,4 +1,4 @@
-import { orderedAccounts, rotationCandidates } from "./providers/pool-family.js";
+import { orderedAccounts, rotationCandidates, rotationQueue } from "./providers/pool-family.js";
 import { createCliAdapter } from "./antigravity-cli-adapter.js";
 import { createAcpTransport } from "./antigravity-acp-transport.js";
 import { installAdapterRecovery } from "./antigravity-cli-recovery.js";
@@ -8137,8 +8137,10 @@ var PoolAdapter = class extends LlmAdapter {
 				if (error instanceof LlmError && error.code === EMPTY_RESPONSE_CODE) emptied.push(member);
 				continue;
 			}
-			this.remember(options.model, options.sessionId, member);
 			try {
+				if (!options.signal?.aborted && !(first.value.type === "finish" && first.value.reason.kind === "aborted")) {
+					await this.confirmServing(options, members, member);
+				}
 				yield* leadingUsage;
 				yield first.value;
 				for (let next = await iterator.next(); next.done !== true; next = await iterator.next()) yield next.value;
@@ -8207,6 +8209,21 @@ var PoolAdapter = class extends LlmAdapter {
 			quotaFull.unshift(stickyMember);
 		}
 		return [...scored, ...quotaFull];
+	}
+	/** Never advance the queue for probes, failed attempts or aborted streams. */
+	async confirmServing({ sessionId, model }, members, member) {
+		const { provider, account } = member;
+		const previous = sessionId === void 0 ? void 0 : this.servingAccount(provider, sessionId, model);
+		this.remember(model, sessionId, member);
+		const policy = this.options.rotationFor?.(provider);
+		if (!policy || !this.options.onServing || !members.every((m) => m.provider === provider)) return;
+		const prior = previous ?? orderedAccounts(members, policy.accountOrder, (m) => m.account)[0]?.account;
+		if (prior === account && policy.accountOrder?.[0] === account) return;
+		try {
+			await this.options.onServing(provider, prior, account);
+		} catch {
+			this.options.onWarn(`pool ${provider}: could not save account order`);
+		}
 	}
 	/** Pin the serving member to the session (with bounded memory). */
 	remember(poolId, sessionId, member) {
@@ -14915,6 +14932,13 @@ function apply(ctx, config) {
 			usage: poolUsage,
 			strategy: poolConfig?.strategy ?? "quota_aware",
 			rotationFor,
+			async onServing(provider, previous, serving) {
+				const accounts = await listAccounts(provider);
+				const policy = rotationFor(provider);
+				if (!policy) return;
+				const accountOrder = rotationQueue(accounts, policy.accountOrder, previous, serving);
+				if (accountOrder) await preferences.patch(provider, { accountOrder });
+			},
 			switchMargin: poolConfig?.switchMargin ?? 2,
 			defaultAccount: (provider) => accountTokens.get(provider)?.defaultAccount() ?? Promise.resolve(void 0),
 			resolveAccount: (provider, account) => accountTokens.get(provider)?.resolveAccount(account) ?? Promise.resolve(account),

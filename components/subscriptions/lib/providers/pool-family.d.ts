@@ -9,6 +9,7 @@ import type { LlmModelInfo } from '@deepseek-ai/dsh-llm';
 import type { ProviderId } from '../auth/store.js';
 export declare function orderedAccounts<T extends { key: string }>(accounts: T[], order?: string[]): T[];
 export declare function orderedAccounts<T>(accounts: T[], order: string[] | undefined, keyOf: (entry: T) => string): T[];
+export declare function rotationQueue(accounts: { key: string }[], order: string[] | undefined, previous: string | undefined, serving: string): string[] | undefined;
 export interface RotationPolicy {
     accountOrder?: string[];
     rotationAtPercent: number;

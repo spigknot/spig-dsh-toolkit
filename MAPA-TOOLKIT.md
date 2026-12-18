@@ -160,7 +160,7 @@ Sombras de tipos: cada módulo `.js` de `components/subscriptions/lib/` mantém 
 
 As rotas `spig-commandcode`, `spig-opencode` e `spig-opengateway` são isoladas. O badge consulta `servingAccount` para a sessão/modelo com rotação; uma rota fixada prevalece.
 
-Na aba Direct/Provider, a ordem salva por provedor é independente do login padrão. A seleção segue a lista em ciclo no próximo pedido, sem trocar no meio da resposta. Cadastros novos entram no fim de uma ordem salva. A cota é a maior porcentagem consumida entre as janelas limitantes do modelo; sem medição, usa-se a ordem. A conta atual pode continuar se nenhuma substituta cumprir o teto e ela ainda puder servir. A rotação por cota está disponível nas rotas de texto do Codex, CommandCode, OpenCode e OpenGateway; imagens só usam a ordem, pois têm limites próprios.
+Na aba Direct/Provider, a ordem salva por provedor é independente do login padrão. A seleção segue a fila no próximo pedido, sem trocar no meio da resposta. Quando outra conta começa a responder, ela passa para o início e a anterior vai para o fim, preservando a ordem das demais. A aba e o painel do composer acompanham a mesma fila pelo `statusAccounts` enquanto abertos; a estrela continua indicando o login padrão. Cadastros novos entram no fim de uma ordem salva. A cota é a maior porcentagem consumida entre as janelas limitantes do modelo; sem medição, usa-se a ordem. A conta atual pode continuar se nenhuma substituta cumprir o teto e ela ainda puder servir. A rotação por cota está disponível nas rotas de texto do Codex, CommandCode, OpenCode e OpenGateway; imagens só usam a ordem, pois têm limites próprios.
 
 ### 3.3 Antigravity (CLI/ACP) — `components/subscriptions/lib/`
 
@@ -204,7 +204,7 @@ Na aba Direct/Provider, a ordem salva por provedor é independente do login padr
 | `components/subscriptions/lib/providers/replay.js` | `streamAccountWithReplay` | Replay de prefixo ao trocar de conta. |
 | `components/subscriptions/lib/providers/reset-redemption.js` | `ResetRedemption` | Resgate manual single-use de créditos Codex. |
 | `components/subscriptions/lib/providers/pool.js` | `PoolAdapter` | Multi-conta: união de catálogos, sticky por sessão, failover só antes do 1º chunk. |
-| `components/subscriptions/lib/providers/pool-family.js` | `poolKey`, `buildAccountPools`, `orderedAccounts`, `rotationCandidates` | Monta pools automáticos e percorre a ordem circular salva, respeitando os limites de uso. |
+| `components/subscriptions/lib/providers/pool-family.js` | `poolKey`, `buildAccountPools`, `orderedAccounts`, `rotationQueue`, `rotationCandidates` | Monta pools automáticos e percorre a ordem circular salva, respeitando os limites de uso. |
 | `components/subscriptions/lib/providers/pool-health.js` | `memberKey`, `accountKey`, `DEFAULT_QUOTA_COOLDOWN_MS` (5 min), `AUTH_COOLDOWN_MS` (24 h), `TRANSIENT_COOLDOWN_MS` (60 s), `classifyPoolFailure`, `PoolHealthRegistry` | Cooldowns por tipo de falha. |
 | `components/subscriptions/lib/providers/pool-usage.js` | `QUOTA_FULL_PERCENT` (95), `QUOTA_EXHAUSTED_PERCENT` (100), `USAGE_TTL_MS` (5 min), `PoolUsageTracker`, `codexCreditsFunded`, `normalizedWindowUrgency` | Score quota-aware por burn-rate e maior percentual consumido entre janelas aplicáveis. |
 | `components/subscriptions/lib/providers/image-pool.js` | `ImageAccountPool` | Pool de contas para `image_generate` (rotation do Codex). |
