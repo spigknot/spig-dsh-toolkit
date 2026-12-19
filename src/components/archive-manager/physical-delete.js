@@ -125,6 +125,49 @@ export async function isSessionArtifactMissing(sessionPersistence, sessionId, { 
   }
 }
 
+/**
+ * Return true when physical proof shows a session has no non-empty transcript
+ * log on disk (directory missing, log file missing inside an empty directory,
+ * or log file truncated to 0 bytes). Used by restore() to refuse false restores.
+ */
+export async function isSessionTranscriptUnavailable(sessionPersistence, sessionId) {
+  if (!sessionPersistence) return false;
+  if (await isSessionArtifactMissing(sessionPersistence, sessionId, { requirePhysicalProof: true })) {
+    return true;
+  }
+  if (typeof sessionPersistence.findLog === 'function') {
+    try {
+      const logPath = await sessionPersistence.findLog(sessionId);
+      if (logPath === undefined) return true;
+      if (typeof logPath === 'string' && logPath.length > 0) {
+        try {
+          const st = await lstat(logPath);
+          if (st.isFile() && st.size === 0) return true;
+        } catch (error) {
+          if (errorCode(error) === 'ENOENT') return true;
+        }
+      }
+    } catch {}
+  }
+  if (typeof sessionPersistence.stat === 'function' && typeof sessionPersistence.locate === 'function') {
+    try {
+      const st = await sessionPersistence.stat(sessionId);
+      if (st?.header) {
+        const loc = sessionPersistence.locate(st.header);
+        if (typeof loc?.path === 'string' && loc.path.length > 0) {
+          try {
+            const fileSt = await lstat(loc.path);
+            if (fileSt.isFile() && fileSt.size === 0) return true;
+          } catch (error) {
+            if (errorCode(error) === 'ENOENT') return true;
+          }
+        }
+      }
+    } catch {}
+  }
+  return false;
+}
+
 export async function listStoredHeaders(sessionPersistence) {
   if (!sessionPersistence || typeof sessionPersistence.list !== 'function') return [];
   const listed = await sessionPersistence.list();
@@ -421,39 +464,50 @@ export function createPhysicalDeleter({
     await favoritesStore?.remove?.(sessionId).catch?.(() => {});
     try { emitRemoved?.(sessionId); } catch {}
 
-    return { deleted: true, skipped: !header };
+    return { deleted: true, skipped: !header, deletedSessionIds: [...visited] };
   }
 
-  async function deleteSession(sessionId, { storedHeaders, onPreflightRefusal } = {}) {
+  async function deleteSession(sessionId, { storedHeaders, onPreflightRefusal, onClosure } = {}) {
     if (!supported) {
-      throw new TrashError('archive/unavailable', 'Physical session deletion is not supported by this host.');
+      const err = new TrashError('archive/unavailable', 'Physical session deletion is not supported by this host.');
+      onPreflightRefusal?.(err);
+      throw err;
     }
     if (typeof sessionId !== 'string' || sessionId.length === 0) {
-      throw new TrashError('archive/bad-request', 'sessionId must be a non-empty string.');
+      const err = new TrashError('archive/bad-request', 'sessionId must be a non-empty string.');
+      onPreflightRefusal?.(err);
+      throw err;
     }
     // Serialize Toolkit operations per session (doc-mestre §5.1.4).
     // Acquire the full ordered closure (root + subagent descendants)
     // exactly once, from empty — never lock the root first and then the
     // closure, which could deadlock against another overlapping
-    // operation. The header snapshot is read before locking (read-only
-    // enumeration); inside the section the closure is revalidated —
-    // including the Safe protection preflight — before anything is
-    // removed. The physical/Safe contracts themselves are unchanged.
-    const headers = storedHeaders ?? await listStoredHeaders(sessionPersistence);
-    const closure = [...deletionClosure(sessionId, headers)];
-    if (closure.some(id => drainingSessions.has(id))) throw busy();
+    // operation. Every read-only preflight step before `effectsStarted`
+    // is proven free of side effects, so failures there safely roll back
+    // a fresh `purging` reservation (BUG-08); once resident release or
+    // deletion begins, `effectsStarted` stays true and failures keep the
+    // durable `purging` state.
+    let effectsStarted = false;
+    let closure;
+    try {
+      const headers = storedHeaders ?? await listStoredHeaders(sessionPersistence);
+      closure = [...deletionClosure(sessionId, headers)];
+      if (closure.some(id => drainingSessions.has(id))) throw busy();
+    } catch (error) {
+      onPreflightRefusal?.(error);
+      throw error;
+    }
     const timeout = Promise.withResolvers();
     const onTimeout = error => {
       for (const id of closure) drainingSessions.add(id);
       timeout.reject(error);
     };
     const operation = withSessionOperations(closure, async () => {
-      const freshHeaders = storedHeaders ?? await listStoredHeaders(sessionPersistence);
-      const freshClosure = deletionClosure(sessionId, freshHeaders);
-      // Only these read-only checks can attest that this attempt stopped
-      // before any release, flush or physical mutation. Later checks may
-      // throw identical errors after one or more children have been removed.
+      let freshHeaders;
+      let freshClosure;
       try {
+        freshHeaders = storedHeaders ?? await listStoredHeaders(sessionPersistence);
+        freshClosure = deletionClosure(sessionId, freshHeaders);
         for (const id of freshClosure) {
           if (!closure.includes(id)) {
             throw new TrashError('archive/session-busy', `Session "${sessionId}" changed while deletion was being prepared; try again.`);
@@ -461,8 +515,9 @@ export function createPhysicalDeleter({
         }
         for (const id of freshClosure) checkNotProtected(id);
         for (const id of freshClosure) checkIdle(id);
+        await onClosure?.([...freshClosure]);
       } catch (error) {
-        if (error instanceof TrashError) onPreflightRefusal?.(error);
+        if (!effectsStarted) onPreflightRefusal?.(error);
         throw error;
       }
       // Keep live-only lineage after public disposal removes sessions from the service.
@@ -473,6 +528,7 @@ export function createPhysicalDeleter({
       const hold = acquireAgentHandleCapture(agentsService, {
         shouldBlockCreate: id => freshClosure.has(id) ? busy() : undefined,
       });
+      effectsStarted = true;
       try {
         for (const id of freshClosure) await releaseResident(id, onTimeout);
         return await deleteCore(sessionId, snapshot, new Set(), freshClosure);
@@ -484,11 +540,19 @@ export function createPhysicalDeleter({
     return Promise.race([operation, timeout.promise]);
   }
 
+  function knownDescendants(rootId) {
+    const headers = [...(workspaceRegistry?.headers?.values?.() ?? [])];
+    const set = deletionClosure(rootId, headers);
+    set.delete(rootId);
+    return [...set];
+  }
+
   return {
     supported,
     checkTreeProtection(rootId, headers) {
       for (const id of deletionClosure(rootId, headers)) checkNotProtected(id);
     },
+    knownDescendants,
     deleteSession,
   };
 }

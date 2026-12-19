@@ -11449,6 +11449,7 @@ const composerMenuCss = `
 [data-composer-menu] ._S8UJW_modelSearch { box-sizing: border-box; min-width: 0; }
 [data-composer-menu] ._S8UJW_modelGroupLabel,
 [data-composer-menu] ._S8UJW_modelOption { white-space: normal; overflow-wrap: anywhere; }
+._S8UJW_modelGroupToggle:disabled { cursor: default; background-image: none; }
 `;
 const tagId = "spig-dsh-thinking-provider/slider.module.css";
 var slider_module_css_default = {
@@ -11571,6 +11572,7 @@ function Slider({ directory, load, select, locked = false, t, placement, provide
 	const modelSearchRef = (0, react.useRef)(null);
 	const wasOpenRef = (0, react.useRef)(false);
 	const wasModelOpenRef = (0, react.useRef)(false);
+	const rangeChangedRef = (0, react.useRef)(false);
 	const current = state.current;
 	const model = currentModelOf(state);
 	/** Provider group of the current selection, for the "provider: model" seat label. */
@@ -11591,11 +11593,12 @@ function Slider({ directory, load, select, locked = false, t, placement, provide
 		group,
 		models: group.models.filter((option) => normalizedModelQuery.length === 0 || `${option.name} ${option.id}`.toLocaleLowerCase().includes(normalizedModelQuery))
 	})).filter(({ models }) => models.length > 0);
-	const effectiveEffort = (state.pending ?? current)?.reasoningEffort ?? reasoning?.defaultEffort;
+	const selectedEffort = (state.pending ?? current)?.reasoningEffort;
+	const effectiveEffort = selectedEffort ?? reasoning?.defaultEffort;
 	const effortIndex = efforts.findIndex(({ id }) => id === effectiveEffort);
 	const rangeValue = effortIndex < 0 ? 0 : effortIndex;
 	const rangeEffort = efforts[rangeValue];
-	const followingModelDefault = current !== null && current.reasoningEffort === void 0 && reasoning?.defaultEffort === void 0;
+	const followingModelDefault = current !== null && selectedEffort === void 0 && reasoning?.defaultEffort === void 0;
 	const currentEffortLabel = followingModelDefault ? t("seatFollowDefault") : rangeEffort?.name ?? t("seatNoEfforts");
 	const hasDirectoryError = state.status === "error" && state.error !== null;
 	const busy = locked || state.status === "selecting" || select === void 0;
@@ -11702,9 +11705,9 @@ function Slider({ directory, load, select, locked = false, t, placement, provide
 		if (locked || select === void 0) return;
 		select(selection).then(() => {}, () => {});
 	};
-	const onRangeChange = (event) => {
+	const commitEffort = (index) => {
 		if (current === null) return;
-		const effort = efforts[Number(event.currentTarget.value)];
+		const effort = efforts[index];
 		if (effort === void 0) return;
 		submit({
 			provider: current.provider,
@@ -11712,13 +11715,17 @@ function Slider({ directory, load, select, locked = false, t, placement, provide
 			reasoningEffort: effort.id
 		});
 	};
+	const onRangeChange = (event) => {
+		commitEffort(Number(event.currentTarget.value));
+	};
 	const submitModel = (choice) => {
-		const reasoningEffort = choice.provider === current?.provider && choice.model.id === current?.model ? current?.reasoningEffort ?? choice.model.reasoning?.defaultEffort : choice.model.reasoning?.defaultEffort;
-		submit({
-			provider: choice.provider,
-			model: choice.model.id,
-			...reasoningEffort === void 0 ? {} : { reasoningEffort }
-		});
+		const sameModel = choice.provider === current?.provider && choice.model.id === current?.model;
+		if (!sameModel) {
+			submit({
+				provider: choice.provider,
+				model: choice.model.id
+			});
+		}
 		setModelOpen(false);
 		setModelQuery("");
 		queueMicrotask(() => {
@@ -11829,15 +11836,18 @@ function Slider({ directory, load, select, locked = false, t, placement, provide
 			setModelQuery(event.currentTarget.value);
 		}
 	}), visibleModelGroups.length === 0 ? (0, react.createElement)("div", { className: slider_module_css_default.modelNoResults }, t("seatNoModelResults")) : visibleModelGroups.map(({ group, models }) => {
-		const expanded = modelQuery.trim().length > 0 || group.id === expandedModelGroup;
+		const isSearching = normalizedModelQuery.length > 0;
+		const expanded = isSearching || group.id === expandedModelGroup;
 		return (0, react.createElement)("div", {
 			className: slider_module_css_default.modelGroup,
 			key: group.id
 		}, (0, react.createElement)("button", {
 			className: slider_module_css_default.modelGroupToggle,
 			type: "button",
+			disabled: isSearching,
 			"aria-expanded": expanded,
 			onClick: () => {
+				if (isSearching) return;
 				setExpandedModelGroup((value) => value === group.id ? null : group.id);
 			}
 		}, (0, react.createElement)("span", { className: slider_module_css_default.modelGroupLabel }, providerGroupLabel(group, t)), (0, react.createElement)("span", {
@@ -11885,7 +11895,28 @@ function Slider({ directory, load, select, locked = false, t, placement, provide
 			disabled: rangeBusy,
 			"aria-label": t("seatSliderLabel"),
 			"aria-valuetext": currentEffortLabel,
-			onChange: onRangeChange
+			onPointerDown: () => {
+				rangeChangedRef.current = false;
+			},
+			onMouseDown: () => {
+				rangeChangedRef.current = false;
+			},
+			onChange: (event) => {
+				rangeChangedRef.current = true;
+				onRangeChange(event);
+			},
+			onClick: (event) => {
+				const changed = rangeChangedRef.current;
+				rangeChangedRef.current = false;
+				if (followingModelDefault && !changed) onRangeChange(event);
+			},
+			onKeyDown: (event) => {
+				if (!followingModelDefault || rangeBusy) return;
+				if (event.key === "ArrowLeft" || event.key === "ArrowDown" || event.key === "Home" || event.key === "Enter" || event.key === " ") {
+					event.preventDefault();
+					onRangeChange(event);
+				}
+			}
 		})),
 		(0, react.createElement)("div", {
 			className: slider_module_css_default.scale,
@@ -11895,7 +11926,10 @@ function Slider({ directory, load, select, locked = false, t, placement, provide
 			className: !followingModelDefault && index === effortIndex ? `${slider_module_css_default.tick} ${slider_module_css_default.activeTick}` : slider_module_css_default.tick,
 			...!followingModelDefault && index === effortIndex ? { "data-seat-active": "true" } : {},
 			key: effort.id,
-			style: { left: `${index / Math.max(efforts.length - 1, 1) * 100}%` }
+			style: { left: `${index / Math.max(efforts.length - 1, 1) * 100}%`, cursor: rangeBusy ? "default" : "pointer" },
+			onClick: () => {
+				if (!rangeBusy) commitEffort(index);
+			}
 		}, effort.name))),
 		/** Fork: the "Follow model default" toggle is intentionally not rendered. */
 		hasDirectoryError ? (0, react.createElement)("div", {
@@ -11915,7 +11949,7 @@ function Slider({ directory, load, select, locked = false, t, placement, provide
 	}, (0, react.createElement)("div", {
 		className: slider_module_css_default.reasoning,
 		"data-seat-reasoning": "true"
-	}, (0, react.createElement)("span", { className: slider_module_css_default.reasoningLabel }, t("seatReasoningLabel")), followingModelDefault ? null : (0, react.createElement)("span", { className: slider_module_css_default.currentEffort }, currentEffortLabel)), content, modelSelect, modelMenu) : modelTrigger();
+	}, (0, react.createElement)("span", { className: slider_module_css_default.reasoningLabel }, t("seatReasoningLabel")), (0, react.createElement)("span", { className: slider_module_css_default.currentEffort }, currentEffortLabel)), content, modelSelect, modelMenu) : modelTrigger();
 	return (0, react.createElement)("div", {
 		className: slider_module_css_default.root,
 		ref: rootRef,
@@ -12104,21 +12138,24 @@ function mountProviderOrder(context, registerSettingsTab, providerOrder) {
 	const t = locale.bind(ns);
 	const translate = locale.bind(LOCALE_NS);
 	const loadProviders = async () => {
-		let catalog;
-		try {
-			const result = await context.get('remote.session')?.modelCatalog?.();
-			if (result?.ok && Array.isArray(result.value?.groups)) catalog = result.value;
-		} catch { /* The optional module can still supply its own routes. */ }
-		const routes = providerOrder.getSubscriptionRoutes?.() ?? [];
-		if (!catalog && !routes.length) throw new Error(t('failed'));
+		const loadRoutes = providerOrder.getSubscriptionRoutes?.();
+		const [models, subscriptions] = await Promise.allSettled([
+			Promise.resolve().then(() => context.get('remote.session')?.modelCatalog?.()),
+			loadRoutes?.() ?? []
+		]);
+		const result = models.value;
+		const catalog = result?.ok && Array.isArray(result.value?.groups) ? result.value : null;
+		const routes = subscriptions.value ?? [];
+		if (!catalog && !routes.some(route => route.connected)) throw new Error(t('failed'));
 		const rows = new Map();
 		for (const group of catalog?.groups ?? []) {
 			rows.set(group.id, { id: group.id, name: providerGroupLabel(group, translate) || group.id });
 		}
 		for (const route of routes) {
-			rows.set(route.id, { ...(rows.get(route.id) ?? route), subscription: true });
+			if (!route.connected) rows.delete(route.id);
+			else rows.set(route.id, { id: route.id, name: rows.get(route.id)?.name ?? route.name, subscription: true });
 		}
-		return { rows: [...rows.values()], partial: !catalog || Boolean(catalog.failures?.length) };
+		return { rows: [...rows.values()], partial: subscriptions.status === 'rejected' || routes.some(route => route.connected === null) || !catalog || Boolean(catalog.failures?.length) };
 	};
 	context.effect(() => registerSettingsTab({
 		id: 'thinking-provider', order: 15, label: 'Thinking Provider', component: ProviderOrderTab,

@@ -689,6 +689,31 @@ async function fetchWithSession(formatter, storage, settingsSnapshot, originalFe
 * registered namespace: its value is the `Config` of its own Loader entry, read
 * back through `describe()` and addressed by the entry id.
 */
+const TOOLKIT_SECTION_ID = "spig-dsh-toolkit";
+function mergeRecords(base, overlay) {
+	if (!isUnknownRecord(overlay)) return isUnknownRecord(base) ? base : {};
+	const merged = isUnknownRecord(base) ? { ...base } : {};
+	for (const [key, value] of Object.entries(overlay)) {
+		if (value === void 0) continue;
+		merged[key] = isUnknownRecord(value) && isUnknownRecord(merged[key]) ? mergeRecords(merged[key], value) : value;
+	}
+	return merged;
+}
+function readToolkitThinkingConfig(settings) {
+	const section = readSettingsSection(settings, TOOLKIT_SECTION_ID);
+	return isUnknownRecord(section) && isUnknownRecord(section.thinkingProvider) ? section.thinkingProvider : void 0;
+}
+function mergeOpenCodeSettings(legacySettings, toolkitSection, toolkitConfig) {
+	const legacy = isUnknownRecord(legacySettings) && isUnknownRecord(legacySettings.opencodeSession) ? legacySettings.opencodeSession : void 0;
+	const staticToolkit = isUnknownRecord(toolkitConfig) && isUnknownRecord(toolkitConfig.opencodeSession) ? toolkitConfig.opencodeSession : void 0;
+	const liveToolkit = isUnknownRecord(toolkitSection) && isUnknownRecord(toolkitSection.opencodeSession) ? toolkitSection.opencodeSession : void 0;
+	const overlay = liveToolkit !== void 0 ? mergeRecords(staticToolkit, liveToolkit) : staticToolkit;
+	if (overlay === void 0) return isUnknownRecord(legacySettings) ? legacySettings : {};
+	return {
+		...(isUnknownRecord(legacySettings) ? legacySettings : {}),
+		opencodeSession: mergeRecords(legacy, overlay)
+	};
+}
 function installEntryConfigSettingsSection(ctx, fallbackNamespace, hooks) {
 	const settings = ctx.settings;
 	const entryId = settingsModelForRuntime({ settings }) === "entry-config" ? pluginSectionId() : settingsEntryId(ctx, fallbackNamespace);
@@ -700,7 +725,7 @@ function installEntryConfigSettingsSection(ctx, fallbackNamespace, hooks) {
 	}, `${LOG_PREFIX}: OpenCode session settings`);
 	for (const event of settingsChangeEvents("entry-config")) {
 		const disposer = ctx.on(event, (...args) => {
-			if (args[0] === entryId) hooks.onChange();
+			if (args[0] === entryId || args[0] === TOOLKIT_SECTION_ID) hooks.onChange();
 		});
 		if (typeof disposer === "function") ctx.effect(() => () => {
 			disposer();
@@ -750,17 +775,21 @@ function installSettingsSectionCompat(ctx, hooks) {
 	installEntryConfigSettingsSection(ctx, OPENCODE_SESSION_NAMESPACE, hooks);
 }
 /** Install the optional OpenCode session namespace and request Header bridge. */
-function installOpenCodeSession(ctx) {
+function installOpenCodeSession(ctx, toolkitConfig) {
 	let settingsSource = () => ({});
 	let settingsSnapshot = {};
+	const refreshSnapshot = () => {
+		settingsSnapshot = mergeOpenCodeSettings(settingsSource(), readToolkitThinkingConfig(ctx.settings), toolkitConfig);
+	};
 	installSettingsSectionCompat(ctx, {
 		setSource(source) {
 			settingsSource = source;
 		},
 		onChange() {
-			settingsSnapshot = settingsSource();
+			refreshSnapshot();
 		}
 	});
+	refreshSnapshot();
 	ctx.effect(() => {
 		const storage = new AsyncLocalStorage();
 		const formatter = new OpenCodeSessionFormatter();
@@ -794,8 +823,8 @@ function installOpenCodeSession(ctx) {
 /** The OpenCode session-header entry: per-model `x-opencode-session` injection. */
 const name = "spig-dsh-thinking-provider/opencode";
 const inject = ["settings", "llm"];
-function apply(ctx) {
-	installOpenCodeSession(ctx);
+function apply(ctx, toolkitConfig) {
+	installOpenCodeSession(ctx, toolkitConfig);
 }
 //#endregion
 export { Config, apply, inject, name };

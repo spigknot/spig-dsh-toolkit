@@ -21,6 +21,9 @@ export function createArchiveCatalog({
   favoriteSessionIds = () => EMPTY_SET,
   sessionsService = null,
   agentsService = null,
+  sessionProjections = null,
+  sessionProjectionCache = null,
+  captureScope = null,
 } = {}) {
   if (!workspaceRegistry || typeof workspaceRegistry.list !== 'function') {
     throw new Error('archive-manager requires the native workspaceRegistry service');
@@ -171,36 +174,125 @@ export function createArchiveCatalog({
     return sorted;
   }
 
-  async function readTitles(ids, signal) {
-    const map = new Map();
-    if (ids.length === 0 || typeof sessionQuery.readTitleSnapshots !== 'function') return map;
+  async function readTitleDetails(ids, signal) {
+    const titles = new Map();
+    const failed = new Set();
+    if (ids.length === 0) return { titles, failed, unavailable: false };
+    if (typeof sessionQuery.readTitleSnapshots !== 'function') {
+      for (const id of ids) failed.add(id);
+      return { titles, failed, unavailable: true };
+    }
     try {
       const results = await sessionQuery.readTitleSnapshots(ids, signal);
+      const seen = new Set();
       for (const r of results ?? []) {
-        if (r?.status === 'fulfilled' && r.value?.title?.title) {
-          map.set(r.sessionId, {
-            title: r.value.title.title,
-            updatedAt: r.value.title.updatedAt ?? r.value.session?.createdAt ?? 0,
-          });
+        if (!r?.sessionId) continue;
+        seen.add(r.sessionId);
+        if (r.status === 'fulfilled') {
+          if (r.value?.title?.title) {
+            titles.set(r.sessionId, {
+              title: r.value.title.title,
+              updatedAt: r.value.title.updatedAt ?? r.value.session?.createdAt ?? 0,
+            });
+          }
+        } else {
+          failed.add(r.sessionId);
         }
       }
+      for (const id of ids) {
+        if (!seen.has(id)) failed.add(id);
+      }
+      return { titles, failed, unavailable: false };
     } catch (error) {
       if (signal?.aborted === true || error?.code === 'SESSION_QUERY_ABORTED') {
         throw new TrashError('archive/cancelled', 'The operation was cancelled.');
       }
+      for (const id of ids) failed.add(id);
+      return { titles, failed, unavailable: true };
     }
-    return map;
+  }
+
+  async function readTitles(ids, signal) {
+    return (await readTitleDetails(ids, signal)).titles;
+  }
+
+  function readCachedListMetadata(header) {
+    if (!sessionProjectionCache || typeof sessionProjectionCache.cachedSnapshot !== 'function' || !header) return undefined;
+    try {
+      const snap = sessionProjectionCache.cachedSnapshot(header, ['sessionListMetadata']);
+      if (snap?.values?.sessionListMetadata) return snap.values.sessionListMetadata;
+    } catch {}
+    try {
+      const snap = sessionProjectionCache.cachedSnapshot(header);
+      if (snap?.values?.sessionListMetadata) return snap.values.sessionListMetadata;
+    } catch {}
+    return undefined;
+  }
+
+  function readLiveListMetadata(live) {
+    if (!live) return undefined;
+    if (sessionProjections && typeof sessionProjections.snapshot === 'function') {
+      try {
+        const snap = sessionProjections.snapshot(live, ['sessionListMetadata']);
+        if (snap?.values?.sessionListMetadata) return snap.values.sessionListMetadata;
+      } catch {}
+    }
+    return undefined;
+  }
+
+  function resolveActivity(record, titleEntry) {
+    const header = record?.header;
+    const id = header?.id;
+    const createdAt = Number(header?.createdAt ?? 0) || 0;
+    const live = id ? (sessionsService?.get?.(id) ?? agentsService?.get?.(id)?.session) : undefined;
+
+    // 1. Authoritative DSH projection metadata (live or cached): lastPromptAt / blank.
+    const liveMeta = readLiveListMetadata(live);
+    if (liveMeta && (typeof liveMeta.lastPromptAt === 'number' || liveMeta.blank === true)) {
+      const lastPrompt = typeof liveMeta.lastPromptAt === 'number' && Number.isFinite(liveMeta.lastPromptAt) ? liveMeta.lastPromptAt : 0;
+      return { updatedAt: Math.max(createdAt, lastPrompt), authoritative: true };
+    }
+    const cachedMeta = readCachedListMetadata(header);
+    if (cachedMeta && (typeof cachedMeta.lastPromptAt === 'number' || cachedMeta.blank === true)) {
+      const lastPrompt = typeof cachedMeta.lastPromptAt === 'number' && Number.isFinite(cachedMeta.lastPromptAt) ? cachedMeta.lastPromptAt : 0;
+      return { updatedAt: Math.max(createdAt, lastPrompt), authoritative: true };
+    }
+
+    // 2. Live in-memory events or explicit activity timestamp on record/live.
+    if (Array.isArray(live?.events) && live.events.length > 0) {
+      let maxEventTime = 0;
+      for (const ev of live.events) {
+        if (ev?.type === 'session/title') continue;
+        if (typeof ev?.time === 'number' && Number.isFinite(ev.time) && ev.time > maxEventTime) maxEventTime = ev.time;
+      }
+      if (maxEventTime > 0) return { updatedAt: Math.max(createdAt, maxEventTime), authoritative: true };
+    }
+    for (const candidate of [live?.lastActivityAt, live?.updatedAt, record?.lastActivityAt, record?.updatedAt, header?.updatedAt]) {
+      if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0) {
+        return { updatedAt: Math.max(createdAt, candidate), authoritative: true };
+      }
+    }
+
+    // 3. Fallback when projection cache/activity metadata is unavailable.
+    const titleUpdated = typeof titleEntry?.updatedAt === 'number' && Number.isFinite(titleEntry.updatedAt) ? titleEntry.updatedAt : 0;
+    return { updatedAt: Math.max(createdAt, titleUpdated), authoritative: false };
   }
 
   function liveStateFor(sessionId) {
     const agent = agentsService?.get?.(sessionId);
     const live = sessionsService?.get?.(sessionId) ?? agent?.session;
-    if (!live && !agent) return {};
+    let retainMainView = Number(live?.retainedBy?.mainView ?? agent?.session?.retainedBy?.mainView ?? 0) || 0;
+    try {
+      const info = sessionsService?.retainInfo?.(sessionId)?.getSnapshot?.()?.retainedBy?.mainView;
+      if (typeof info === 'number' && info > retainMainView) retainMainView = info;
+    } catch {}
+    if (!live && !agent && retainMainView <= 0) return {};
     const running = agent?.status === 'running' || agent?.busy === true
       || agent?.phase?.kind === 'maintenance' || agent?.inbox?.hasPending === true
       || live?.running === true || live?.status === 'running' || live?.status === 'ongoing';
     return {
       running,
+      ...(retainMainView > 0 ? { retainedBy: { mainView: retainMainView } } : {}),
       ...(typeof live?.runningSubagentCount === 'number' ? { runningSubagentCount: live.runningSubagentCount } : {}),
       ...(live?.pendingInteraction != null ? { pendingInteraction: true } : {}),
     };
@@ -239,30 +331,38 @@ export function createArchiveCatalog({
     if (sort && !VALID_SORTS.has(sort)) {
       throw new TrashError('archive/bad-request', 'Invalid sort order.');
     }
+    const checkScope = captureScope?.(false);
     const favorites = getFavorites();
     const filteredIds = favoritesOnly ? ids.filter((id) => favorites.has(id)) : ids;
     const records = await loadMetadata(filteredIds, signal);
+    checkScope?.();
     const needsFullTitles = Boolean(dateFrom || dateTo || sort === 'updatedDesc' || sort === 'updatedAsc' || sort === 'titleAsc');
+    const buildRow = (r, titles, failedTitles) => {
+      const id = r.header.id;
+      const t = titles.get(id);
+      const activity = resolveActivity(r, t);
+      const owner = workspaceId === ALL_PROJECTS_ID ? workspaceOfSession(id) : null;
+      return {
+        sessionId: id,
+        workspaceId: owner ? owner.id : workspaceId,
+        ...(owner ? { projectTitle: owner.title } : {}),
+        title: t?.title ?? '',
+        createdAt: r.header.createdAt ?? 0,
+        updatedAt: activity.updatedAt,
+        activityAuthoritative: activity.authoritative,
+        ...(failedTitles?.has(id) ? { titleFailed: true } : {}),
+        live: Boolean(r.live),
+        persisted: Boolean(r.persisted),
+        favorite: favorites.has(id),
+        ...liveStateFor(id),
+      };
+    };
     let allItems;
     if (needsFullTitles) {
-      const titles = await readTitles(records.map((r) => r.header.id), signal);
-      allItems = records.map((r) => {
-        const id = r.header.id;
-        const t = titles.get(id);
-        const owner = workspaceId === ALL_PROJECTS_ID ? workspaceOfSession(id) : null;
-        return {
-          sessionId: id,
-          workspaceId: owner ? owner.id : workspaceId,
-          ...(owner ? { projectTitle: owner.title } : {}),
-          title: t?.title ?? '',
-          createdAt: r.header.createdAt ?? 0,
-          updatedAt: t?.updatedAt ?? r.header.createdAt ?? 0,
-          live: Boolean(r.live),
-          persisted: Boolean(r.persisted),
-          favorite: favorites.has(id),
-          ...liveStateFor(id),
-        };
-      }).filter((it) => matchesDateRange(it.updatedAt || it.createdAt, dateFrom, dateTo));
+      const { titles, failed } = await readTitleDetails(records.map((r) => r.header.id), signal);
+      checkScope?.();
+      allItems = records.map((r) => buildRow(r, titles, failed))
+        .filter((it) => matchesDateRange(it.updatedAt || it.createdAt, dateFrom, dateTo));
       sortItems(allItems, sort);
     }
 
@@ -287,24 +387,9 @@ export function createArchiveCatalog({
       items = allItems.slice(offset, offset + limit);
     } else {
       const slice = records.slice(offset, offset + limit);
-      const titles = await readTitles(slice.map((r) => r.header.id), signal);
-      items = slice.map((r) => {
-        const id = r.header.id;
-        const t = titles.get(id);
-        const owner = workspaceId === ALL_PROJECTS_ID ? workspaceOfSession(id) : null;
-        return {
-          sessionId: id,
-          workspaceId: owner ? owner.id : workspaceId,
-          ...(owner ? { projectTitle: owner.title } : {}),
-          title: t?.title ?? '',
-          createdAt: r.header.createdAt ?? 0,
-          updatedAt: t?.updatedAt ?? r.header.createdAt ?? 0,
-          live: Boolean(r.live),
-          persisted: Boolean(r.persisted),
-          favorite: favorites.has(id),
-          ...liveStateFor(id),
-        };
-      });
+      const { titles, failed } = await readTitleDetails(slice.map((r) => r.header.id), signal);
+      checkScope?.();
+      items = slice.map((r) => buildRow(r, titles, failed));
     }
 
     const nextOffset = offset + items.length;
@@ -351,7 +436,12 @@ export function createArchiveCatalog({
     unarchivedIdsForProject,
     workspaceOfSession,
     isArchived: (sessionId) => archivedSet().has(sessionId),
+    getFavorites,
+    liveStateFor,
+    resolveActivity,
+    sortItems,
     readTitles,
+    readTitleDetails,
     loadMetadata,
     listArchived,
     listUnarchived,

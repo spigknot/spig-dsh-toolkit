@@ -326,6 +326,66 @@ test('BUG-05: descriptor threads the resolved Toolkit config into core and compa
     'descriptor must forward resolveConfig() output to the core entry');
 });
 
+test('OpenCode session header activates from Toolkit thinkingProvider.opencodeSession config', async (t) => {
+  const defs = [];
+  const hostCtx = { plugin(def) { defs.push(def); return def; } };
+  const toolkitThinking = {
+    opencodeSession: {
+      providers: { 'spig-opencode': { models: { 'go/m1': true } } },
+    },
+  };
+  thinkingProviderComponent.hostPlugin.apply(hostCtx, toolkitThinking);
+  const opencodeDef = defs.find((d) => d.name === 'spig-dsh-toolkit:thinking-provider:opencode');
+  assert.ok(opencodeDef, 'opencode sub-plugin registered');
+
+  const cleanups = [];
+  let streamListener;
+  const captured = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (_input, init) => {
+    captured.push(new Headers(init?.headers).get('x-opencode-session'));
+    return new Response('{}');
+  };
+  t.after(() => {
+    while (cleanups.length) cleanups.pop()();
+    globalThis.fetch = origFetch;
+  });
+
+  const ctx = {
+    settings: {
+      describe() {
+        return [{ ns: 'spig-dsh-toolkit', value: { thinkingProvider: toolkitThinking } }];
+      },
+    },
+    effect(fn) {
+      const off = fn();
+      if (typeof off === 'function') cleanups.push(off);
+    },
+    on(event, fn) {
+      if (event === 'llm/stream') streamListener = fn;
+      return () => {};
+    },
+  };
+  opencodeDef.apply(ctx);
+  assert.equal(typeof streamListener, 'function');
+
+  // Enabled model receives x-opencode-session header.
+  const enabledStream = streamListener(
+    { provider: 'spig-opencode', model: 'go/m1', sessionId: 'session-abc' },
+    () => (async function* () { await globalThis.fetch('https://example.invalid'); yield { type: 'text-delta', text: 'ok' }; })(),
+  );
+  await Array.fromAsync(enabledStream);
+  assert.match(captured[0] ?? '', /^ses_/u, 'x-opencode-session header must be injected from Toolkit config');
+
+  // Control: non-enabled model receives no header.
+  const controlStream = streamListener(
+    { provider: 'spig-opencode', model: 'go/other', sessionId: 'session-abc' },
+    () => (async function* () { await globalThis.fetch('https://example.invalid'); yield { type: 'text-delta', text: 'ok' }; })(),
+  );
+  await Array.fromAsync(controlStream);
+  assert.equal(captured[1], null, 'unconfigured model must not receive x-opencode-session');
+});
+
 function descriptorCompactionCtx({ totalTokens = 600, legacyCompaction } = {}) {
   const events = [
     { seq: 0, type: 'system/message', data: {} },

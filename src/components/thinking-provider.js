@@ -33,7 +33,7 @@ export const thinkingProviderComponent = {
       ctx.plugin({
         name: "spig-dsh-toolkit:thinking-provider:opencode",
         inject: opencodeEntry.inject ?? ["settings", "llm"],
-        apply: (subCtx) => opencodeEntry.apply(subCtx),
+        apply: (subCtx) => opencodeEntry.apply(subCtx, config),
       });
       ctx.plugin({
         name: "spig-dsh-toolkit:thinking-provider:compaction",

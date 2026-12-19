@@ -19,6 +19,7 @@ Rotas por tarefa: [Rotas por tarefa](MAPA-TOOLKIT.md#rotas-por-tarefa).
   (`node scripts/build.mjs`) para gerar `lib/client.js`.
 - O mapa é o detalhe (áreas, histórico, gates, contagens): `MAPA-TOOLKIT.md`.
   `docs/MAPA-GERAL-SPIG-DSH-TOOLKIT.md` é histórico, não roteador.
+- **Isolamento de componentes (hard):** cada módulo em `components/*` é independente — remover qualquer um não pode quebrar os demais. Restrinja mudanças de código ao componente em escopo (e seus testes) e nunca crie dependências entre componentes; se uma correção exigir tocar em mais de um componente ou em código compartilhado (`src/`), pare e pergunte ao usuário antes.
 
 ## Host reload & verifying running code
 - The DSH host may remount plugins in-process, **or** keep loaded ESM modules cached until a full host restart.

@@ -309,6 +309,63 @@ test('ArchiveManagerPanel supports sidebarEntry toggle, unarchived tab, and main
   assert.ok(find(render(), n => n.type === 'button' && n.children.join('').includes('to Trash')).length, 'maintenance only moves to Trash');
 });
 
+// DSH 0.2.2-rc.5 navigation.ts: replaceMain selects the reference and closes
+// the panel; watchNavigation then reconciles on BOTH sessions and workspaces.
+for (const label of ['Open (keep archived)', 'Unarchive & open']) test(`${label} keeps the selected transcript after the panel closes and a stale archive snapshot arrives`, async t => {
+  const archived = new Set(['s1', 'other']);
+  const workspaces = { list: { getSnapshot: () => ({ archivedSessionIds: [...archived] }) } };
+  const sessions = { retainInfo: id => ({ getSnapshot: () => ({ retainedBy: { mainView: Number(uiWorkspace.mainReference?.sessionId === id) } }) }) };
+  const uiWorkspace = {
+    openSession(sessionId) { this.mainReference = { sessionId }; unmount(); },
+    clearArchivedCurrent() {
+      if (!archived.has(this.mainReference?.sessionId)) return false;
+      this.mainReference = undefined;
+      return true;
+    },
+  };
+  const original = uiWorkspace.clearArchivedCurrent;
+  const stops = [];
+  const ctx = {
+    get: key => ({ uiWorkspace, sessions, workspaces })[key],
+    effect(fn) { const stop = fn(); if (stop) stops.push(stop); },
+    locale: { register() {}, bind: () => k => k }, slots: { inject() {} },
+  };
+  const factory = new Function('fetch', 'window', `${source}\nreturn createArchiveManagerClient;`)(async () => Response.json({ result: { ok: true, value: {} } }), new EventTarget());
+  const writes = [];
+  const { render, mod, unmount } = mountPanel(async (method, payload) => {
+    if (method === 'spig-archive.listArchived') return { items: [{ sessionId: 's1', title: 'Original' }] };
+    if (method === 'spig-archive.unarchive') writes.push(payload.sessionId);
+    return {};
+  }, ctx, undefined, factory);
+  mod.apply(ctx);
+  t.after(() => stops.reverse().forEach(fn => fn()));
+  render(); await flush();
+  find(render(), n => n.type === 'button' && n.children.includes(label))[0].props.onClick();
+  await flush();
+  assert.deepEqual(writes, label.startsWith('Unarchive') ? ['s1'] : []);
+  assert.equal(uiWorkspace.mainReference?.sessionId, 's1');
+  uiWorkspace.clearArchivedCurrent();
+  assert.equal(uiWorkspace.mainReference?.sessionId, 's1', 'native reconcile must not replace the conversation with an empty selection');
+  if (writes.length) {
+    archived.delete('s1');
+    assert.equal(uiWorkspace.clearArchivedCurrent(), false);
+    archived.add('s1'); // an intentional later archive must clear normally
+  } else {
+    assert.equal(uiWorkspace.clearArchivedCurrent(), false);
+    uiWorkspace.openSession('other');
+  }
+  assert.equal(uiWorkspace.clearArchivedCurrent(), true);
+  stops.splice(0).reverse().forEach(fn => fn());
+  assert.equal(uiWorkspace.clearArchivedCurrent, original);
+});
+
+test('unavailable navigation reports the failure instead of silently claiming a conversation opened', async () => {
+  const { render } = mountPanel(async method => method.endsWith('listArchived') ? { items: [{ sessionId: 's1' }] } : {}, { get: () => undefined });
+  render(); await flush();
+  find(render(), n => n.children.includes('Open (keep archived)'))[0].props.onClick();
+  assert.ok(find(render(), n => n.props.role === 'alert' && n.children.some(c => /could not open/i.test(c))).length);
+});
+
 for (const first of [0, 1]) test(`two Archive panels restore navigation exactly, closing ${first} first`, () => {
   const { createArchivedNavigator } = createArchiveManagerClient(() => ({}));
   const original = () => true;

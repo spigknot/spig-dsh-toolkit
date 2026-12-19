@@ -29,6 +29,9 @@ function createArchiveManagerClient(require) {
       noArchived: 'No archived conversations in this project.',
       noUnarchived: 'No unarchived conversations in this project.',
       noMatches: 'No matching archived conversations.',
+      noMatchesYet: 'Nothing matched in the sessions checked so far. Continue searching to check the rest.',
+      continueSearch: 'Continue searching',
+      searchUnreadable: '{count} conversation(s) could not be read during search.',
       emptyTrash: 'Trash is empty.',
       untitled: 'Untitled conversation',
       archive: 'Archive',
@@ -41,6 +44,7 @@ function createArchiveManagerClient(require) {
       unarchiving: 'Unarchiving…',
       unarchiveAndOpen: 'Unarchive & open',
       openArchived: 'Open (keep archived)',
+      openFailed: 'Could not open this conversation. Reload the page and try again.',
       moveToTrash: 'Move to trash',
       movingToTrash: 'Removing…',
       moveSelectedToTrash: 'Move selected to trash ({count})',
@@ -70,6 +74,7 @@ function createArchiveManagerClient(require) {
       confirmTitle: 'Delete permanently?',
       confirmBody: 'This permanently hides "{title}" ({project}) from Archive Manager and Toolkit Session Search. You will not be able to restore it here. Session files on disk are not deleted.',
       confirmPhysicalBody: 'This permanently deletes "{title}" ({project}), its logs, cache, and subagent descendants from disk. This cannot be undone.',
+      confirmDescendantsNote: 'Includes {count} known subagent descendant(s).',
       confirmAction: 'Delete permanently',
       cancel: 'Cancel',
       errorPrefix: 'Error: {error}',
@@ -107,6 +112,8 @@ function createArchiveManagerClient(require) {
       renameFolder: 'Rename folder', deleteFolder: 'Delete folder',
       confirmFolder: 'Delete the empty folder “{name}”?',
       notEmpty: 'Move all sessions out of this folder before deleting it.',
+      folderDeleteCheckFailed: 'Could not verify whether this folder is empty. Try again.',
+      retryCheck: 'Try again',
       folderDeleted: 'Folder deleted.', folderRenamed: 'Folder renamed.',
       movedToArchive: 'Moved back to the archived list.',
       sidebarToggle: 'Show shortcut in sidebar',
@@ -137,6 +144,9 @@ function createArchiveManagerClient(require) {
       idleNone: 'No idle sessions eligible (favorites, open, running, and pending chats are protected).',
       idleConfirm: 'Archive {count} idle session(s)',
       idleTitle: '{count} idle candidate(s) (≥ {days} days)',
+      idleInvalidDays: 'Enter a whole number of days between 1 and 36500.',
+      idleScopeChanged: 'Idle preview scope changed. Run Preview idle again before archiving.',
+      scopeMismatch: 'The displayed list does not match the current project or filters. Reload and try again.',
       move: 'Move',
       moving: 'Moving…',
       moveSelect: 'Move to workspace…',
@@ -156,6 +166,10 @@ function createArchiveManagerClient(require) {
       cacheNone: 'All session list caches look healthy.',
       cacheFound: '{count} session(s) missing list cache.',
       cacheRebuilt: 'Rebuilt {count} cache entry(ies).',
+      cacheSummary: 'Rebuilt {rebuilt}, skipped {skipped}, missing source {missing}, failed {failed}.',
+      cacheRetryFailed: 'Retry failed ({count})',
+      cacheFailuresTitle: 'Failed cache entries:',
+      cacheMissingTitle: 'Missing source logs:',
       toolsUnavailable: 'Not supported by this host version.',
     },
     pt: {
@@ -184,6 +198,9 @@ function createArchiveManagerClient(require) {
       noArchived: 'Nenhuma conversa arquivada neste projeto.',
       noUnarchived: 'Nenhuma conversa não arquivada neste projeto.',
       noMatches: 'Nenhuma correspondência nas arquivadas.',
+      noMatchesYet: 'Nenhuma correspondência nas sessões verificadas até agora. Continue a busca para verificar o restante.',
+      continueSearch: 'Continuar busca',
+      searchUnreadable: '{count} conversa(s) não puderam ser lidas durante a busca.',
       emptyTrash: 'A lixeira está vazia.',
       untitled: 'Conversa sem título',
       archive: 'Arquivar',
@@ -196,6 +213,7 @@ function createArchiveManagerClient(require) {
       unarchiving: 'Desarquivando…',
       unarchiveAndOpen: 'Desarquivar e abrir',
       openArchived: 'Abrir (manter arquivada)',
+      openFailed: 'Não foi possível abrir esta conversa. Recarregue a página e tente novamente.',
       moveToTrash: 'Mover para a lixeira',
       movingToTrash: 'Removendo…',
       moveSelectedToTrash: 'Mandar selecionadas para a lixeira ({count})',
@@ -225,6 +243,7 @@ function createArchiveManagerClient(require) {
       confirmTitle: 'Excluir permanentemente?',
       confirmBody: 'Isso oculta permanentemente "{title}" ({project}) no Archive Manager e no Session Search do Toolkit. Não será possível restaurar por aqui. Os arquivos no disco não são apagados.',
       confirmPhysicalBody: 'Isso apaga permanentemente "{title}" ({project}), seus logs, cache e subagentes do disco. Esta ação não pode ser desfeita.',
+      confirmDescendantsNote: 'Inclui {count} subagente(s) descendente(s) conhecido(s).',
       confirmAction: 'Excluir permanentemente',
       cancel: 'Cancelar',
       errorPrefix: 'Erro: {error}',
@@ -262,6 +281,8 @@ function createArchiveManagerClient(require) {
       renameFolder: 'Renomear pasta', deleteFolder: 'Excluir pasta',
       confirmFolder: 'Excluir a pasta vazia “{name}”?',
       notEmpty: 'Mova todas as sessões para fora desta pasta antes de excluí-la.',
+      folderDeleteCheckFailed: 'Não foi possível verificar se esta pasta está vazia. Tente novamente.',
+      retryCheck: 'Tentar novamente',
       folderDeleted: 'Pasta excluída.', folderRenamed: 'Pasta renomeada.',
       movedToArchive: 'Devolvida à lista de arquivadas.',
       sidebarToggle: 'Mostrar atalho na barra lateral',
@@ -292,6 +313,9 @@ function createArchiveManagerClient(require) {
       idleNone: 'Nenhuma sessão ociosa elegível (favoritas, abertas, em execução e pendentes são protegidas).',
       idleConfirm: 'Arquivar {count} ociosa(s)',
       idleTitle: '{count} candidata(s) ociosa(s) (≥ {days} dias)',
+      idleInvalidDays: 'Informe um número inteiro de dias entre 1 e 36500.',
+      idleScopeChanged: 'O escopo da prévia de ociosas mudou. Execute a prévia novamente antes de arquivar.',
+      scopeMismatch: 'A lista exibida não corresponde ao projeto ou filtros atuais. Recarregue e tente novamente.',
       move: 'Mover',
       moving: 'Movendo…',
       moveSelect: 'Mover para workspace…',
@@ -311,6 +335,10 @@ function createArchiveManagerClient(require) {
       cacheNone: 'Todos os caches de lista estão saudáveis.',
       cacheFound: '{count} sessão(ões) sem cache de lista.',
       cacheRebuilt: '{count} entrada(s) de cache reconstruída(s).',
+      cacheSummary: '{rebuilt} reconstruído(s), {skipped} ignorado(s), {missing} sem origem, {failed} com falha.',
+      cacheRetryFailed: 'Tentar falhas novamente ({count})',
+      cacheFailuresTitle: 'Falhas na reconstrução do cache:',
+      cacheMissingTitle: 'Logs de origem ausentes:',
       toolsUnavailable: 'Não suportado por esta versão do host.',
     },
   };
@@ -401,11 +429,10 @@ function createArchiveManagerClient(require) {
     for (const fn of sidebarListeners) { try { fn(sidebarEntryEnabled); } catch {} }
   }
 
-  /**
-   * Reversible wrapper around navigation.clearArchivedCurrent so clicking
-   * "Open (keep archived)" lets the user read/continue an archived conversation
-   * without unarchiving it.
-   */
+  // DSH closes the panel synchronously in openSession, then reconciles the
+  // selection on session/workspace updates. The guard belongs to the plugin,
+  // not to the React panel which initiated navigation.
+  let componentNavigator;
   const navigationOwners = new WeakMap();
   function createArchivedNavigator(ctx) {
     let navigation;
@@ -413,7 +440,8 @@ function createArchiveManagerClient(require) {
     const owner = { ctx };
 
     function resolveNav() {
-      const nav = ctx?.get?.('navigation') ?? ctx?.get?.('uiWorkspace')?.navigation;
+      const workspace = ctx?.get?.('uiWorkspace');
+      const nav = typeof workspace?.openSession === 'function' ? workspace : workspace?.navigation ?? ctx?.get?.('navigation');
       if (!nav || nav === navigation) return navigation;
       restore();
       navigation = nav;
@@ -426,11 +454,23 @@ function createArchiveManagerClient(require) {
           state.wrapped = function (...args) {
             const current = state.current;
             if (current?.allowedId) {
+              const id = current.allowedId;
               const sessions = current.ctx?.get?.('sessions');
-              const row = sessions?.list?.getSnapshot?.()?.byId?.[current.allowedId];
-              if ((row?.retainedBy?.mainView ?? 0) > 0) return false;
+              // mainReference is the exact reference that DSH would release.
+              // A subsequent selection (even of the same ID) is not exempt.
+              const selected = 'mainReference' in nav
+                ? nav.mainReference?.sessionId === id && (!current.reference || nav.mainReference === current.reference)
+                : (sessions?.retainInfo?.(id)?.getSnapshot?.()?.retainedBy?.mainView
+                  ?? sessions?.list?.getSnapshot?.()?.byId?.[id]?.retainedBy?.mainView ?? 0) > 0;
+              const archived = current.ctx?.get?.('workspaces')?.list?.getSnapshot?.()?.archivedSessionIds;
+              // The unarchive RPC may settle before the client sees the change.
+              // Stop protecting immediately once the new snapshot arrives.
+              if (selected && (archived ? archived.includes(id) : current.keepArchived)) return false;
+              if (!current.opening) {
+                current.reference = undefined;
+                state.current = undefined;
+              }
             }
-            state.current = undefined;
             return original.apply(this, args);
           };
           try { nav.clearArchivedCurrent = state.wrapped; } catch { state.wrapped = undefined; }
@@ -444,17 +484,25 @@ function createArchiveManagerClient(require) {
 
     function open(sessionId, { keepArchived = true } = {}) {
       const nav = resolveNav();
-      const opener = nav?.openSession ?? ctx?.get?.('uiWorkspace')?.openSession;
-      if (typeof opener !== 'function') return false;
-      owner.allowedId = keepArchived ? sessionId : undefined;
-      if (shared) shared.current = owner;
+      if (!sessionId || typeof nav?.openSession !== 'function') return false;
+      const archived = ctx?.get?.('workspaces')?.list?.getSnapshot?.()?.archivedSessionIds;
+      const protect = archived ? archived.includes(sessionId) : keepArchived;
+      if (protect && typeof nav.clearArchivedCurrent === 'function' && !shared.wrapped) return false;
+      const previous = shared.current;
+      const guard = { ctx, owner, allowedId: sessionId, keepArchived, opening: true };
+      shared.current = protect ? guard : undefined;
       try {
-        opener.call(nav ?? ctx?.get?.('uiWorkspace'), sessionId);
+        nav.openSession(sessionId);
+        guard.reference = nav.mainReference;
+        if ('mainReference' in nav && guard.reference?.sessionId !== sessionId) {
+          shared.current = previous;
+          return false;
+        }
         return true;
       } catch {
-        owner.allowedId = undefined;
+        shared.current = previous;
         return false;
-      }
+      } finally { guard.opening = false; }
     }
 
     function restore() {
@@ -462,7 +510,7 @@ function createArchiveManagerClient(require) {
       const nav = navigation, state = shared;
       navigation = shared = undefined;
       state.owners.delete(owner);
-      if (state.current === owner) state.current = undefined;
+      if (state.current?.owner === owner) state.current = undefined;
       if (state.owners.size) return;
       navigationOwners.delete(nav);
       if (state.wrapped && Object.getOwnPropertyDescriptor(nav, 'clearArchivedCurrent')?.value === state.wrapped) {
@@ -574,6 +622,9 @@ function createArchiveManagerClient(require) {
     const [dateTo, setDateTo] = useState('');
     const [sort, setSort] = useState('updatedDesc');
     const [items, setItems] = useState([]);
+    const [listScope, setListScope] = useState(null);
+    const [listError, setListError] = useState(null);
+    const [unreadableCount, setUnreadableCount] = useState(0);
     const [nextCursor, setNextCursor] = useState(undefined);
     const [complete, setComplete] = useState(true);
     const [trashItems, setTrashItems] = useState([]);
@@ -593,6 +644,7 @@ function createArchiveManagerClient(require) {
     }
     const [folder, setFolder] = useState(null);
     const [folderItems, setFolderItems] = useState([]);
+    const [folderUnreadableCount, setFolderUnreadableCount] = useState(0);
     const [folderInput, setFolderInput] = useState('');
     const [folderTerm, setFolderTerm] = useState('');
     const [folderCursor, setFolderCursor] = useState();
@@ -614,16 +666,55 @@ function createArchiveManagerClient(require) {
     const [previewLoading, setPreviewLoading] = useState(false);
     const [idleDays, setIdleDays] = useState(30);
     const [idlePreviewData, setIdlePreviewData] = useState(null);
+    const [idleLoading, setIdleLoading] = useState(false);
     const [movingSessionId, setMovingSessionId] = useState(null);
     const [orphanDiag, setOrphanDiag] = useState(null);
     const [cacheDiag, setCacheDiag] = useState(null);
+    const [cacheReport, setCacheReport] = useState(null);
 
     const reqGen = useRef(0);
+    const idleReqGen = useRef(0);
+    const idleAbortRef = useRef(null);
+    const deleteCheckGen = useRef(0);
     const trashAllScopeRef = useRef(null);
     const abortRef = useRef(null);
     const panelSignal = useRef(null);
+
+    function getCurrentSessionId() {
+      try {
+        const ws = ctx?.get?.('uiWorkspace') ?? ctx?.root?.get?.('uiWorkspace');
+        const fromWs = ws?.mainReference?.sessionId ?? ws?.navigation?.mainReference?.sessionId;
+        if (typeof fromWs === 'string' && fromWs) return fromWs;
+        const nav = ctx?.get?.('navigation') ?? ctx?.root?.get?.('navigation');
+        if (typeof nav?.mainReference?.sessionId === 'string' && nav.mainReference.sessionId) return nav.mainReference.sessionId;
+        const sessions = ctx?.get?.('sessions') ?? ctx?.root?.get?.('sessions');
+        const snap = sessions?.list?.getSnapshot?.();
+        if (snap?.byId && typeof snap.byId === 'object') {
+          for (const row of Object.values(snap.byId)) {
+            if (row?.retainedBy?.mainView > 0 && typeof row.id === 'string' && row.id) return row.id;
+          }
+        }
+      } catch {}
+      return undefined;
+    }
+
+    function invalidatePendingList() {
+      abortRef.current?.abort();
+      reqGen.current += 1;
+      setLoading(false);
+    }
+
+    function parseIdleDays(value) {
+      const raw = String(value ?? '').trim();
+      if (!/^\d+$/.test(raw)) return null;
+      const n = Number(raw);
+      return Number.isSafeInteger(n) && n >= 1 && n <= 36500 ? n : null;
+    }
     const navRef = useRef(null);
-    if (!navRef.current) navRef.current = injectedNav ?? createArchivedNavigator(ctx);
+    if (!navRef.current) navRef.current = injectedNav ?? componentNavigator ?? createArchivedNavigator(ctx);
+    function openConversation(sessionId, keepArchived) {
+      if (navRef.current?.open(sessionId, { keepArchived }) === false) setError(t('openFailed'));
+    }
 
     // A pagination cursor is bound to the exact ordered/filtered ID set; any
     // membership change (including local mutations) makes it stale. callRpc
@@ -634,8 +725,25 @@ function createArchiveManagerClient(require) {
     // against. Any filter, project, cursor, or membership change afterwards
     // (reload, local mutation, failed reload) must abort the confirm — the
     // destructive target must never silently widen or drift.
-    const trashAllScopeSignature = () => JSON.stringify([projectId, activeTerm, favoritesOnly, dateFrom, dateTo, sort, nextCursor ?? '', items.map((it) => it.sessionId).join('\u0001')]);
+    const scopeMatches = Boolean(
+      listScope
+      && listScope.tab === tab
+      && listScope.projectId === projectId
+      && listScope.activeTerm === (tab === 'archived' ? activeTerm : '')
+      && listScope.favoritesOnly === favoritesOnly
+      && listScope.dateFrom === dateFrom
+      && listScope.dateTo === dateTo
+      && listScope.sort === sort,
+    );
+    const trashAllScopeSignature = () => JSON.stringify([
+      listScope?.projectId ?? '', projectId, activeTerm, favoritesOnly, dateFrom, dateTo, sort,
+      nextCursor ?? '', items.map((it) => it.sessionId).join('\u0001'),
+    ]);
     function openTrashAllConfirm() {
+      if (!scopeMatches || listError || !items.length) {
+        setError(t('scopeMismatch'));
+        return;
+      }
       trashAllScopeRef.current = trashAllScopeSignature();
       setConfirmingTrashAll(true);
     }
@@ -670,13 +778,40 @@ function createArchiveManagerClient(require) {
       }
     }
 
-    async function loadSessionList(scope, wsId, query, cursor, append = false) {
-      if (!wsId) { setItems([]); setNextCursor(undefined); setComplete(true); return; }
+    async function loadSessionList(scope, wsId, query, cursor, append = false, retried = false) {
+      if (!wsId) {
+        setItems([]);
+        setListScope(null);
+        setListError(null);
+        setUnreadableCount(0);
+        setNextCursor(undefined);
+        setComplete(true);
+        return;
+      }
       if (panelSignal.current?.aborted) return;
       const { gen, signal } = startRequest();
       setLoading(true);
       setError(null);
-      if (!append) setSelectedIds(new Set());
+      if (!append) {
+        setItems([]);
+        setListScope(null);
+        setListError(null);
+        setUnreadableCount(0);
+        setNextCursor(undefined);
+        setComplete(true);
+        setSelectedIds(new Set());
+        setConfirmingTrashAll(false);
+        closePreview();
+      }
+      const appliedScope = {
+        tab: scope,
+        projectId: wsId,
+        activeTerm: scope === 'archived' ? query : '',
+        favoritesOnly,
+        dateFrom,
+        dateTo,
+        sort,
+      };
       try {
         const isSearch = scope === 'archived' && Boolean(query);
         const method = isSearch
@@ -684,32 +819,39 @@ function createArchiveManagerClient(require) {
           : scope === 'unarchived'
             ? 'spig-archive.listUnarchived'
             : 'spig-archive.listArchived';
-        const payload = isSearch
-          ? { workspaceId: wsId, term: query, cursor }
-          : {
-            workspaceId: wsId,
-            ...(cursor ? { cursor } : {}),
-            ...(dateFrom ? { dateFrom } : {}),
-            ...(dateTo ? { dateTo } : {}),
-            ...(favoritesOnly ? { favoritesOnly: true } : {}),
-            ...(sort ? { sort } : {}),
-          };
+        const payload = {
+          workspaceId: wsId,
+          ...(isSearch ? { term: query } : {}),
+          ...(cursor ? { cursor } : {}),
+          ...(dateFrom ? { dateFrom } : {}),
+          ...(dateTo ? { dateTo } : {}),
+          ...(favoritesOnly ? { favoritesOnly: true } : {}),
+          ...(sort ? { sort } : {}),
+        };
         const res = await rpc(method, payload, signal);
         if (reqGen.current !== gen) return;
         setItems((prev) => (append ? [...prev, ...(res.items ?? [])] : (res.items ?? [])));
+        setListScope(appliedScope);
+        setListError(null);
         setNextCursor(res.nextCursor);
-        setComplete(res.complete !== false);
+        setComplete(res.complete !== false && !res.nextCursor);
+        const bad = Array.isArray(res.unreadable) ? res.unreadable.length : 0;
+        setUnreadableCount((prev) => (append ? prev + bad : bad));
       } catch (e) {
         if (reqGen.current !== gen || e.name === 'AbortError' || e.code === 'archive/cancelled') return;
-        // BUG11: a dead cursor must not stay attached to "Load more" (every
-        // retry fails identically). Invalidate it and restart once from
-        // page 1 with a fresh fingerprint; a no-cursor call cannot loop.
-        if (cursor && isStaleCursorError(e)) {
+        // BUG11/BUG12: a dead cursor or mid-flight concurrent move must not
+        // linger. Invalidate and restart once from page 1 with a fresh scope.
+        if ((cursor && isStaleCursorError(e)) || (!cursor && !retried && (e?.code ?? e?.details?.code) === 'archive/stale')) {
           setNextCursor(undefined);
           setComplete(false);
-          void loadSessionList(scope, wsId, query);
+          void loadSessionList(scope, wsId, query, undefined, false, true);
           return;
         }
+        if (!append) {
+          setItems([]);
+          setListScope(null);
+        }
+        setListError(e.message);
         setError(e.message);
       } finally {
         if (reqGen.current === gen) setLoading(false);
@@ -739,9 +881,16 @@ function createArchiveManagerClient(require) {
       if (tab === nextTab && folder === nextFolder) return;
       abortRef.current?.abort();
       reqGen.current += 1;
+      idleAbortRef.current?.abort();
+      idleReqGen.current += 1;
       setLoading(false);
       setNotice(null);
       setError(null);
+      setListError(null);
+      setListScope(null);
+      setUnreadableCount(0);
+      setIdlePreviewData(null);
+      setIdleLoading(false);
       closePreview();
       setConfirmingTrashAll(false);
       setSelectedIds(new Set());
@@ -749,6 +898,7 @@ function createArchiveManagerClient(require) {
       setFolderTerm('');
       setFolderCursor(undefined);
       setFolderItems([]);
+      setFolderUnreadableCount(0);
       setFolder(nextFolder);
       setTab(nextTab);
     }
@@ -761,6 +911,7 @@ function createArchiveManagerClient(require) {
       if (!cursor) {
         setFolderItems([]);
         setFolderCursor(undefined);
+        setFolderUnreadableCount(0);
       }
       try {
         const res = folder
@@ -770,6 +921,8 @@ function createArchiveManagerClient(require) {
         if (folder) {
           setFolderItems(prev => cursor ? [...prev, ...res.items] : res.items ?? []);
           setFolderCursor(res.nextCursor);
+          const bad = Array.isArray(res.unreadable) ? res.unreadable.length : 0;
+          setFolderUnreadableCount(prev => cursor ? prev + bad : bad);
         } else setFolders(res.folders ?? []);
       } catch (e) {
         if (reqGen.current !== gen || e.name === 'AbortError') return;
@@ -799,16 +952,44 @@ function createArchiveManagerClient(require) {
         sidebarListeners.delete(onSync);
         reqGen.current += 1;
         abortRef.current?.abort();
-        if (!injectedNav) navRef.current?.dispose?.();
+        idleReqGen.current += 1;
+        idleAbortRef.current?.abort();
+        deleteCheckGen.current += 1;
+        if (!injectedNav && navRef.current !== componentNavigator) navRef.current?.dispose?.();
       };
     }, []);
 
     useEffect(() => { reloadTab(); }, [tab, folder, projectId, activeTerm, favoritesOnly, dateFrom, dateTo, sort]);
 
     // A filter/project change invalidates the scope a dangling Move-all
-    // confirmation was opened against: close it so it cannot be confirmed
-    // against the new list under the old scope.
-    useEffect(() => { setConfirmingTrashAll(false); }, [favoritesOnly, dateFrom, dateTo, sort, projectId, activeTerm]);
+    // confirmation or preview was opened against (BUG-06).
+    useEffect(() => {
+      setConfirmingTrashAll(false);
+      closePreview();
+    }, [favoritesOnly, dateFrom, dateTo, sort, projectId, activeTerm]);
+
+    // Changing project, threshold days, or tab invalidates any idle preview
+    // and cancels in-flight idleRequests so late replies cannot land under B (BUG-05).
+    useEffect(() => {
+      idleReqGen.current += 1;
+      idleAbortRef.current?.abort();
+      setIdleLoading(false);
+      setIdlePreviewData(null);
+    }, [projectId, idleDays, tab]);
+
+    // Reconcile selection whenever the rendered list changes so filtered-out
+    // rows cannot remain invisibly selected (BUG-09).
+    useEffect(() => {
+      const visible = new Set(items.map((it) => it.sessionId));
+      setSelectedIds((prev) => {
+        let changed = false;
+        for (const id of prev) { if (!visible.has(id)) { changed = true; break; } }
+        if (!changed) return prev;
+        const next = new Set();
+        for (const id of prev) { if (visible.has(id)) next.add(id); }
+        return next;
+      });
+    }, [items]);
 
     useEffect(() => {
       if (!confirming && !confirmingTrashAll && !previewData) return;
@@ -863,6 +1044,14 @@ function createArchiveManagerClient(require) {
         setItems((prev) => prev
           .map((it) => (it.sessionId === item.sessionId ? { ...it, favorite: nextFav } : it))
           .filter((it) => !favoritesOnly || it.favorite));
+        if (favoritesOnly && !nextFav) {
+          setSelectedIds((prev) => {
+            if (!prev.has(item.sessionId)) return prev;
+            const next = new Set(prev);
+            next.delete(item.sessionId);
+            return next;
+          });
+        }
       } catch (e) { setError(e.message); } finally { setBusyRow(null); }
     }
 
@@ -909,10 +1098,18 @@ function createArchiveManagerClient(require) {
     }
 
     async function handleArchiveOne(item) {
+      if (!scopeMatches || listError || (projectId !== ALL_PROJECTS && item.workspaceId && item.workspaceId !== projectId)) {
+        setError(t('scopeMismatch'));
+        return;
+      }
       setError(null);
       setBusyRow({ id: item.sessionId, action: 'archive' });
       try {
-        await rpc('spig-archive.archive', { sessionId: item.sessionId });
+        await rpc('spig-archive.archive', {
+          sessionId: item.sessionId,
+          ...(projectId !== ALL_PROJECTS ? { workspaceId: projectId } : {}),
+        });
+        invalidatePendingList();
         setItems((prev) => prev.filter((it) => it.sessionId !== item.sessionId));
         setSelectedIds((prev) => { const n = new Set(prev); n.delete(item.sessionId); return n; });
         setNotice({ text: t('archivedNote'), undoArchiveIds: [item.sessionId] });
@@ -920,7 +1117,7 @@ function createArchiveManagerClient(require) {
       } catch (e) { setError(e.message); } finally { setBusyRow(null); }
     }
 
-    async function archiveBatch(sessionIds) {
+    async function archiveBatch(sessionIds, extraPayload = {}) {
       if (sessionIds.length === 0) return;
       setError(null);
       setBatchProgress({ done: 0, total: sessionIds.length });
@@ -929,8 +1126,9 @@ function createArchiveManagerClient(require) {
       try {
         for (const sid of sessionIds) {
           try {
-            await rpc('spig-archive.archive', { sessionId: sid });
+            await rpc('spig-archive.archive', { sessionId: sid, ...extraPayload });
             succeeded.push(sid);
+            invalidatePendingList();
             setItems((prev) => prev.filter((it) => it.sessionId !== sid));
             setSelectedIds((prev) => { const n = new Set(prev); n.delete(sid); return n; });
           } catch (e) {
@@ -966,19 +1164,56 @@ function createArchiveManagerClient(require) {
     }
 
     async function handlePreviewIdle() {
-      const days = Math.max(1, Math.min(36500, Math.floor(Number(idleDays) || 30)));
+      const days = parseIdleDays(idleDays);
+      if (days === null) {
+        setIdlePreviewData(null);
+        setError(t('idleInvalidDays'));
+        return;
+      }
+      if (panelSignal.current?.aborted) return;
+      idleAbortRef.current?.abort();
+      const ac = new AbortController();
+      idleAbortRef.current = ac;
+      const gen = ++idleReqGen.current;
+      const requestedProject = projectId;
+      const currentSessionId = getCurrentSessionId();
       setError(null);
-      setLoading(true);
+      setIdlePreviewData(null);
+      setIdleLoading(true);
       try {
-        const res = await rpc('spig-archive.idleCandidates', { workspaceId: projectId, days });
-        setIdlePreviewData(res);
-      } catch (e) { setError(e.message); } finally { setLoading(false); }
+        const payload = {
+          workspaceId: requestedProject,
+          days,
+          ...(currentSessionId ? { currentSessionId } : {}),
+        };
+        const res = await rpc('spig-archive.idleCandidates', payload, ac.signal);
+        if (idleReqGen.current !== gen || panelSignal.current?.aborted) return;
+        setIdlePreviewData({ ...res, workspaceId: requestedProject, days });
+      } catch (e) {
+        if (idleReqGen.current !== gen || e.name === 'AbortError' || e.code === 'archive/cancelled') return;
+        setError(e.message);
+      } finally {
+        if (idleReqGen.current === gen) setIdleLoading(false);
+      }
     }
 
     async function handleConfirmIdleArchive() {
-      const ids = (idlePreviewData?.items ?? []).map((it) => it.sessionId);
+      const currentDays = parseIdleDays(idleDays);
+      if (!idlePreviewData || idlePreviewData.workspaceId !== projectId || idlePreviewData.days !== currentDays) {
+        setIdlePreviewData(null);
+        setError(t('idleScopeChanged'));
+        return;
+      }
+      const snapshot = idlePreviewData;
+      const ids = (snapshot.items ?? []).map((it) => it.sessionId);
       setIdlePreviewData(null);
-      await archiveBatch(ids);
+      const currentSessionId = getCurrentSessionId();
+      await archiveBatch(ids, {
+        workspaceId: snapshot.workspaceId,
+        idleOnly: true,
+        days: snapshot.days,
+        ...(currentSessionId ? { currentSessionId } : {}),
+      });
     }
 
     async function handleMoveSession(item, targetWorkspaceId) {
@@ -998,10 +1233,15 @@ function createArchiveManagerClient(require) {
     }
 
     async function handleTrash(item) {
+      if (!scopeMatches || listError || (projectId !== ALL_PROJECTS && item.workspaceId && item.workspaceId !== projectId)) {
+        setError(t('scopeMismatch'));
+        return;
+      }
       setError(null);
       setBusyRow({ id: item.sessionId, action: 'trash' });
       try {
         const entry = await rpc('spig-archive.trash', { sessionId: item.sessionId, workspaceId: item.workspaceId || projectId });
+        invalidatePendingList();
         updateSidebarTrash?.([item.sessionId], true);
         setItems((prev) => prev.filter((it) => it.sessionId !== item.sessionId));
         setSelectedIds((prev) => { const n = new Set(prev); n.delete(item.sessionId); return n; });
@@ -1012,10 +1252,29 @@ function createArchiveManagerClient(require) {
 
     function closeFolderDialog() {
       pickerGen.current++;
+      deleteCheckGen.current++;
       setFolderDialog(null);
       setDialogError(null);
       setDraft('');
       setChoosing(false);
+    }
+
+    async function openDeleteFolderDialog() {
+      if (!folder) return;
+      const gen = ++deleteCheckGen.current;
+      if (!folderTerm && !error) {
+        setFolderDialog({ deleting: true, checkingDelete: false, deleteCount: folderItems.length, deleteCheckError: null });
+        return;
+      }
+      setFolderDialog({ deleting: true, checkingDelete: true, deleteCount: null, deleteCheckError: null });
+      try {
+        const res = await folderRpc('spig-archive.listSafe', { folderId: folder.id }, panelSignal.current);
+        if (deleteCheckGen.current !== gen || panelSignal.current?.aborted) return;
+        setFolderDialog({ deleting: true, checkingDelete: false, deleteCount: (res?.items ?? []).length, deleteCheckError: null });
+      } catch (e) {
+        if (deleteCheckGen.current !== gen || panelSignal.current?.aborted || e.name === 'AbortError') return;
+        setFolderDialog({ deleting: true, checkingDelete: false, deleteCount: null, deleteCheckError: e.message });
+      }
     }
 
     async function chooseDestination(rows) {
@@ -1038,9 +1297,14 @@ function createArchiveManagerClient(require) {
 
     async function fileSessions(destination) {
       const rows = folderDialog.rows;
+      const fromArchive = rows.some((r) => r.entryId === undefined);
+      if (fromArchive && (!scopeMatches || listError || (projectId !== ALL_PROJECTS && rows.some((r) => r.workspaceId && r.workspaceId !== projectId)))) {
+        throw new Error(t('scopeMismatch'));
+      }
       const targets = rows.map(({ sessionId, workspaceId, entryId, revision }) => entryId
         ? { sessionId, entryId, revision } : { sessionId, workspaceId: workspaceId || projectId });
       await folderRpc('spig-archive.moveToFolder', { folderId: destination.id, items: targets });
+      invalidatePendingList();
       const moved = new Set(rows.map(row => row.sessionId));
       updateSidebarTrash?.(moved, true);
       setItems(prev => prev.filter(it => !moved.has(it.sessionId)));
@@ -1094,6 +1358,7 @@ function createArchiveManagerClient(require) {
       setBusyRow({ id: entry.entryId, action: method });
       try {
         await folderRpc(method, { entryId: entry.entryId, revision: entry.revision });
+        invalidatePendingList();
         updateSidebarTrash?.([entry.sessionId], method === 'spig-archive.folderToTrash');
         setFolderItems(prev => prev.filter(it => it.entryId !== entry.entryId));
         closePreview();
@@ -1128,6 +1393,10 @@ function createArchiveManagerClient(require) {
 
     async function trashBatch(targets) {
       if (targets.length === 0) return;
+      if (!scopeMatches || listError || (projectId !== ALL_PROJECTS && targets.some((it) => it.workspaceId && it.workspaceId !== projectId))) {
+        setError(t('scopeMismatch'));
+        return;
+      }
       setError(null);
       setBatchProgress({ done: 0, total: targets.length });
       let done = 0;
@@ -1135,6 +1404,7 @@ function createArchiveManagerClient(require) {
         for (const item of targets) {
           await rpc('spig-archive.trash', { sessionId: item.sessionId, workspaceId: item.workspaceId || projectId });
           done += 1;
+          invalidatePendingList();
           setItems((prev) => prev.filter((it) => it.sessionId !== item.sessionId));
           setSelectedIds((prev) => { const n = new Set(prev); n.delete(item.sessionId); return n; });
           setBatchProgress({ done, total: targets.length });
@@ -1154,8 +1424,8 @@ function createArchiveManagerClient(require) {
       setConfirmingTrashAll(false);
       if (!projectId) return;
       // Defense in depth: abort if the scope drifted since the dialog opened
-      // or the visible list is a previous result sitting in a reload error.
-      if (error || !trashAllScopeRef.current || trashAllScopeRef.current !== trashAllScopeSignature()) {
+      // or the visible list does not match the current project/filters (BUG-06).
+      if (error || listError || !scopeMatches || !trashAllScopeRef.current || trashAllScopeRef.current !== trashAllScopeSignature()) {
         setError(t('trashAllScopeChanged'));
         return;
       }
@@ -1222,15 +1492,20 @@ function createArchiveManagerClient(require) {
     }
 
     async function handleUnarchive(item, openAfter = false) {
+      if (!scopeMatches || listError || (projectId !== ALL_PROJECTS && item.workspaceId && item.workspaceId !== projectId)) {
+        setError(t('scopeMismatch'));
+        return;
+      }
       setError(null);
       setBusyRow({ id: item.sessionId, action: 'unarchive' });
       try {
         await rpc('spig-archive.unarchive', { sessionId: item.sessionId });
+        invalidatePendingList();
         setItems((prev) => prev.filter((it) => it.sessionId !== item.sessionId));
         setSelectedIds((prev) => { const n = new Set(prev); n.delete(item.sessionId); return n; });
         setNotice({ text: t('unarchivedNote') });
         void loadProjects();
-        if (openAfter && !panelSignal.current?.aborted) navRef.current?.open(item.sessionId, { keepArchived: false });
+        if (openAfter && !panelSignal.current?.aborted) openConversation(item.sessionId, false);
       } catch (e) { setError(e.message); } finally { setBusyRow(null); }
     }
 
@@ -1287,27 +1562,52 @@ function createArchiveManagerClient(require) {
 
     async function handleScanCaches() {
       setError(null);
+      setCacheReport(null);
       setLoading(true);
       try { setCacheDiag(await rpc('spig-archive.diagnoseCaches')); }
       catch (e) { setError(e.message); }
       finally { setLoading(false); }
     }
 
-    async function handleRebuildCaches() {
-      const list = cacheDiag?.items ?? [];
+    async function handleRebuildCaches(overrideItems = null) {
+      const list = Array.isArray(overrideItems) ? overrideItems : (cacheDiag?.items ?? []);
       if (list.length === 0) return;
+      const byId = new Map(list.map((it) => [it.sessionId, it]));
       setError(null);
       setBatchProgress({ done: 0, total: list.length });
-      let rebuiltTotal = 0;
+      const rebuiltSessionIds = [];
+      const missingSourceSessionIds = [];
+      const skippedSessionIds = [];
+      const failures = [];
       try {
         for (let i = 0; i < list.length; i += 20) {
           const chunk = list.slice(i, i + 20);
           const res = await rpc('spig-archive.rebuildCaches', { items: chunk });
-          rebuiltTotal += res.rebuiltSessionIds?.length ?? 0;
+          const missing = new Set(res?.missingSourceSessionIds ?? []);
+          for (const id of res?.rebuiltSessionIds ?? []) rebuiltSessionIds.push(id);
+          for (const id of missing) missingSourceSessionIds.push(id);
+          for (const id of res?.skippedSessionIds ?? []) { if (!missing.has(id)) skippedSessionIds.push(id); }
+          for (const f of res?.failures ?? []) {
+            const orig = byId.get(f.sessionId);
+            failures.push({ ...f, ...(orig?.identity ? { identity: orig.identity } : {}) });
+          }
           setBatchProgress({ done: Math.min(i + chunk.length, list.length), total: list.length });
         }
-        setNotice({ text: t('cacheRebuilt', { count: rebuiltTotal }) });
-        setCacheDiag(await rpc('spig-archive.diagnoseCaches'));
+        const report = { rebuiltSessionIds, skippedSessionIds, missingSourceSessionIds, failures };
+        setCacheReport(report);
+        const hasExtra = skippedSessionIds.length > 0 || missingSourceSessionIds.length > 0 || failures.length > 0;
+        setNotice({
+          text: hasExtra
+            ? t('cacheSummary', {
+              rebuilt: rebuiltSessionIds.length,
+              skipped: skippedSessionIds.length,
+              missing: missingSourceSessionIds.length,
+              failed: failures.length,
+            })
+            : t('cacheRebuilt', { count: rebuiltSessionIds.length }),
+        });
+        if (failures.length > 0) setError(failures.map((f) => `${f.sessionId} (${f.stage || 'error'}): ${f.message}`).join('; '));
+        try { setCacheDiag(await rpc('spig-archive.diagnoseCaches')); } catch {}
       } catch (e) { setError(e.message); } finally { setBatchProgress(null); }
     }
 
@@ -1316,6 +1616,7 @@ function createArchiveManagerClient(require) {
     const realWorkspaces = projects.filter((p) => !p.unassigned && p.path);
     const selectedProject = projects.find((p) => p.id === projectId);
     const busy = Boolean(busyRow) || Boolean(batchProgress);
+    const visibleSelected = items.filter((it) => selectedIds.has(it.sessionId));
     const trashAllFiltered = Boolean(favoritesOnly || dateFrom || dateTo);
     const currentProjectLabel = projectId === ALL_PROJECTS
       ? t('allProjects')
@@ -1323,7 +1624,7 @@ function createArchiveManagerClient(require) {
 
     const statusText = batchProgress
       ? (batchProgress.total > 0 ? t('removingProgress', batchProgress) : t('loadingSessions'))
-      : loading
+      : (loading || idleLoading)
         ? ((tab === 'folders' ? folderTerm : activeTerm) ? t('searching') : t('loadingSessions'))
         : tab === 'archived'
           ? (activeTerm
@@ -1380,7 +1681,7 @@ function createArchiveManagerClient(require) {
           h('button', { type: 'button', 'data-spig-archive-action': 'rename-folder', style: btnStyle(false, busy), disabled: busy,
             onClick: () => { setDraft(folder.name); setFolderDialog({ renaming: true }); } }, t('renameFolder')),
           h('button', { type: 'button', 'data-spig-archive-action': 'delete-folder', style: btnStyle(true, busy || loading), disabled: busy || loading,
-            onClick: () => setFolderDialog({ deleting: true }) }, t('deleteFolder')),
+            onClick: () => void openDeleteFolderDialog() }, t('deleteFolder')),
         ),
         h('form', {
           'data-spig-archive-form': 'folder-search', style: flow,
@@ -1395,6 +1696,8 @@ function createArchiveManagerClient(require) {
           h('button', { type: 'submit', disabled: busy, style: accentButton(busy) }, t('searchButton')),
           folderTerm && h('button', { type: 'button', disabled: busy, style: btnStyle(false, busy), onClick: () => { setFolderInput(''); searchFolder(''); } }, t('clearSearch')),
         ),
+        folderUnreadableCount > 0 && h('span', { role: 'status', style: { fontSize: '12px', color: 'var(--dsw-alias-state-warning-secondary, #b45309)' } }, t('searchUnreadable', { count: folderUnreadableCount })),
+        !folderItems.length && !loading && !error && folderTerm && folderCursor && h('span', { role: 'status', style: { fontSize: '13px', color: secondary } }, t('noMatchesYet')),
         !folderItems.length && !loading && !error && !folderCursor && (folderTerm
           ? h('span', { role: 'status', style: { fontSize: '13px', color: secondary } }, t('folderNoMatches'))
           : h('div', { style: { ...stack, padding: '28px 12px', alignItems: 'center', textAlign: 'center', fontSize: '13px' } },
@@ -1423,7 +1726,7 @@ function createArchiveManagerClient(require) {
             h('div', { style: flow },
               moveButton([entry]),
               h('button', { type: 'button', style: btnStyle(false, busy), disabled: busy, onClick: () => void handlePreview(entry) }, t('preview')),
-              h('button', { type: 'button', style: btnStyle(false, busy), disabled: busy, onClick: () => navRef.current?.open(entry.sessionId, { keepArchived: true }) }, t('openArchived')),
+              h('button', { type: 'button', style: btnStyle(false, busy), disabled: busy, onClick: () => openConversation(entry.sessionId, true) }, t('openArchived')),
               h('details', { className: 'spig-archive-more' },
                 h('summary', { style: { ...btnStyle(), color: secondary } }, t('moreActions')),
                 h('div', { style: { ...flow, paddingTop: '8px' } },
@@ -1440,7 +1743,7 @@ function createArchiveManagerClient(require) {
     }
 
     function renderFolderDialog() {
-      const { creating, rows, entry, renaming, deleting } = folderDialog;
+      const { creating, rows, entry, renaming, deleting, checkingDelete, deleteCount, deleteCheckError } = folderDialog;
       const heading = t(deleting ? 'deleteFolder' : renaming ? 'renameFolder' : entry ? 'description' : creating ? 'newFolder' : 'chooseFolder');
       return h('dialog', {
         className: 'spig-archive-dialog', 'aria-label': heading,
@@ -1453,12 +1756,19 @@ function createArchiveManagerClient(require) {
           rows && !creating && newFolderButton,
         ),
         rows && h('span', { style: { color: secondary } }, rows.length === 1 ? rows[0].title || t('untitled') : countText(rows.length)),
-        deleting ? (folderItems.length || folderTerm || error
-          ? h('span', null, t('notEmpty'))
-          : h('div', { style: stack },
-            h('span', null, t('confirmFolder', { name: folder.name })),
-            h('button', { type: 'button', 'data-spig-archive-action': 'confirm-delete-folder', style: btnStyle(true, busy), disabled: busy, onClick: () => void changeFolder('delete') }, t('deleteFolder')),
-          )) : entry ? h('form', {
+        deleting ? (checkingDelete
+          ? h('span', { role: 'status' }, t('loadingSessions'))
+          : deleteCheckError
+            ? h('div', { style: stack },
+              h('span', { role: 'alert', style: { color: 'var(--dsw-alias-state-error-primary)' } }, `${t('folderDeleteCheckFailed')} (${deleteCheckError})`),
+              h('button', { type: 'button', 'data-spig-archive-action': 'retry-delete-check', style: btnStyle(false, busy), disabled: busy, onClick: () => void openDeleteFolderDialog() }, t('retryCheck')),
+            )
+            : deleteCount > 0
+              ? h('span', null, t('notEmpty'))
+              : h('div', { style: stack },
+                h('span', null, t('confirmFolder', { name: folder.name })),
+                h('button', { type: 'button', 'data-spig-archive-action': 'confirm-delete-folder', style: btnStyle(true, busy), disabled: busy, onClick: () => void changeFolder('delete') }, t('deleteFolder')),
+              )) : entry ? h('form', {
           'data-spig-archive-form': 'description', style: stack,
           onSubmit: e => { e.preventDefault(); void saveDescription(entry); },
         },
@@ -1570,7 +1880,7 @@ function createArchiveManagerClient(require) {
             style: { ...inputStyle, width: '76px' },
           }),
         ),
-        h('button', { type: 'button', style: btnStyle(false, busy || loading), disabled: busy || loading, onClick: () => void handlePreviewIdle() }, t('idlePreview')),
+        h('button', { type: 'button', style: btnStyle(false, busy || loading || idleLoading), disabled: busy || loading || idleLoading, onClick: () => void handlePreviewIdle() }, t('idlePreview')),
       ),
       idlePreviewData && tab === 'unarchived' && h('div', { role: 'region', style: { padding: '10px 12px', borderRadius: '8px', border: '1px solid rgba(59,130,246,0.4)', background: 'rgba(59,130,246,0.06)', display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '12px' } },
         h('strong', null, t('idleTitle', { count: idlePreviewData.items?.length ?? 0, days: idlePreviewData.days })),
@@ -1586,27 +1896,27 @@ function createArchiveManagerClient(require) {
       ),
       statusText && h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' } },
         h('div', { role: 'status', style: { fontSize: '12px', fontWeight: batchProgress || loading ? 600 : 400, opacity: 0.85 } }, statusText),
-        showProjectBar && items.length > 0 && h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
+        showProjectBar && items.length > 0 && scopeMatches && !listError && h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
           h('button', {
             type: 'button', style: btnStyle(false, busy || loading), disabled: busy || loading,
             onClick: () => {
-              if (selectedIds.size === items.length) setSelectedIds(new Set());
+              if (visibleSelected.length === items.length) setSelectedIds(new Set());
               else setSelectedIds(new Set(items.map((i) => i.sessionId)));
             },
-          }, selectedIds.size === items.length ? t('clearSelection') : t('selectAllVisible', { count: items.length })),
-          tab === 'archived' && selectedIds.size > 0 && moveButton(items.filter(it => selectedIds.has(it.sessionId)), true),
-          tab === 'archived' && selectedIds.size > 0 && h('button', {
+          }, visibleSelected.length === items.length ? t('clearSelection') : t('selectAllVisible', { count: items.length })),
+          tab === 'archived' && visibleSelected.length > 0 && moveButton(visibleSelected, true),
+          tab === 'archived' && visibleSelected.length > 0 && h('button', {
             type: 'button', style: btnStyle(true, busy || loading), disabled: busy || loading,
-            onClick: () => void trashBatch(items.filter((it) => selectedIds.has(it.sessionId))),
-          }, t('moveSelectedToTrash', { count: selectedIds.size })),
+            onClick: () => void trashBatch(visibleSelected),
+          }, t('moveSelectedToTrash', { count: visibleSelected.length })),
           tab === 'archived' && !activeTerm && h('button', {
             type: 'button', style: btnStyle(true, busy || loading), disabled: busy || loading,
             onClick: () => openTrashAllConfirm(),
           }, t('moveAllToTrash')),
-          tab === 'unarchived' && selectedIds.size > 0 && h('button', {
+          tab === 'unarchived' && visibleSelected.length > 0 && h('button', {
             type: 'button', style: btnStyle(false, busy || loading), disabled: busy || loading,
-            onClick: () => void archiveBatch([...selectedIds]),
-          }, t('archiveSelected', { count: selectedIds.size })),
+            onClick: () => void archiveBatch(visibleSelected.map((it) => it.sessionId), projectId !== ALL_PROJECTS ? { workspaceId: projectId } : {}),
+          }, t('archiveSelected', { count: visibleSelected.length })),
         ),
       ),
       confirmingTrashAll && h('div', { role: 'dialog', 'aria-modal': 'true', 'aria-label': t('confirmTrashAllTitle'), style: { padding: '12px 14px', borderRadius: '8px', border: '1px solid rgba(239,68,68,0.45)', background: 'rgba(239,68,68,0.08)', display: 'flex', flexDirection: 'column', gap: '10px' } },
@@ -1640,6 +1950,7 @@ function createArchiveManagerClient(require) {
         notice.undoArchiveIds && h('button', { type: 'button', style: btnStyle(false, busy), disabled: busy, onClick: () => void handleUndoArchiveBatch(notice.undoArchiveIds) }, t('undoBatch')),
       ),
       error && h('div', { role: 'alert', style: { fontSize: '12px', color: 'var(--dsw-alias-state-error-primary, #ef4444)' } }, t('errorPrefix', { error })),
+      tab === 'archived' && activeTerm && unreadableCount > 0 && h('div', { role: 'status', style: { fontSize: '12px', color: 'var(--dsw-alias-state-warning-secondary, #b45309)' } }, t('searchUnreadable', { count: unreadableCount })),
       previewData && h('div', { role: 'dialog', 'aria-label': t('previewTitle'), style: { padding: '12px 14px', borderRadius: '8px', border: '1px solid var(--dsw-alias-border-l2, rgba(148,163,184,0.35))', background: 'var(--dsw-alias-bg-layer-2, rgba(148,163,184,0.06))', display: 'flex', flexDirection: 'column', gap: '8px' } },
         h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' } },
           h('strong', { style: { fontSize: '13px' } }, `${t('previewTitle')}: ${previewData.title}`),
@@ -1663,7 +1974,7 @@ function createArchiveManagerClient(require) {
       ),
       (tab === 'archived' || tab === 'unarchived')
         ? (items.length === 0 && !loading
-          ? h('p', { style: { margin: 0, fontSize: '12px', opacity: 0.7 } }, tab === 'unarchived' ? t('noUnarchived') : (activeTerm ? t('noMatches') : t('noArchived')))
+          ? h('p', { style: { margin: 0, fontSize: '12px', opacity: 0.7 } }, tab === 'unarchived' ? t('noUnarchived') : (activeTerm ? ((!complete || nextCursor) ? t('noMatchesYet') : t('noMatches')) : t('noArchived')))
           : h('ul', { style: { listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: '8px' } },
             items.map((item) => {
               const rowBusy = busyRow?.id === item.sessionId;
@@ -1696,7 +2007,7 @@ function createArchiveManagerClient(require) {
                   h('button', { type: 'button', style: btnStyle(false, busy), disabled: busy, onClick: () => void handlePreview(item) }, t('preview')),
                   tab === 'archived' && h('button', {
                     type: 'button', style: btnStyle(false, busy), disabled: busy,
-                    onClick: () => navRef.current?.open(item.sessionId, { keepArchived: true }),
+                    onClick: () => openConversation(item.sessionId, true),
                   }, t('openArchived')),
                   tab === 'archived' && h('button', { type: 'button', style: btnStyle(false, busy), disabled: busy, onClick: () => void handleUnarchive(item, false) },
                     rowBusy && busyRow.action === 'unarchive' ? t('unarchiving') : t('unarchive'),
@@ -1749,11 +2060,36 @@ function createArchiveManagerClient(require) {
             h('p', { style: { margin: 0, fontSize: '12px', opacity: 0.8 } }, t('cacheDesc')),
             !caps.canRebuildCache
               ? h('p', { style: { margin: 0, fontSize: '12px', opacity: 0.65 } }, t('toolsUnavailable'))
-              : h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
-                h('button', { type: 'button', style: btnStyle(false, loading || busy), disabled: loading || busy, onClick: () => void handleScanCaches() }, t('cacheScan')),
-                cacheDiag && cacheDiag.count > 0 && h('button', { type: 'button', style: btnStyle(false, loading || busy), disabled: loading || busy, onClick: () => void handleRebuildCaches() }, t('cacheRebuild', { count: cacheDiag.count })),
-                cacheDiag && h('span', { style: { fontSize: '12px' } },
-                  cacheDiag.count === 0 ? t('cacheNone') : t('cacheFound', { count: cacheDiag.count }),
+              : h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
+                h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
+                  h('button', { type: 'button', style: btnStyle(false, loading || busy), disabled: loading || busy, onClick: () => void handleScanCaches() }, t('cacheScan')),
+                  cacheDiag && cacheDiag.count > 0 && h('button', { type: 'button', style: btnStyle(false, loading || busy), disabled: loading || busy, onClick: () => void handleRebuildCaches() }, t('cacheRebuild', { count: cacheDiag.count })),
+                  cacheDiag && h('span', { style: { fontSize: '12px' } },
+                    cacheDiag.count === 0 ? t('cacheNone') : t('cacheFound', { count: cacheDiag.count }),
+                  ),
+                ),
+                cacheReport && h('div', { 'data-spig-archive-report': 'cache', style: { display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px', padding: '8px 10px', borderRadius: '7px', border: '1px solid var(--dsw-alias-border-l2, rgba(148,163,184,0.25))' } },
+                  h('span', { role: 'status' }, t('cacheSummary', {
+                    rebuilt: cacheReport.rebuiltSessionIds.length,
+                    skipped: cacheReport.skippedSessionIds.length,
+                    missing: cacheReport.missingSourceSessionIds.length,
+                    failed: cacheReport.failures.length,
+                  })),
+                  cacheReport.missingSourceSessionIds.length > 0 && h('div', { style: { opacity: 0.85 } },
+                    `${t('cacheMissingTitle')} ${cacheReport.missingSourceSessionIds.join(', ')}`,
+                  ),
+                  cacheReport.failures.length > 0 && h('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px' } },
+                    h('strong', { style: { fontSize: '12px', color: 'var(--dsw-alias-state-error-primary, #ef4444)' } }, t('cacheFailuresTitle')),
+                    h('ul', { style: { margin: 0, paddingLeft: '18px' } },
+                      cacheReport.failures.map((f) => h('li', { key: `${f.sessionId}-${f.stage ?? ''}` }, `${f.sessionId} [${f.stage || 'error'}]: ${f.message}`)),
+                    ),
+                    cacheReport.failures.some((f) => f.identity) && h('button', {
+                      type: 'button', 'data-spig-archive-action': 'retry-cache-failures',
+                      style: { ...btnStyle(false, loading || busy), alignSelf: 'flex-start' },
+                      disabled: loading || busy,
+                      onClick: () => void handleRebuildCaches(cacheReport.failures.filter((f) => f.identity).map((f) => ({ sessionId: f.sessionId, identity: f.identity }))),
+                    }, t('cacheRetryFailed', { count: cacheReport.failures.filter((f) => f.identity).length })),
+                  ),
                 ),
               ),
           ),
@@ -1787,7 +2123,7 @@ function createArchiveManagerClient(require) {
       showProjectBar && nextCursor && h('button', {
         type: 'button', style: btnStyle(false, loading || busy), disabled: loading || busy,
         onClick: () => void loadSessionList(tab, projectId, activeTerm, nextCursor, true),
-      }, t('loadMore')),
+      }, tab === 'archived' && activeTerm ? t('continueSearch') : t('loadMore')),
       // A normal-flow confirmation below the Trash list can be off screen.
       confirming && h('dialog', {
         'aria-label': t('confirmTitle'),
@@ -1806,6 +2142,9 @@ function createArchiveManagerClient(require) {
             title: confirming.title || t('untitled'),
             project: confirming.projectTitle || t('unassigned'),
           }),
+        ),
+        confirming.physicalDeleteSupported && confirming.descendantCount > 0 && h('p', { style: { margin: '0 0 14px', fontSize: '12px', color: 'var(--dsw-alias-state-warning-secondary, #b45309)' } },
+          t('confirmDescendantsNote', { count: confirming.descendantCount }),
         ),
         h('div', { style: { display: 'flex', justifyContent: 'flex-end', flexWrap: 'wrap', gap: '8px' } },
           h('button', { type: 'button', autoFocus: true, style: btnStyle(), onClick: () => setConfirming(null) }, t('cancel')),
@@ -1841,44 +2180,95 @@ function createArchiveManagerClient(require) {
     return { ...list, ids: list.ids.filter(id => !hidden.has(id)), byId };
   }
 
+  const VISIBILITY_KEY = Symbol.for('spig.toolkit.sessionVisibility');
   let updateSidebarTrash;
   function setupSidebarTrash(ctx) {
     const { slots } = ctx;
     if (!slots.entriesOfSlot || !slots.provideRoot) return () => {};
     const { createElement: h, useMemo, useSyncExternalStore } = require('react');
     let hidden = null;
+    let disposed = false;
+    let retryTimer = null;
     const listeners = new Set();
     const subscribe = fn => { listeners.add(fn); return () => listeners.delete(fn); };
     const snapshot = () => hidden;
     const publish = next => {
       hidden = next;
-      for (const fn of listeners) fn();
+      for (const fn of listeners) { try { fn(); } catch {} }
     };
+    // Publish hidden-session visibility via the neutral per-context registry
+    // so sibling surfaces (such as Global Search) exclude folders/Trash without
+    // coupling directly to Archive Manager (BUG-17 / BUG-18).
+    const visHost = (ctx && ctx.root) ? ctx.root : ctx;
+    let visReg = null;
+    const visProvider = { getHiddenSnapshot: snapshot, subscribe };
+    if (visHost && typeof visHost === 'object') {
+      try {
+        visReg = visHost[VISIBILITY_KEY];
+        if (!visReg) {
+          visReg = { providers: new Set(), listeners: new Set() };
+          visHost[VISIBILITY_KEY] = visReg;
+        }
+        visReg.providers.add(visProvider);
+        for (const fn of visReg.listeners) { try { fn(); } catch {} }
+      } catch { visReg = null; }
+    }
     // Reapply successful local writes if a boot/focus snapshot was already in flight.
     let pending;
     const update = (ids, trashed) => {
-      const next = new Set(hidden);
+      const next = hidden ? new Set(hidden) : null;
       for (const id of ids) {
         pending?.changes.set(id, trashed);
-        if (trashed) next.add(id); else next.delete(id);
+        if (next) { if (trashed) next.add(id); else next.delete(id); }
       }
-      if (hidden) publish(next);
+      if (next) publish(next);
     };
     updateSidebarTrash = update;
+    const clearRetry = () => {
+      if (retryTimer !== null) { clearTimeout(retryTimer); retryTimer = null; }
+    };
+    const scheduleRetry = () => {
+      if (disposed || retryTimer !== null) return;
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        if (!disposed) void refresh();
+      }, 3000);
+      retryTimer?.unref?.();
+    };
     async function refresh() {
+      if (disposed) return;
+      clearRetry();
       pending?.controller.abort();
       const controller = new AbortController();
       const changes = new Map();
       pending = { controller, changes };
       let next;
+      let failed = false;
       try {
         const data = await callRpc('spig-archive.listTrash', { idsOnly: true }, controller.signal);
+        if (data?.corrupt === true) {
+          // Fail closed on corrupt registry: hide all archived sessions until fixed.
+          if (!controller.signal.aborted && !disposed) {
+            pending = undefined;
+            if (hidden !== null) publish(null);
+          }
+          return;
+        }
         next = new Set(data.sessionIds ?? data.items.map(item => item.sessionId));
       } catch {
+        failed = true;
+      }
+      if (controller.signal.aborted || disposed) return;
+      pending = undefined;
+      if (failed) {
+        // BUG-18: NEVER convert an initial unknown state (`null`) into an empty
+        // Set on fetch failure — keep fail-closed (`null`) and retry.
+        if (hidden === null) {
+          scheduleRetry();
+          return;
+        }
         next = new Set(hidden);
       }
-      if (controller.signal.aborted) return;
-      pending = undefined;
       for (const [id, trashed] of changes) {
         if (trashed) next.add(id); else next.delete(id);
       }
@@ -1912,9 +2302,15 @@ function createArchiveManagerClient(require) {
       };
     });
     return () => {
+      disposed = true;
+      clearRetry();
       globalThis.removeEventListener?.('focus', refresh);
       pending?.controller.abort();
       if (updateSidebarTrash === update) updateSidebarTrash = undefined;
+      if (visReg) {
+        visReg.providers.delete(visProvider);
+        for (const fn of visReg.listeners) { try { fn(); } catch {} }
+      }
       detach();
     };
   }
@@ -1989,6 +2385,14 @@ function createArchiveManagerClient(require) {
   }
 
   function apply(ctx, host) {
+    ctx.effect(() => {
+      const navigator = createArchivedNavigator(ctx);
+      componentNavigator = navigator;
+      return () => {
+        navigator.dispose();
+        if (componentNavigator === navigator) componentNavigator = undefined;
+      };
+    }, 'spig-dsh-toolkit: archive session navigation');
     ctx.effect(() => ctx.locale.register(namespace, dictionaries), 'spig-dsh-toolkit: archive manager locale');
     const t = ctx.locale.bind(namespace);
     ctx.effect(() => setupSidebarTrash(ctx), 'spig-dsh-toolkit: hide trash in workspace browser');

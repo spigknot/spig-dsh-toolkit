@@ -420,3 +420,42 @@ test('loginApiKey accepts mode per provider and rejects everything else', async 
     assert.equal(res.error.code, 'bad-request');
   }
 });
+
+test('saved accountOrder without rotationAllowed orders failover without enforcing 95% rotation caps', async () => {
+  const { rotationCandidates } = await import('../components/subscriptions/lib/providers/pool-family.js');
+  const members = ['a', 'b'].map(account => ({ provider: 'claude', account, model: 'm' }));
+  const quotas = new Map([
+    [members[0], { available: false, usedPercent: 96 }],
+    [members[1], { available: true, usedPercent: 10 }],
+  ]);
+  // Rotation OFF (enforceLimits: false): 96% account stays usable for failover after b.
+  const offPolicy = { accountOrder: ['a', 'b'], rotationAtPercent: Infinity, rotationNextMaxPercent: Infinity, enforceLimits: false };
+  assert.deepEqual(rotationCandidates(members, quotas, 'b', offPolicy).map(m => m.account), ['b', 'a']);
+  assert.deepEqual(rotationCandidates(members, quotas, 'a', offPolicy).map(m => m.account), ['a', 'b']);
+  // Control: rotation ON enforces the 95/95 caps and skips 96% account a.
+  const onPolicy = { accountOrder: ['a', 'b'], rotationAtPercent: 95, rotationNextMaxPercent: 95, enforceLimits: true };
+  assert.deepEqual(rotationCandidates(members, quotas, 'b', onPolicy).map(m => m.account), ['b']);
+  // Bundle check: rotationFor gates limits behind rotationAllowed === true.
+  const bundle = readFileSync(new URL('../components/subscriptions/lib/index.js', import.meta.url), 'utf8');
+  assert.match(bundle, /const limitsEnabled = rotationAllowed === true;[\s\S]*?enforceLimits: limitsEnabled/u);
+});
+
+test('confirming the same serving account never overwrites a user-saved accountOrder', async () => {
+  const { rotationQueue } = await import('../components/subscriptions/lib/providers/pool-family.js');
+  const accounts = ['a', 'b', 'c'].map(key => ({ key }));
+  assert.equal(rotationQueue(accounts, ['b', 'a', 'c'], 'a', 'a'), undefined, 'same account in middle of queue must be a no-op');
+  assert.deepEqual(rotationQueue(accounts, ['b', 'a', 'c'], 'b', 'a'), ['a', 'c', 'b'], 'real replacement still advances queue');
+  const members = ['a', 'b'].map(account => ({ provider: 'claude', account, model: 'm' }));
+  const changes = [];
+  const pool = new PoolAdapter({
+    adapters: { claude: { async *streamAccount() { yield { type: 'text-delta', text: 'ok' }; } } },
+    health: { isMemberAvailable: () => true },
+    usage: { quotaFor: async () => ({ available: true, usedPercent: 10 }) },
+    rotationFor: () => ({ accountOrder: ['b', 'a'], rotationAtPercent: Infinity, rotationNextMaxPercent: Infinity, enforceLimits: false }),
+    onServing: async (...args) => { changes.push(args); },
+    onWarn() {},
+  });
+  pool.remember('m', 's', members[0]);
+  await Array.fromAsync(pool.streamMembers({ model: 'm', sessionId: 's', messages: [] }, members));
+  assert.deepEqual(changes, [], 'sticky account a serving again must not rewrite saved order [b, a]');
+});

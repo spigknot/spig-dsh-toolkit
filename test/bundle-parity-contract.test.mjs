@@ -386,3 +386,64 @@ return { PoolAdapter };`,
 		assert.equal(pool.sticky.has('s1|claude-opus'), true, `${label}: other provider sticky must stay`);
 	}
 });
+
+test('PoolAdapter.confirmServing skips onServing when prior === account in standalone and bundled index.js', async () => {
+	const region = extractRegion('src/providers/pool.ts');
+	const { orderedAccounts } = await import('../components/subscriptions/lib/providers/pool-family.js');
+	const LlmAdapter = class {};
+	const bundled = new Function(
+		'LlmAdapter', 'LlmError', 'EMPTY_RESPONSE_CODE', 'QUOTA_EXCEEDED_CODE', 'poolKey', 'accountKey', 'classifyPoolFailure', 'memberKey', 'llmErrorFromFailure', 'withAbortSignal', 'streamAccountWithReplay', 'orderedAccounts',
+		`${region}
+return { PoolAdapter };`,
+	)(LlmAdapter, Error, 'EMPTY_RESPONSE', 'QUOTA_EXCEEDED', (p, m) => `${p}/${m}`, (p, a) => `${p}/${a}`, () => ({ action: 'throw' }), (p, a, m) => `${p}/${a}/${m}`, (f) => new Error(f.message), (fn) => fn(), async function* () {}, orderedAccounts);
+
+	for (const [label, PoolClass] of [
+		['standalone', standalonePool.PoolAdapter],
+		['bundled', bundled.PoolAdapter],
+	]) {
+		const changes = [];
+		const members = ['a', 'b'].map((account) => ({ provider: 'claude', account, model: 'm' }));
+		const pool = new PoolClass({
+			adapters: {},
+			rotationFor: () => ({ accountOrder: ['b', 'a'], rotationAtPercent: 95, rotationNextMaxPercent: 95 }),
+			onServing: async (...args) => { changes.push(args); },
+			onWarn: () => {},
+		});
+		pool.remember('m', 's1', members[0]);
+		await pool.confirmServing({ sessionId: 's1', model: 'm' }, members, members[0]);
+		assert.deepEqual(changes, [], `${label}: same serving account must not invoke onServing`);
+		await pool.confirmServing({ sessionId: 's1', model: 'm' }, members, members[1]);
+		assert.deepEqual(changes, [['claude', 'a', 'b']], `${label}: real switch must invoke onServing`);
+	}
+});
+
+test('standalone subscriptions-rpc syncAccountOrder and rosterMembershipChanged match bundled client.js', async () => {
+	const standaloneRpc = await import('../components/subscriptions/lib/client/subscriptions-rpc.js');
+	const clientSource = readFileSync(new URL('./client.js', bundlePath), 'utf8');
+	const start = clientSource.indexOf('function syncAccountOrder(');
+	const end = clientSource.indexOf('var SubscriptionsAuthError =', start);
+	assert.ok(start !== -1 && end > start, 'syncAccountOrder must exist in client.js');
+	const bundledRpc = new Function(`${clientSource.slice(start, end)}
+return { syncAccountOrder, rosterMembershipChanged };`)();
+
+	for (const [label, api] of [['standalone', standaloneRpc], ['bundled', bundledRpc]]) {
+		const view = { provider: 'codex', accounts: [
+			{ key: 'a', isDefault: true, account: 'a@x', usage: { windows: [] } },
+			{ key: 'b', isDefault: false, account: 'b@x', usage: { windows: [] } },
+		] };
+		// No change preserves identity.
+		assert.equal(api.syncAccountOrder(view, { accounts: [{ key: 'a', isDefault: true }, { key: 'b', isDefault: false }] }), view, `${label}: unchanged identity`);
+		// Same pinned order, remote default switched a -> b.
+		const pinned = api.syncAccountOrder(view, { accounts: [{ key: 'a', isDefault: false }, { key: 'b', isDefault: true }] });
+		assert.deepEqual(pinned.accounts.map((r) => [r.key, r.isDefault]), [['a', false], ['b', true]], `${label}: pinned default sync`);
+		assert.equal(pinned.accounts[0].usage, view.accounts[0].usage, `${label}: preserves usage object`);
+		// Reordered + default switched.
+		const reordered = api.syncAccountOrder(view, { accounts: [{ key: 'b', isDefault: true }, { key: 'a', isDefault: false }] });
+		assert.deepEqual(reordered.accounts.map((r) => [r.key, r.isDefault]), [['b', true], ['a', false]], `${label}: reordered default sync`);
+		// Length mismatch returns original view.
+		assert.equal(api.syncAccountOrder(view, { accounts: [{ key: 'b', isDefault: true }] }), view, `${label}: length mismatch`);
+		// Roster membership change detection.
+		assert.equal(api.rosterMembershipChanged({ codex: { accounts: [{ key: 'a' }, { key: 'b' }] } }, { codex: { accounts: [{ key: 'b' }] } }), true, `${label}: logout detected`);
+		assert.equal(api.rosterMembershipChanged({ codex: { accounts: [{ key: 'a' }, { key: 'b' }] } }, { codex: { accounts: [{ key: 'b' }, { key: 'a' }] } }), false, `${label}: reorder only`);
+	}
+});

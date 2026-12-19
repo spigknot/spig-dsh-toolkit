@@ -233,7 +233,7 @@ test('the toolkit owns one Settings entry whose tabs follow active components in
   h.dispose(); h2.dispose();
 });
 
-test('Thinking lists the mounted Subscriptions routes even without models, but never requires the module', async t => {
+test('Thinking lists only connected Subscriptions routes even without models, but never requires the module', async t => {
   const groups = [{id:'opengateway', name:'OpenGateway'}, {id:'codex', name:'My Codex'}];
   let catalogAvailable = true;
   function client(id) {
@@ -252,7 +252,9 @@ test('Thinking lists the mounted Subscriptions routes even without models, but n
   }
   const thinking = active('thinking-provider'), subscriptions = active('subscriptions');
   const factories = {'thinking-provider': client('thinking-provider')};
-  const h = harness([], {}, {...factories, subscriptions:client('subscriptions')});
+  const providers = {codex:{accounts:[{}]}, opengateway:{accounts:[{},{}]}, claude:{accounts:[]}, antigravity:{cliManaged:true, accounts:[]}};
+  let offline = false;
+  const h = harness([], {'subscriptions-auth.status': () => offline ? {ok:false, error:{message:'offline'}} : {ok:true, value:{providers}}}, {...factories, subscriptions:client('subscriptions')});
   t.after(h.dispose);
   const tab = instance => instance.list.options.inject().controller.settingsTabs.getSnapshot().find(entry => entry.id === thinking.id);
   const load = async instance => (await tab(instance).inject().loadProviders()).rows;
@@ -261,14 +263,21 @@ test('Thinking lists the mounted Subscriptions routes even without models, but n
   const original = tab(h);
   await h.status(thinking, subscriptions);
   const rows = await load(h);
-  assert.deepEqual(rows.map(row => row.id).sort(), ['opengateway','codex','claude','antigravity','muse','grok','copilot','spig-commandcode','spig-opencode','spig-opengateway'].sort());
+  assert.deepEqual(rows.map(row => row.id).sort(), ['opengateway','codex','spig-opengateway'].sort());
   assert.equal(rows.find(row => row.id === 'codex').name, 'My Codex');
   assert.equal(rows.find(row => row.id === 'spig-opengateway').name, 'OpenGateway');
   catalogAvailable = false;
   const partial = await tab(h).inject().loadProviders();
   assert.equal(partial.partial, true);
-  assert.equal(partial.rows.length, 9);
+  assert.equal(partial.rows.length, 2);
   assert.ok(partial.rows.every(row => row.subscription));
+  catalogAvailable = true;
+  providers.codex.accounts = [];
+  providers.opengateway.accounts = [];
+  assert.deepEqual(await load(h), [groups[0]], 'logout hides even stale catalog routes, not external providers');
+  offline = true;
+  assert.deepEqual(await tab(h).inject().loadProviders(), {rows:[groups[0]], partial:true});
+  catalogAvailable = false;
   await h.status(thinking, {...subscriptions, enabled:false, active:false});
   await assert.rejects(load(h), /Não foi possível carregar os providers/);
   catalogAvailable = true;
@@ -279,7 +288,8 @@ test('Thinking lists the mounted Subscriptions routes even without models, but n
   t.after(missing.dispose);
   await missing.status(thinking, subscriptions);
   assert.deepEqual(await load(missing), groups);
-  assert.ok([...h.calls,...missing.calls].every(method => method === 'spig-toolkit.status'));
+  assert.equal(h.calls.filter(method => method === 'subscriptions-auth.status').length, 4);
+  assert.ok(missing.calls.every(method => method === 'spig-toolkit.status'));
 });
 
 test('Thinking tab and composer share the confirmed order, never the unsaved draft', async t => {

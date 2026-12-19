@@ -8218,7 +8218,7 @@ var PoolAdapter = class extends LlmAdapter {
 		const policy = this.options.rotationFor?.(provider);
 		if (!policy || !this.options.onServing || !members.every((m) => m.provider === provider)) return;
 		const prior = previous ?? orderedAccounts(members, policy.accountOrder, (m) => m.account)[0]?.account;
-		if (prior === account && policy.accountOrder?.[0] === account) return;
+		if (prior === account) return;
 		try {
 			await this.options.onServing(provider, prior, account);
 		} catch {
@@ -14318,11 +14318,13 @@ function apply(ctx, config) {
 	const rotationFor = (provider) => {
 		const { accountOrder, rotationAllowed, rotationAtPercent, rotationNextMaxPercent } = preferences.get(provider);
 		if (!rotationAllowed && !accountOrder?.length) return;
+		const limitsEnabled = rotationAllowed === true;
 		return {
 			accountOrder,
-			rotationAtPercent: rotationAtPercent ?? QUOTA_FULL_PERCENT,
-			rotationNextMaxPercent: rotationNextMaxPercent ?? QUOTA_FULL_PERCENT,
-			refreshAfterUse: rotationAllowed === true
+			rotationAtPercent: limitsEnabled ? (rotationAtPercent ?? QUOTA_FULL_PERCENT) : Number.POSITIVE_INFINITY,
+			rotationNextMaxPercent: limitsEnabled ? (rotationNextMaxPercent ?? QUOTA_FULL_PERCENT) : Number.POSITIVE_INFINITY,
+			enforceLimits: limitsEnabled,
+			refreshAfterUse: limitsEnabled
 		};
 	};
 	const imagePool = new ImageAccountPool({

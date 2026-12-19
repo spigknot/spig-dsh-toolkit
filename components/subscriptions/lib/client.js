@@ -269,7 +269,8 @@ function cache(rpc) {
 	if (!value) {
 		value = {
 			values: /* @__PURE__ */ new Map(),
-			listeners: /* @__PURE__ */ new Set()
+			listeners: /* @__PURE__ */ new Set(),
+			rosterListeners: /* @__PURE__ */ new Set()
 		};
 		caches.set(rpc, value);
 	}
@@ -295,6 +296,15 @@ function subscribeUsage(rpc, listener) {
 	cache(rpc).listeners.add(listener);
 	return () => {
 		cache(rpc).listeners.delete(listener);
+	};
+}
+function publishRoster(rpc, providers) {
+	for (const listener of cache(rpc).rosterListeners) listener(providers);
+}
+function subscribeRoster(rpc, listener) {
+	cache(rpc).rosterListeners.add(listener);
+	return () => {
+		cache(rpc).rosterListeners.delete(listener);
 	};
 }
 /** Called after a status read so logout cannot leave recoverable account history. */
@@ -1191,14 +1201,46 @@ function watchAccountOrder(rpc, listener) {
 		}
 	};
 }
-/** Reorder existing rows only: never associate cached usage with another login. */
+/** Reorder existing rows and sync roster metadata (such as isDefault) without reassigning cached usage. */
 function syncAccountOrder(view, status) {
 	const rows = view.accounts;
 	const order = status?.accounts;
-	if (!order || rows.length !== order.length || rows.every((row, i) => row.key === order[i].key)) return view;
-	const keyed = new Map(rows.map(row => [row.key, row]));
-	const accounts = order.map(row => keyed.get(row.key));
-	return accounts.every(Boolean) ? { ...view, accounts } : view;
+	if (!order || rows.length !== order.length) return view;
+	const keyed = new Map(rows.map((row) => [row.key, row]));
+	let changed = false;
+	const accounts = [];
+	for (let i = 0; i < order.length; i++) {
+		const next = order[i];
+		const existing = keyed.get(next.key);
+		if (!existing) return view;
+		const nextDefault = next.isDefault === true;
+		const nextAccount = next.account !== void 0 ? next.account : existing.account;
+		const nextPlan = next.plan !== void 0 ? next.plan : existing.plan;
+		const rowChanged = existing.isDefault !== nextDefault
+			|| existing.account !== nextAccount
+			|| (existing.usage?.plan === void 0 && existing.plan !== nextPlan);
+		if (rows[i]?.key !== next.key || rowChanged) changed = true;
+		accounts.push(rowChanged ? {
+			...existing,
+			isDefault: nextDefault,
+			...(nextAccount === void 0 ? {} : { account: nextAccount }),
+			...(existing.usage?.plan === void 0 && nextPlan !== void 0 ? { plan: nextPlan } : {})
+		} : existing);
+	}
+	return changed ? { ...view, accounts } : view;
+}
+/** True when any provider gained or lost an account key between two snapshots. */
+function rosterMembershipChanged(previousProviders, nextProviders) {
+	if (!previousProviders || !nextProviders) return false;
+	const ids = new Set([...Object.keys(previousProviders), ...Object.keys(nextProviders)]);
+	for (const id of ids) {
+		const prev = previousProviders[id]?.accounts ?? [];
+		const next = nextProviders[id]?.accounts ?? [];
+		if (prev.length !== next.length) return true;
+		const prevKeys = new Set(prev.map((account) => account.key));
+		for (const account of next) if (!prevKeys.has(account.key)) return true;
+	}
+	return false;
 }
 /** Business error returned by a `subscriptions-auth` endpoint (error branch message). */
 var SubscriptionsAuthError = class extends Error {};
@@ -1236,6 +1278,9 @@ async function callSubscriptionsAuth(rpc, endpoint, payload) {
 	if (endpoint === "status") {
 		const status = result.value;
 		retainUsageAccounts(rpc, new Set(Object.entries(status.providers).flatMap(([provider, state]) => state.accounts.map((account) => `${provider}:${account.key}`))));
+		publishRoster(rpc, status.providers);
+	} else if (endpoint === "logout" || endpoint === "setDefault") {
+		publishRoster(rpc, void 0);
 	}
 	return value;
 }
@@ -4251,50 +4296,57 @@ function SubscriptionsSection(props) {
 	};
 	// A slow status response from before a move must not undo the saved order.
 	const statusGeneration = (0, react.useRef)(0);
+	const activeRefreshGenRef = (0, react.useRef)(0);
 	/** Refetch every provider's status; stop a provider's poller once its attempt settles. */
-	const refresh = (0, react.useCallback)(async () => {
+	const refresh = (0, react.useCallback)(async (options) => {
 		if (rpc === void 0) return;
+		if (options?.fromPoll === true && activeRefreshGenRef.current !== 0 && activeRefreshGenRef.current === statusGeneration.current) return;
 		const generation = ++statusGeneration.current;
+		activeRefreshGenRef.current = generation;
 		try {
-			const fast = await callSubscriptionsAuth(rpc, "statusAccounts", {});
+			try {
+				const fast = await callSubscriptionsAuth(rpc, "statusAccounts", {});
+				if (generation !== statusGeneration.current || !mountedRef.current) return;
+				if (fast && typeof fast === "object" && fast.providers) {
+					const normalized = withProviderDefaults(fast.providers);
+					setStatuses(normalized);
+					setSelectedProvider((current) => current ?? sortedSubscriptionProviders(normalized)[0].id);
+				}
+			} catch {
+			}
+			let response;
+			try {
+				response = await callSubscriptionsAuth(rpc, "status", {});
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				if (generation === statusGeneration.current && mountedRef.current) for (const { id } of PROVIDERS) setProviderError(id, message);
+				return;
+			}
 			if (generation !== statusGeneration.current || !mountedRef.current) return;
-			if (fast && typeof fast === "object" && fast.providers) {
-				const normalized = withProviderDefaults(fast.providers);
-				setStatuses(normalized);
-				setSelectedProvider((current) => current ?? sortedSubscriptionProviders(normalized)[0].id);
+			const focused = document.activeElement;
+			const provider = focused instanceof HTMLElement ? focused.closest("[data-subscription-provider]")?.dataset.subscriptionProvider : void 0;
+			focusToRestore.current = focused instanceof HTMLElement && provider ? {
+				element: focused,
+				provider
+			} : null;
+			const normalized = withProviderDefaults(response.providers);
+			setStatuses(normalized);
+			setSelectedProvider((current) => current ?? sortedSubscriptionProviders(normalized)[0].id);
+			for (const { id } of PROVIDERS) setProviderError(id, void 0);
+			for (const { id } of PROVIDERS) {
+				const status = normalized[id];
+				if (status === void 0 || !status.busy) {
+					stopPolling(id);
+					setDeviceCodes((prev) => {
+						if (prev[id] === void 0) return prev;
+						const next = { ...prev };
+						delete next[id];
+						return next;
+					});
+				}
 			}
-		} catch {
-		}
-		let response;
-		try {
-			response = await callSubscriptionsAuth(rpc, "status", {});
-		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			if (generation === statusGeneration.current && mountedRef.current) for (const { id } of PROVIDERS) setProviderError(id, message);
-			return;
-		}
-		if (generation !== statusGeneration.current || !mountedRef.current) return;
-		const focused = document.activeElement;
-		const provider = focused instanceof HTMLElement ? focused.closest("[data-subscription-provider]")?.dataset.subscriptionProvider : void 0;
-		focusToRestore.current = focused instanceof HTMLElement && provider ? {
-			element: focused,
-			provider
-		} : null;
-		const normalized = withProviderDefaults(response.providers);
-		setStatuses(normalized);
-		setSelectedProvider((current) => current ?? sortedSubscriptionProviders(normalized)[0].id);
-		for (const { id } of PROVIDERS) setProviderError(id, void 0);
-		for (const { id } of PROVIDERS) {
-			const status = normalized[id];
-			if (status === void 0 || status.accounts.length > 0 || !status.busy) {
-				stopPolling(id);
-				setDeviceCodes((prev) => {
-					if (prev[id] === void 0) return prev;
-					const next = { ...prev };
-					delete next[id];
-					return next;
-				});
-			}
+		} finally {
+			if (activeRefreshGenRef.current === generation) activeRefreshGenRef.current = 0;
 		}
 	}, [
 		rpc,
@@ -4530,7 +4582,7 @@ function SubscriptionsSection(props) {
 	const startPolling = (0, react.useCallback)((provider) => {
 		if (pollersRef.current.has(provider)) return;
 		pollersRef.current.set(provider, setInterval(() => {
-			refresh();
+			refresh({ fromPoll: true });
 		}, POLL_INTERVAL_MS$1));
 	}, [refresh]);
 	(0, react.useEffect)(() => {
@@ -4684,6 +4736,7 @@ function SubscriptionsSection(props) {
 			}
 			if (typeof response.authorizeUrl !== "string") throw new SubscriptionsAuthError(t("loginMissingUrl"));
 			if (!mountedRef.current) return;
+			statusGeneration.current++;
 			setStatuses((prev) => ({
 				...prev,
 				[provider]: {
@@ -7296,6 +7349,8 @@ function SubscriptionUsageBadge({ rpc, currentModel, t }) {
 	const [hover, setHover] = (0, react.useState)(false);
 	const inflightRef = (0, react.useRef)(false);
 	const cacheSyncRequested = (0, react.useRef)(false);
+	const fullSyncRequested = (0, react.useRef)(false);
+	const ownStatusInflight = (0, react.useRef)(false);
 	const mountedRef = (0, react.useRef)(true);
 	const rootRef = (0, react.useRef)(null);
 	const panelRef = (0, react.useRef)(null);
@@ -7308,23 +7363,30 @@ function SubscriptionUsageBadge({ rpc, currentModel, t }) {
 	const recentNames = (0, react.useRef)(/* @__PURE__ */ new Map());
 	const statusRef = (0, react.useRef)();
 	const [queueStatus, setQueueStatus] = (0, react.useState)();
-	const watchQueue = open && displays.some(row => row.accounts.length > 1);
-	(0, react.useEffect)(() => {
-		if (!rpc || !watchQueue) return;
-		return watchAccountOrder(rpc, setQueueStatus);
-	}, [rpc, watchQueue]);
 	const refresh = (0, react.useCallback)(async (cacheOnly = false) => {
 		if (rpc === void 0) return;
 		if (inflightRef.current) {
 			if (cacheOnly) cacheSyncRequested.current = true;
+			else fullSyncRequested.current = true;
 			return;
 		}
 		inflightRef.current = true;
 		const revision = namesRevision.current;
 		try {
-			const statusResp = cacheOnly ? statusRef.current : await callSubscriptionsAuth(rpc, "status", {});
+			let statusResp;
+			if (cacheOnly) {
+				statusResp = statusRef.current;
+			} else {
+				ownStatusInflight.current = true;
+				try {
+					statusResp = await callSubscriptionsAuth(rpc, "status", {});
+				} finally {
+					ownStatusInflight.current = false;
+				}
+			}
 			if (!statusResp) return;
 			statusRef.current = statusResp;
+			if (!cacheOnly) setQueueStatus(void 0);
 			if (!mountedRef.current) return;
 			const roster = [];
 			for (const provider of Object.keys(statusResp.providers)) for (const account of accountsOf(statusResp.providers[provider])) roster.push({
@@ -7415,7 +7477,13 @@ function SubscriptionUsageBadge({ rpc, currentModel, t }) {
 			})));
 		} finally {
 			inflightRef.current = false;
-			if (cacheSyncRequested.current && mountedRef.current) {
+			if (fullSyncRequested.current && mountedRef.current) {
+				fullSyncRequested.current = false;
+				cacheSyncRequested.current = false;
+				queueMicrotask(() => {
+					refresh(false);
+				});
+			} else if (cacheSyncRequested.current && mountedRef.current) {
 				cacheSyncRequested.current = false;
 				queueMicrotask(() => {
 					refresh(true);
@@ -7423,21 +7491,47 @@ function SubscriptionUsageBadge({ rpc, currentModel, t }) {
 			}
 		}
 	}, [rpc]);
+	const handleRosterUpdate = (0, react.useCallback)((providers) => {
+		if (!providers) {
+			refresh(false);
+			return;
+		}
+		if (ownStatusInflight.current) return;
+		if (rosterMembershipChanged(statusRef.current?.providers, providers)) {
+			refresh(false);
+			return;
+		}
+		setQueueStatus(providers);
+	}, [refresh]);
+	const watchQueue = open && displays.length > 0;
+	(0, react.useEffect)(() => {
+		if (!rpc || !watchQueue) return;
+		return watchAccountOrder(rpc, handleRosterUpdate);
+	}, [rpc, watchQueue, handleRosterUpdate]);
 	(0, react.useEffect)(() => {
 		if (!rpc || displayMode === "hidden") return;
-		const sync = () => {
+		const syncCache = () => {
 			refresh(true);
 		};
-		const unsubscribe = subscribeUsage(rpc, sync);
-		window.addEventListener("focus", sync);
+		const syncFocus = () => {
+			refresh(true);
+			callSubscriptionsAuth(rpc, "statusAccounts", {}).then((res) => {
+				if (mountedRef.current && res?.providers) handleRosterUpdate(res.providers);
+			}).catch(() => {});
+		};
+		const unsubscribeUsage = subscribeUsage(rpc, syncCache);
+		const unsubscribeRoster = subscribeRoster(rpc, handleRosterUpdate);
+		window.addEventListener("focus", syncFocus);
 		return () => {
-			unsubscribe();
-			window.removeEventListener("focus", sync);
+			unsubscribeUsage();
+			unsubscribeRoster();
+			window.removeEventListener("focus", syncFocus);
 		};
 	}, [
 		rpc,
 		displayMode,
-		refresh
+		refresh,
+		handleRosterUpdate
 	]);
 	(0, react.useEffect)(() => {
 		const update = (event) => {
@@ -7531,7 +7625,8 @@ function SubscriptionUsageBadge({ rpc, currentModel, t }) {
 		style: styles.seat,
 		"aria-hidden": true
 	});
-	const collapsed = collapsedDisplays(displays, badgeSelection?.provider);
+	const syncedDisplays = displays.map((row) => syncAccountOrder(row, queueStatus?.[row.provider]));
+	const collapsed = collapsedDisplays(syncedDisplays, badgeSelection?.provider);
 	const visible = displayMode !== "hidden" && collapsed.length > 0;
 	const shownAccount = visible ? pillAccountOf(collapsed[0], badgeSelection?.model, badgeSelection?.servingAccount) : void 0;
 	const selectedMuse = badgeSelection?.provider === "muse" && shownAccount?.usage?.supported ? shownAccount.key : void 0;
@@ -7548,7 +7643,7 @@ function SubscriptionUsageBadge({ rpc, currentModel, t }) {
 	}, [visible]);
 	if (!visible) return seat;
 	const label = compactSegment(collapsed[0], badgeSelection?.model, translate, quotaMode, badgeSelection?.servingAccount);
-	const expanded = expandedDisplays(displays, badgeSelection?.provider).map(row => syncAccountOrder(row, queueStatus?.[row.provider]));
+	const expanded = expandedDisplays(syncedDisplays, badgeSelection?.provider);
 	const title = [translate("usageBadgeTitle"), collapsed[0].accounts.length > 1 ? shownAccount?.account : void 0].filter(Boolean).join(" · ");
 	const toggle = () => {
 		const next = !open;
@@ -8015,9 +8110,14 @@ function apply(ctx, host) {
 		id: "subscriptions",
 		order: 10,
 		label: "Subscriptions",
-		// Publish only route metadata, never account state. The composer uses
-		// LLM ids, not the bare account ids of the three aggregators.
-		providerRoutes: Object.entries(PROVIDER_ROUTE_ALIASES).map(([id, provider]) => ({ id, name: PROVIDER_NAMES[provider] })),
+		// Only full status distinguishes a connected CLI from its placeholder account.
+		// Expose route availability, never account details or bare aggregator ids.
+		providerRoutes: async () => {
+			const status = await callSubscriptionsAuth(connection.rpc, "status", {}).catch(() => null);
+			return Object.entries(PROVIDER_ROUTE_ALIASES).map(([id, provider]) => ({
+				id, name: PROVIDER_NAMES[provider], connected: status ? hasAccount(status.providers[provider]) : null
+			}));
+		},
 		inject: injected,
 		component: SubscriptionsSection
 	}), "dsh-plugin-subscriptions: toolkit settings tab");

@@ -10,6 +10,8 @@ import {
   scanSessionRecords,
 } from '../../core/session-scan.js';
 import { TrashError } from '../../core/trash-registry.js';
+import { VALID_SORTS } from './catalog.js';
+import { matchesDateRange, validDateRange } from './idle.js';
 
 export const ARCHIVE_SEARCH_DEFAULT_LIMIT = SCAN_GLOBAL_DEFAULT_LIMIT;
 export const ARCHIVE_SEARCH_MAX_LIMIT = SCAN_GLOBAL_MAX_LIMIT;
@@ -70,7 +72,7 @@ export function createArchiveSearch({
 
   // `folder` is a trusted snapshot built by the host, never part of the RPC
   // payload. Folder and project searches share the same bounded body scanner.
-  async function searchArchived({ workspaceId, term: rawTerm, limit = ARCHIVE_SEARCH_DEFAULT_LIMIT, cursor: rawCursor } = {}, signal, folder) {
+  async function searchArchived({ workspaceId, term: rawTerm, limit = ARCHIVE_SEARCH_DEFAULT_LIMIT, cursor: rawCursor, dateFrom = '', dateTo = '', favoritesOnly = false, sort = 'createdDesc' } = {}, signal, folder) {
     let term;
     let pattern;
     try {
@@ -78,6 +80,14 @@ export function createArchiveSearch({
       pattern = compileSearchQuery(term);
     } catch (err) {
       throw new TrashError('archive/bad-request', err?.message ?? 'Invalid search term.');
+    }
+    if (!folder) {
+      if (typeof dateFrom !== 'string' || typeof dateTo !== 'string' || !validDateRange(dateFrom, dateTo)) {
+        throw new TrashError('archive/bad-request', 'Invalid date range.');
+      }
+      if (typeof sort !== 'string' || !VALID_SORTS.has(sort)) {
+        throw new TrashError('archive/bad-request', 'Invalid sort order.');
+      }
     }
 
     const combined = combine(signal);
@@ -87,18 +97,42 @@ export function createArchiveSearch({
     // titles and ordering, including entries whose logs are currently offline.
     const check = captureScope?.(Boolean(folder));
     let metaById;
+    let preloadedTitles = null;
     if (folder) {
       metaById = new Map(folder.items.map(item => [item.sessionId, item]));
     } else {
       const candidateIds = catalog.archivedIdsForProject(workspaceId);
       if (candidateIds === null) throw new TrashError('archive/not-found', `Project "${workspaceId}" was not found.`);
-      const sorted = await catalog.loadMetadata(candidateIds, combined);
-      metaById = new Map(sorted.map(r => [r.header.id, r]));
+      const favorites = catalog.getFavorites?.() ?? new Set();
+      const scopedIds = favoritesOnly ? candidateIds.filter((id) => favorites.has(id)) : candidateIds;
+      const records = await catalog.loadMetadata(scopedIds, combined);
+      check?.();
+      const needsFilterOrSort = Boolean(dateFrom || dateTo || (sort && sort !== 'createdDesc'));
+      if (needsFilterOrSort) {
+        preloadedTitles = await catalog.readTitles(records.map((r) => r.header.id), combined);
+        check?.();
+        const sortable = records.map((r) => {
+          const id = r.header.id;
+          const t = preloadedTitles.get(id);
+          const activity = catalog.resolveActivity ? catalog.resolveActivity(r, t) : { updatedAt: t?.updatedAt ?? r.header.createdAt ?? 0 };
+          return {
+            sessionId: id,
+            title: t?.title ?? '',
+            createdAt: r.header.createdAt ?? 0,
+            updatedAt: activity.updatedAt,
+            record: r,
+          };
+        }).filter((it) => matchesDateRange(it.updatedAt || it.createdAt, dateFrom, dateTo));
+        if (typeof catalog.sortItems === 'function') catalog.sortItems(sortable, sort);
+        metaById = new Map(sortable.map((it) => [it.sessionId, it.record]));
+      } else {
+        metaById = new Map(records.map((r) => [r.header.id, r]));
+      }
     }
     const eligible = [...metaById.keys()];
     const fp = folder
       ? requestFingerprint({ op: 'folder', folderId: folder.id, term, entries: folder.items.map(e => [e.entryId, e.revision, e.description]) })
-      : requestFingerprint({ v: 1, op: 'searchArchived', workspaceId, term, ids: eligible });
+      : requestFingerprint({ v: 1, op: 'searchArchived', workspaceId, term, ids: eligible, dateFrom, dateTo, favoritesOnly: Boolean(favoritesOnly), sort });
 
     let startIndex = 0;
     let resume = null;
@@ -191,7 +225,7 @@ export function createArchiveSearch({
     check?.();
     const items = folder
       ? hits.map(hit => ({ ...metaById.get(hit.sessionId), ...hit }))
-      : await enrichHits(hits, workspaceId, metaById, catalog, combined);
+      : await enrichHits(hits, workspaceId, metaById, catalog, combined, preloadedTitles);
     check?.();
     return {
       items,
@@ -206,12 +240,14 @@ export function createArchiveSearch({
   return { searchArchived };
 }
 
-async function enrichHits(hits, workspaceId, metaById, catalog, signal) {
+async function enrichHits(hits, workspaceId, metaById, catalog, signal, preloadedTitles = null) {
   if (hits.length === 0) return [];
-  const titles = await catalog.readTitles(hits.map((h) => h.sessionId), signal);
+  const titles = preloadedTitles ?? await catalog.readTitles(hits.map((h) => h.sessionId), signal);
+  const favorites = catalog.getFavorites?.() ?? new Set();
   return hits.map((h) => {
     const meta = metaById.get(h.sessionId);
     const t = titles.get(h.sessionId);
+    const activity = catalog.resolveActivity ? catalog.resolveActivity(meta, t) : { updatedAt: t?.updatedAt ?? meta?.header?.createdAt ?? 0 };
     const owner = workspaceId === '__all__' ? catalog.workspaceOfSession(h.sessionId) : null;
     return {
       sessionId: h.sessionId,
@@ -220,7 +256,9 @@ async function enrichHits(hits, workspaceId, metaById, catalog, signal) {
       title: t?.title ?? '',
       snippet: h.snippet,
       createdAt: meta?.header?.createdAt ?? 0,
-      updatedAt: t?.updatedAt ?? meta?.header?.createdAt ?? 0,
+      updatedAt: activity.updatedAt,
+      favorite: favorites.has(h.sessionId),
+      ...(catalog.liveStateFor ? catalog.liveStateFor(h.sessionId) : {}),
     };
   });
 }

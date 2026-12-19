@@ -421,64 +421,80 @@ export function SubscriptionsSection(props) {
             pollersRef.current.delete(provider);
         }
     }, []);
+    const statusGeneration = useRef(0);
+    const activeRefreshGenRef = useRef(0);
     /** Refetch every provider's status; stop a provider's poller once its attempt settles. */
-    const refresh = useCallback(async () => {
+    const refresh = useCallback(async (options) => {
         if (rpc === undefined)
             return;
-        // Progressive first paint: account identities land instantly (no CLI
-        // spawns), then the full status fills in versions and model counts.
+        if (options?.fromPoll === true && activeRefreshGenRef.current !== 0 && activeRefreshGenRef.current === statusGeneration.current)
+            return;
+        const generation = ++statusGeneration.current;
+        activeRefreshGenRef.current = generation;
         try {
-            const fast = await callSubscriptionsAuth(rpc, 'statusAccounts', {});
-            if (mountedRef.current && fast && typeof fast === 'object' && fast.providers) {
-                setStatuses(fast.providers);
-                setSelectedProvider(current => current ?? sortedSubscriptionProviders(fast.providers)[0].id);
+            // Progressive first paint: account identities land instantly (no CLI
+            // spawns), then the full status fills in versions and model counts.
+            try {
+                const fast = await callSubscriptionsAuth(rpc, 'statusAccounts', {});
+                if (generation !== statusGeneration.current || !mountedRef.current)
+                    return;
+                if (fast && typeof fast === 'object' && fast.providers) {
+                    setStatuses(fast.providers);
+                    setSelectedProvider(current => current ?? sortedSubscriptionProviders(fast.providers)[0].id);
+                }
             }
-        }
-        catch {
-            // An older host without the fast lane still answers full status below.
-        }
-        let response;
-        try {
-            response = await callSubscriptionsAuth(rpc, 'status', {});
-        }
-        catch (error) {
-            // A failed poll must not kill the page; busy providers keep polling and
-            // the action paths report their own errors. But staying silent turns a
-            // persistent failure into an endless "Checking…" — show it instead.
-            const message = error instanceof Error ? error.message : String(error);
+            catch {
+                // An older host without the fast lane still answers full status below.
+            }
+            let response;
+            try {
+                response = await callSubscriptionsAuth(rpc, 'status', {});
+            }
+            catch (error) {
+                // A failed poll must not kill the page; busy providers keep polling and
+                // the action paths report their own errors. But staying silent turns a
+                // persistent failure into an endless "Checking…" — show it instead.
+                const message = error instanceof Error ? error.message : String(error);
+                if (generation === statusGeneration.current && mountedRef.current) {
+                    for (const { id } of PROVIDERS)
+                        setProviderError(id, message);
+                }
+                return;
+            }
+            if (generation !== statusGeneration.current || !mountedRef.current)
+                return;
+            const focused = document.activeElement;
+            const provider = focused instanceof HTMLElement ? focused.closest('[data-subscription-provider]')?.dataset.subscriptionProvider : undefined;
+            focusToRestore.current = focused instanceof HTMLElement && provider ? { element: focused, provider } : null;
+            setStatuses(response.providers);
+            setSelectedProvider(current => current ?? sortedSubscriptionProviders(response.providers)[0].id);
+            // The poll recovered: drop any error line a previous failed poll left.
             for (const { id } of PROVIDERS)
-                setProviderError(id, message);
-            return;
-        }
-        if (!mountedRef.current)
-            return;
-        const focused = document.activeElement;
-        const provider = focused instanceof HTMLElement ? focused.closest('[data-subscription-provider]')?.dataset.subscriptionProvider : undefined;
-        focusToRestore.current = focused instanceof HTMLElement && provider ? { element: focused, provider } : null;
-        setStatuses(response.providers);
-        setSelectedProvider(current => current ?? sortedSubscriptionProviders(response.providers)[0].id);
-        // The poll recovered: drop any error line a previous failed poll left.
-        for (const { id } of PROVIDERS)
-            setProviderError(id, undefined);
-        for (const { id } of PROVIDERS) {
-            const status = response.providers[id];
-            if (status.accounts.length > 0 || !status.busy) {
-                stopPolling(id);
-                // The attempt settled (success, timeout, or cancel): drop the code card.
-                setDeviceCodes((prev) => {
-                    if (prev[id] === undefined)
-                        return prev;
-                    const next = { ...prev };
-                    delete next[id];
-                    return next;
-                });
+                setProviderError(id, undefined);
+            for (const { id } of PROVIDERS) {
+                const status = response.providers[id];
+                if (status === undefined || !status.busy) {
+                    stopPolling(id);
+                    // The attempt settled (success, timeout, or cancel): drop the code card.
+                    setDeviceCodes((prev) => {
+                        if (prev[id] === undefined)
+                            return prev;
+                        const next = { ...prev };
+                        delete next[id];
+                        return next;
+                    });
+                }
             }
+        }
+        finally {
+            if (activeRefreshGenRef.current === generation)
+                activeRefreshGenRef.current = 0;
         }
     }, [rpc, stopPolling, setProviderError]);
     const startPolling = useCallback((provider) => {
         if (pollersRef.current.has(provider))
             return;
-        pollersRef.current.set(provider, setInterval(() => { void refresh(); }, POLL_INTERVAL_MS));
+        pollersRef.current.set(provider, setInterval(() => { void refresh({ fromPoll: true }); }, POLL_INTERVAL_MS));
     }, [refresh]);
     // Initial load; every busy provider (e.g. an attempt started before a page
     // reload) resumes polling. Teardown clears pollers and the mounted guard.
@@ -635,6 +651,7 @@ export function SubscriptionsSection(props) {
             }
             if (!mountedRef.current)
                 return;
+            statusGeneration.current++;
             // Optimistic busy so Cancel and the manual fallback appear before the first poll tick.
             setStatuses(prev => ({
                 ...prev,

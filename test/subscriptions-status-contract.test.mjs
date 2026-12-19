@@ -110,3 +110,14 @@ test('client paints accounts first and fills in full status afterwards', () => {
 	assert.notEqual(fullCall, -1, 'refresh must still request the full status');
 	assert.ok(fastCall < fullCall, 'accounts must paint before the slow status resolves');
 });
+
+test('client keeps polling/device code while busy on additional account and coalesces poll ticks', () => {
+	const client = readFileSync(new URL('client.js', libRoot), 'utf8');
+	const section = readFileSync(new URL('client/SubscriptionsSection.js', libRoot), 'utf8');
+	for (const [label, src] of [['client.js', client], ['SubscriptionsSection.js', section]]) {
+		assert.doesNotMatch(src, /status\.accounts\.length > 0 \|\| !status\.busy/u, `${label}: must not stop polling while busy on 2nd account`);
+		assert.match(src, /options\?\.fromPoll === true && activeRefreshGenRef\.current !== 0 && activeRefreshGenRef\.current === statusGeneration\.current/u, `${label}: poll ticks must coalesce while a current refresh is in flight`);
+		assert.match(src, /statusGeneration\.current\+\+;/u, `${label}: starting login must invalidate pre-login in-flight status responses`);
+		assert.match(src, /refresh\(\{ fromPoll: true \}\)/u, `${label}: startPolling must mark ticks as fromPoll`);
+	}
+});

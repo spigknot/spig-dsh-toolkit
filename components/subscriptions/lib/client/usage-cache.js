@@ -3,7 +3,7 @@ const caches = new WeakMap();
 function cache(rpc) {
     let value = caches.get(rpc);
     if (!value) {
-        value = { values: new Map(), listeners: new Set() };
+        value = { values: new Map(), listeners: new Set(), rosterListeners: new Set() };
         caches.set(rpc, value);
     }
     return value;
@@ -23,6 +23,14 @@ export function failUsage(rpc, key) {
 export function subscribeUsage(rpc, listener) {
     cache(rpc).listeners.add(listener);
     return () => { cache(rpc).listeners.delete(listener); };
+}
+export function publishRoster(rpc, providers) {
+    for (const listener of cache(rpc).rosterListeners)
+        listener(providers);
+}
+export function subscribeRoster(rpc, listener) {
+    cache(rpc).rosterListeners.add(listener);
+    return () => { cache(rpc).rosterListeners.delete(listener); };
 }
 /** Called after a status read so logout cannot leave recoverable account history. */
 export function retainUsageAccounts(rpc, live) {

@@ -27,7 +27,7 @@ import { jsx as _jsx, jsxs as _jsxs, Fragment as _Fragment } from "react/jsx-run
 import { antigravityQuotaApplies, antigravityQuotaScope } from '../antigravity-model-id.js';
 import { AntigravityQuotaSummary } from './AntigravityQuotaSummary.js';
 import { creditBalanceText, quotaPercent, quotaText, quotaUnavailableText, UsageFreshness, useQuotaClock } from './quota-display.js';
-import { readUsageCache, subscribeUsage, failUsage } from './usage-cache.js';
+import { readUsageCache, subscribeUsage, failUsage, subscribeRoster } from './usage-cache.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { subscriptionChromeCss } from './provider-settings-styles.js';
 import { createPortal } from 'react-dom';
@@ -35,7 +35,7 @@ import * as primitives from '@deepseek-ai/dsh-client-ui-primitives';
 import { useDismissOnOutsidePointer } from '@deepseek-ai/dsh-client-ui-primitives';
 import { useBadgePosition } from './use-badge-position.js';
 import { callSubscriptionsAuth, usageBarColor } from './SubscriptionsSection.js';
-import { watchAccountOrder, syncAccountOrder } from './subscriptions-rpc.js';
+import { watchAccountOrder, syncAccountOrder, rosterMembershipChanged } from './subscriptions-rpc.js';
 import { en } from './locales.js';
 import { hostIcon } from './host-icons.js';
 import { useUsageBadgeMode, useQuotaDisplayMode } from './usage-badge-preferences.js';
@@ -330,6 +330,8 @@ export function SubscriptionUsageBadge({ rpc, currentModel, t }) {
     const [hover, setHover] = useState(false);
     const inflightRef = useRef(false);
     const cacheSyncRequested = useRef(false);
+    const fullSyncRequested = useRef(false);
+    const ownStatusInflight = useRef(false);
     const mountedRef = useRef(true);
     const rootRef = useRef(null);
     const panelRef = useRef(null);
@@ -350,26 +352,37 @@ export function SubscriptionUsageBadge({ rpc, currentModel, t }) {
     const recentNames = useRef(new Map());
     const statusRef = useRef();
     const [queueStatus, setQueueStatus] = useState();
-    const watchQueue = open && displays.some(row => row.accounts.length > 1);
-    useEffect(() => {
-        if (!rpc || !watchQueue) return;
-        return watchAccountOrder(rpc, setQueueStatus);
-    }, [rpc, watchQueue]);
     const refresh = useCallback(async (cacheOnly = false) => {
         if (rpc === undefined)
             return;
         if (inflightRef.current) {
             if (cacheOnly)
                 cacheSyncRequested.current = true;
+            else
+                fullSyncRequested.current = true;
             return;
         }
         inflightRef.current = true;
         const revision = namesRevision.current;
         try {
-            const statusResp = cacheOnly ? statusRef.current : await callSubscriptionsAuth(rpc, 'status', {});
+            let statusResp;
+            if (cacheOnly) {
+                statusResp = statusRef.current;
+            }
+            else {
+                ownStatusInflight.current = true;
+                try {
+                    statusResp = await callSubscriptionsAuth(rpc, 'status', {});
+                }
+                finally {
+                    ownStatusInflight.current = false;
+                }
+            }
             if (!statusResp)
                 return;
             statusRef.current = statusResp;
+            if (!cacheOnly)
+                setQueueStatus(undefined);
             if (!mountedRef.current)
                 return;
             // Keep the host queue independent of the order in which quota reads settle.
@@ -461,20 +474,56 @@ export function SubscriptionUsageBadge({ rpc, currentModel, t }) {
         }
         finally {
             inflightRef.current = false;
-            if (cacheSyncRequested.current && mountedRef.current) {
+            if (fullSyncRequested.current && mountedRef.current) {
+                fullSyncRequested.current = false;
+                cacheSyncRequested.current = false;
+                queueMicrotask(() => { void refresh(false); });
+            }
+            else if (cacheSyncRequested.current && mountedRef.current) {
                 cacheSyncRequested.current = false;
                 queueMicrotask(() => { void refresh(true); });
             }
         }
     }, [rpc]);
+    const handleRosterUpdate = useCallback((providers) => {
+        if (!providers) {
+            void refresh(false);
+            return;
+        }
+        if (ownStatusInflight.current)
+            return;
+        if (rosterMembershipChanged(statusRef.current?.providers, providers)) {
+            void refresh(false);
+            return;
+        }
+        setQueueStatus(providers);
+    }, [refresh]);
+    const watchQueue = open && displays.length > 0;
+    useEffect(() => {
+        if (!rpc || !watchQueue)
+            return;
+        return watchAccountOrder(rpc, handleRosterUpdate);
+    }, [rpc, watchQueue, handleRosterUpdate]);
     useEffect(() => {
         if (!rpc || displayMode === 'hidden')
             return;
-        const sync = () => { void refresh(true); };
-        const unsubscribe = subscribeUsage(rpc, sync);
-        window.addEventListener('focus', sync);
-        return () => { unsubscribe(); window.removeEventListener('focus', sync); };
-    }, [rpc, displayMode, refresh]);
+        const syncCache = () => { void refresh(true); };
+        const syncFocus = () => {
+            void refresh(true);
+            callSubscriptionsAuth(rpc, 'statusAccounts', {}).then((res) => {
+                if (mountedRef.current && res?.providers)
+                    handleRosterUpdate(res.providers);
+            }).catch(() => {});
+        };
+        const unsubscribeUsage = subscribeUsage(rpc, syncCache);
+        const unsubscribeRoster = subscribeRoster(rpc, handleRosterUpdate);
+        window.addEventListener('focus', syncFocus);
+        return () => {
+            unsubscribeUsage();
+            unsubscribeRoster();
+            window.removeEventListener('focus', syncFocus);
+        };
+    }, [rpc, displayMode, refresh, handleRosterUpdate]);
     useEffect(() => {
         const update = (event) => {
             const { provider, displayName } = event.detail;
@@ -555,7 +604,8 @@ export function SubscriptionUsageBadge({ rpc, currentModel, t }) {
         return () => { observer.disconnect(); };
     }, []);
     const seat = _jsx("span", { ref: seatRef, style: styles.seat, "aria-hidden": true });
-    const collapsed = collapsedDisplays(displays, badgeSelection?.provider);
+    const syncedDisplays = displays.map(row => syncAccountOrder(row, queueStatus?.[row.provider]));
+    const collapsed = collapsedDisplays(syncedDisplays, badgeSelection?.provider);
     const visible = displayMode !== 'hidden' && collapsed.length > 0;
     useEffect(() => {
         if (!visible)
@@ -567,7 +617,7 @@ export function SubscriptionUsageBadge({ rpc, currentModel, t }) {
     // The dialog opens from the badge, so it follows the provider and model the
     // badge shows (the subscription this view retained while the shell reports no
     // current model at all).
-    const expanded = expandedDisplays(displays, badgeSelection?.provider).map(row => syncAccountOrder(row, queueStatus?.[row.provider]));
+    const expanded = expandedDisplays(syncedDisplays, badgeSelection?.provider);
     const title = translate('usageBadgeTitle');
     const toggle = () => {
         const next = !open;

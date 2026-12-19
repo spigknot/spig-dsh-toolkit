@@ -55,6 +55,7 @@ export function isIdleCandidate(session, {
   if (session.running === true) return false;
   if ((session.runningSubagentCount ?? 0) > 0) return false;
   if (session.pendingInteraction != null) return false;
+  if (session.activityUnknown === true) return false;
   const rawTime = session.updatedAt || session.createdAt;
   const time = typeof rawTime === 'number' ? rawTime : Date.parse(rawTime ?? '');
   return Number.isFinite(time) && time > 0 && time <= now - days * DAY_MS;

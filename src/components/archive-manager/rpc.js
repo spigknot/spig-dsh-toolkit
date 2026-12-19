@@ -130,12 +130,24 @@ function validate(method, p) {
       if (typeof p.term !== 'string' || p.term.trim().length === 0) return 'term must be a non-empty string';
       if (!isLimit(p.limit, ARCHIVE_SEARCH_MAX_LIMIT)) return `limit must be between 1 and ${ARCHIVE_SEARCH_MAX_LIMIT}`;
       if (p.cursor !== undefined && typeof p.cursor !== 'string') return 'cursor must be a string';
+      if (p.dateFrom !== undefined && typeof p.dateFrom !== 'string') return 'dateFrom must be a string';
+      if (p.dateTo !== undefined && typeof p.dateTo !== 'string') return 'dateTo must be a string';
+      if (p.favoritesOnly !== undefined && typeof p.favoritesOnly !== 'boolean') return 'favoritesOnly must be a boolean';
+      if (p.sort !== undefined && (typeof p.sort !== 'string' || !VALID_SORTS.has(p.sort))) return 'invalid sort value';
       return null;
     case 'spig-archive.preview':
       if (!isNonEmptyString(p.sessionId)) return 'sessionId must be a non-empty string';
       if (p.term !== undefined && typeof p.term !== 'string') return 'term must be a string';
       return null;
     case 'spig-archive.archive':
+      if (!isNonEmptyString(p.sessionId)) return 'sessionId must be a non-empty string';
+      if (p.workspaceId !== undefined && !isNonEmptyString(p.workspaceId)) return 'workspaceId must be a non-empty string';
+      if (p.idleOnly !== undefined && typeof p.idleOnly !== 'boolean') return 'idleOnly must be a boolean';
+      if (p.days !== undefined && (!Number.isInteger(p.days) || p.days < IDLE_MIN_DAYS || p.days > IDLE_MAX_DAYS)) {
+        return `days must be an integer between ${IDLE_MIN_DAYS} and ${IDLE_MAX_DAYS}`;
+      }
+      if (p.currentSessionId !== undefined && typeof p.currentSessionId !== 'string') return 'currentSessionId must be a string';
+      return null;
     case 'spig-archive.unarchive':
       if (!isNonEmptyString(p.sessionId)) return 'sessionId must be a non-empty string';
       return null;

@@ -395,7 +395,7 @@ export class PoolAdapter extends LlmAdapter {
         const policy = this.options.rotationFor?.(provider);
         if (!policy || !this.options.onServing || !members.every(m => m.provider === provider)) return;
         const prior = previous ?? orderedAccounts(members, policy.accountOrder, m => m.account)[0]?.account;
-        if (prior === account && policy.accountOrder?.[0] === account) return;
+        if (prior === account) return;
         try {
             await this.options.onServing(provider, prior, account);
         } catch {

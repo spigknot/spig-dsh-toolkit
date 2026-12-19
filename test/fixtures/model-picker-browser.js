@@ -145,7 +145,7 @@
   await wait(()=>orders.length===2 && main.textContent.includes('Order saved.'),'sort autosaved');
   await wait(()=>main.querySelector('li')?.textContent.includes('Alpha'),'sorted provider rows');
   // The settings registry re-injects props when a sibling tab mounts or leaves.
-  const unregister = controller.settingsTabs.register({id:'subscriptions',order:10,providerRoutes:[{id:'spig-opengateway',name:'OpenGateway'}]});
+  const unregister = controller.settingsTabs.register({id:'subscriptions',order:10,providerRoutes:async()=>[{id:'spig-opengateway',name:'OpenGateway',connected:true}]});
   root.render(h(thinking.component,thinking.inject()));
   await wait(()=>main.querySelector('li [title="spig-opengateway"]')?.textContent.includes('Subscriptions'),'subscription route and source after autosave');
   assert(main.querySelector('li').textContent.includes('Alpha'),'mount lost the saved order');

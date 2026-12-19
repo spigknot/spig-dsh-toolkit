@@ -1,4 +1,4 @@
-import { publishUsage, failUsage, retainUsageAccounts } from './usage-cache.js';
+import { publishUsage, failUsage, retainUsageAccounts, publishRoster } from './usage-cache.js';
 /**
  * The node half mounts every endpoint as an exact POST route on the shared
  * `/api` channel (`/api/subscriptions-auth.<endpoint>`), so the browser
@@ -39,14 +39,47 @@ export function watchAccountOrder(rpc, listener) {
         }
     };
 }
-/** Reorder existing rows only: never associate cached usage with another login. */
+/** Reorder existing rows and sync roster metadata (such as isDefault) without reassigning cached usage. */
 export function syncAccountOrder(view, status) {
     const rows = view.accounts;
     const order = status?.accounts;
-    if (!order || rows.length !== order.length || rows.every((row, i) => row.key === order[i].key)) return view;
+    if (!order || rows.length !== order.length) return view;
     const keyed = new Map(rows.map(row => [row.key, row]));
-    const accounts = order.map(row => keyed.get(row.key));
-    return accounts.every(Boolean) ? { ...view, accounts } : view;
+    let changed = false;
+    const accounts = [];
+    for (let i = 0; i < order.length; i++) {
+        const next = order[i];
+        const existing = keyed.get(next.key);
+        if (!existing) return view;
+        const nextDefault = next.isDefault === true;
+        const nextAccount = next.account !== undefined ? next.account : existing.account;
+        const nextPlan = next.plan !== undefined ? next.plan : existing.plan;
+        const rowChanged = existing.isDefault !== nextDefault
+            || existing.account !== nextAccount
+            || (existing.usage?.plan === undefined && existing.plan !== nextPlan);
+        if (rows[i]?.key !== next.key || rowChanged) changed = true;
+        accounts.push(rowChanged ? {
+            ...existing,
+            isDefault: nextDefault,
+            ...(nextAccount === undefined ? {} : { account: nextAccount }),
+            ...(existing.usage?.plan === undefined && nextPlan !== undefined ? { plan: nextPlan } : {}),
+        } : existing);
+    }
+    return changed ? { ...view, accounts } : view;
+}
+/** True when any provider gained or lost an account key between two snapshots. */
+export function rosterMembershipChanged(previousProviders, nextProviders) {
+    if (!previousProviders || !nextProviders) return false;
+    const ids = new Set([...Object.keys(previousProviders), ...Object.keys(nextProviders)]);
+    for (const id of ids) {
+        const prev = previousProviders[id]?.accounts ?? [];
+        const next = nextProviders[id]?.accounts ?? [];
+        if (prev.length !== next.length) return true;
+        const prevKeys = new Set(prev.map(account => account.key));
+        for (const account of next)
+            if (!prevKeys.has(account.key)) return true;
+    }
+    return false;
 }
 /** Business error returned by a `subscriptions-auth` endpoint (error branch message). */
 export class SubscriptionsAuthError extends Error {
@@ -88,6 +121,10 @@ export async function callSubscriptionsAuth(rpc, endpoint, payload) {
     if (endpoint === 'status') {
         const status = result.value;
         retainUsageAccounts(rpc, new Set(Object.entries(status.providers).flatMap(([provider, state]) => state.accounts.map(account => `${provider}:${account.key}`))));
+        publishRoster(rpc, status.providers);
+    }
+    else if (endpoint === 'logout' || endpoint === 'setDefault') {
+        publishRoster(rpc, undefined);
     }
     return value;
 }

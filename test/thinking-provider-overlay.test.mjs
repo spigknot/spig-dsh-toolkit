@@ -192,3 +192,86 @@ test('shell.overlay migration slot renders without ReferenceError and receives t
 
   for (const off of cleanups.reverse()) off();
 });
+
+test('Slider search disables group toggle, model switch omits defaultEffort and skips same model, unset slider commits first level', () => {
+  const source = readFileSync(new URL('../components/thinking-provider/lib/client.js', import.meta.url), 'utf8');
+  let loaded = null;
+  new Function('window', source.replace('exports.apply = apply;', 'exports.Slider = Slider; exports.apply = apply;'))({
+    __ModuleLoader__: { load(entry) { loaded = entry; } },
+  });
+  let stateSlot = 0;
+  const states = [true, 0, true, 'alpha', 'p'];
+  const refs = [];
+  let refSlot = 0;
+  const reactStub = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children: children.flat() }),
+    useSyncExternalStore: (_sub, snap) => snap(),
+    useState: (init) => {
+      const idx = stateSlot++;
+      if (!(idx in states)) states[idx] = typeof init === 'function' ? init() : init;
+      return [states[idx], (v) => { states[idx] = typeof v === 'function' ? v(states[idx]) : v; }];
+    },
+    useRef: (init) => {
+      const idx = refSlot++;
+      if (!(idx in refs)) refs[idx] = { current: init };
+      return refs[idx];
+    },
+    useMemo: (fn) => fn(),
+    useEffect: () => {},
+    useLayoutEffect: () => {},
+  };
+  const { Slider } = loaded.factory((spec) => {
+    if (spec === 'react') return reactStub;
+    if (spec === 'react/jsx-runtime') return { jsx: reactStub.createElement, jsxs: reactStub.createElement, Fragment: Symbol.for('react.fragment') };
+    throw new Error(`unexpected require: ${spec}`);
+  });
+  const walk = (node, pred, out = []) => {
+    if (!node || typeof node !== 'object') return out;
+    if (pred(node)) out.push(node);
+    for (const child of node.children ?? []) walk(child, pred, out);
+    return out;
+  };
+  const groups = [
+    { id: 'p', name: 'P', models: [
+      { id: 'a', name: 'Alpha A', reasoning: { efforts: [{ id: 'off', name: 'Off' }, { id: 'high', name: 'High' }] } },
+      { id: 'b', name: 'Alpha B', reasoning: { defaultEffort: 'low', efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] } },
+    ] },
+  ];
+  const calls = [];
+  const directory = {
+    subscribe: () => () => {},
+    getSnapshot: () => ({ status: 'ready', error: null, pending: null, current: { provider: 'p', model: 'a' }, groups }),
+  };
+  const render = () => {
+    stateSlot = 0;
+    refSlot = 0;
+    return Slider({ directory, load: () => {}, select: async (sel) => { calls.push(sel); }, t: (k) => k });
+  };
+
+  const tree = render();
+  // 1. Group toggle is disabled while searching and clicking it does not change expandedModelGroup.
+  const groupToggle = walk(tree, (n) => n.type === 'button' && n.props['aria-expanded'] === true && n.props.disabled === true)[0];
+  assert.ok(groupToggle, 'group toggle must be disabled during search');
+  groupToggle.props.onClick();
+  assert.equal(states[4], 'p', 'clicking disabled group toggle during search must not mutate expandedModelGroup');
+
+  // 2. Clicking current model A does not invoke select; clicking B omits defaultEffort.
+  const options = walk(tree, (n) => n.type === 'button' && n.props.role === 'option');
+  options[0].props.onClick();
+  assert.deepEqual(calls, [], 're-clicking current model must not call select');
+  options[1].props.onClick();
+  assert.deepEqual(calls, [{ provider: 'p', model: 'b' }], 'switching model must omit defaultEffort');
+
+  // 3. Unset slider (no defaultEffort, no reasoningEffort) shows label in panel header and commits first level on click.
+  calls.length = 0;
+  states[2] = false;
+  states[3] = '';
+  const tree2 = render();
+  const range = walk(tree2, (n) => n.type === 'input' && n.props['data-seat-input'] === 'true')[0];
+  assert.equal(range.props['data-seat-unset'], 'true');
+  const headerText = walk(tree2, (n) => n.props?.['data-seat-reasoning'] === 'true')[0].children.map((c) => c?.children?.join('')).join(' ');
+  assert.match(headerText, /seatFollowDefault/u, 'panel header must show follow-default status when unset');
+  range.props.onPointerDown();
+  range.props.onClick({ currentTarget: { value: '0' } });
+  assert.deepEqual(calls, [{ provider: 'p', model: 'a', reasoningEffort: 'off' }], 'clicking first level on unset slider must commit efforts[0]');
+});

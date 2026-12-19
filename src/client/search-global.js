@@ -115,6 +115,7 @@ function createSearchGlobal(ctx, deps) {
   var SNIPPET_MAX = 240;
   var PAGE_SIZE = 50;
   var VIEW_KEY = 'dsh.workspace.view.v5';
+  var VISIBILITY_KEY = Symbol.for('spig.toolkit.sessionVisibility');
   var NATIVE_INPUT_SELECTOR = '[data-sidebar-workspace-header] input[type="text"]';
   var LIST_AREA_SELECTOR = '[data-sidebar-list-area]';
   var HEADER_SELECTOR = '[data-sidebar-workspace-header]';
@@ -213,8 +214,61 @@ function createSearchGlobal(ctx, deps) {
         if (typeof u === 'number' && u > maxUpdated) maxUpdated = u;
       }
     } catch (_e) {}
+    var visibility = readVisibility();
     return { byId: byId, ids: ids, items: items, archived: archived, archiveKnown: archiveKnown,
-      archiveReady: archiveReady, current: current, maxUpdated: maxUpdated };
+      archiveReady: archiveReady, current: current, maxUpdated: maxUpdated, visibility: visibility };
+  }
+
+  function visibilityHost() {
+    try {
+      var root = ctx && ctx.root ? ctx.root : ctx;
+      return root && typeof root === 'object' ? root : null;
+    } catch (_e) { return null; }
+  }
+
+  function ensureVisibilityRegistry() {
+    var host = visibilityHost();
+    if (!host) return null;
+    try {
+      var reg = host[VISIBILITY_KEY];
+      if (!reg) {
+        reg = { providers: new Set(), listeners: new Set() };
+        host[VISIBILITY_KEY] = reg;
+      }
+      return reg;
+    } catch (_e) { return null; }
+  }
+
+  function readVisibility() {
+    var host = visibilityHost();
+    var reg = host ? host[VISIBILITY_KEY] : null;
+    if (!reg || !reg.providers || reg.providers.size === 0) {
+      return { unknown: false, hidden: null };
+    }
+    var unknown = false;
+    var hidden = null;
+    reg.providers.forEach(function (provider) {
+      try {
+        var set = provider && typeof provider.getHiddenSnapshot === 'function' ? provider.getHiddenSnapshot() : null;
+        if (set === null || set === undefined) {
+          unknown = true;
+        } else if (typeof set.forEach === 'function') {
+          if (!hidden) hidden = new Set();
+          set.forEach(function (id) { if (typeof id === 'string' && id) hidden.add(id); });
+        }
+      } catch (_e) {
+        unknown = true;
+      }
+    });
+    return { unknown: unknown, hidden: hidden };
+  }
+
+  function isHiddenByVisibility(id, snap) {
+    var vis = snap && snap.visibility;
+    if (!vis) return false;
+    if (vis.hidden && vis.hidden.has(id)) return true;
+    if (vis.unknown && (!snap.archiveKnown || snap.archived[id] === true)) return true;
+    return false;
   }
 
   function readFilter() {
@@ -234,15 +288,22 @@ function createSearchGlobal(ctx, deps) {
     } catch (_e) { return 'default'; }
   }
 
-  function signatureOf(snap, filter) {
-    return filter + '|' + Object.keys(snap.archived).sort().join(',') + '|' + snap.ids.length + '|' + snap.maxUpdated;
+  function hiddenKeyOf(snap) {
+    var vis = snap && snap.visibility;
+    if (!vis) return '';
+    var list = vis.hidden ? Array.from(vis.hidden).sort().join(',') : '';
+    return (vis.unknown ? '1:' : '0:') + list;
   }
 
-  // Membership identity: order-insensitive id set + archive set + filter.
+  function signatureOf(snap, filter) {
+    return filter + '|' + Object.keys(snap.archived).sort().join(',') + '|' + snap.ids.length + '|' + snap.maxUpdated + '|' + hiddenKeyOf(snap);
+  }
+
+  // Membership identity: order-insensitive id set + archive set + filter + visibility exclusions.
   // Titles, order and recency are deliberately EXCLUDED: a rename or a pure
   // reorder must repaint WITHOUT a resubmit.
   function memberKeyOf(snap, filter) {
-    return JSON.stringify([filter, snap.archiveReady, snap.archiveKnown, snap.ids.slice().sort(), Object.keys(snap.archived).sort()]);
+    return JSON.stringify([filter, snap.archiveReady, snap.archiveKnown, snap.ids.slice().sort(), Object.keys(snap.archived).sort(), hiddenKeyOf(snap)]);
   }
 
   function sameIdSet(a, b) {
@@ -335,6 +396,7 @@ function createSearchGlobal(ctx, deps) {
   function sessionVisible(summary, snap, filter) {
     if (!summary) return false;
     if (summary.origin === 'subagent') return false;
+    if (isHiddenByVisibility(summary.id, snap)) return false;
     if (summary.blank && summary.id !== snap.current) return false;
     if (filter === 'show') return true;
     if (!snap.archiveKnown) return false;
@@ -667,6 +729,7 @@ function createSearchGlobal(ctx, deps) {
     var snap = readSnapshots();
     var summary = snap.byId[sessionId];
     if (!summary) return false;
+    if (isHiddenByVisibility(sessionId, snap)) return false;
     // Archived opening restriction (native parity): refuse, do not navigate.
     if (snap.archiveKnown && snap.archived[sessionId] === true) {
       setStatus('error', L(
@@ -1420,10 +1483,50 @@ function createSearchGlobal(ctx, deps) {
     } catch (_e) {}
   }
 
+  var visProviderSubs = new Map();
+  var visRegUnsub = null;
+  function syncVisibilitySubscriptions() {
+    if (state.disposed) return;
+    var reg = ensureVisibilityRegistry();
+    if (!reg) return;
+    var active = reg.providers;
+    visProviderSubs.forEach(function (unsub, provider) {
+      if (!active.has(provider)) {
+        disposeSub(unsub);
+        visProviderSubs.delete(provider);
+      }
+    });
+    active.forEach(function (provider) {
+      if (visProviderSubs.has(provider)) return;
+      if (provider && typeof provider.subscribe === 'function') {
+        try {
+          visProviderSubs.set(provider, provider.subscribe(onStoreChange));
+        } catch (_e) {}
+      }
+    });
+  }
+  function unsubscribeVisibility() {
+    if (visRegUnsub) { try { visRegUnsub(); } catch (_e) {} visRegUnsub = null; }
+    visProviderSubs.forEach(function (unsub) { disposeSub(unsub); });
+    visProviderSubs.clear();
+  }
+  function initVisibilitySubscription() {
+    var reg = ensureVisibilityRegistry();
+    if (!reg) return;
+    var onRegistryChange = function () {
+      syncVisibilitySubscriptions();
+      onStoreChange();
+    };
+    reg.listeners.add(onRegistryChange);
+    visRegUnsub = function () { reg.listeners.delete(onRegistryChange); };
+    syncVisibilitySubscriptions();
+  }
+
   function dispose() {
     state.disposed = true;
     abortScan();
     unsubscribeStores();
+    unsubscribeVisibility();
     state.requestId++;
     try { if (state.openController) state.openController.abort(); } catch (_e) {}
     state.openController = null;
@@ -1446,6 +1549,7 @@ function createSearchGlobal(ctx, deps) {
     removeSurface(true);
   }
 
+  initVisibilitySubscription();
   ensureSurface();
   ensureHeaderStatus();
   attachNative();
