@@ -237,3 +237,114 @@ test('Folders replaces the Safe tab with a gallery, counts, creation and a path 
   assert.doesNotMatch(text(render()), /Keep me/);
   assert.deepEqual(calls.filter(c => c.key === 'listSafe').map(c => c.payload.folderId), ['safe', 'f']);
 });
+
+test('Folders root search queries all folders (`__all__`), paginates, shows folder badges and clears back to gallery', async () => {
+  const { render, click, submit, get, calls } = await panel({
+    listSafe: ({ folderId, term, cursor }) => {
+      if (folderId === '__all__' && term === 'deploy') {
+        if (!cursor) {
+          return {
+            items: [{ entryId: 'e1', sessionId: 's1', revision: 1, title: 'Prod deploy', folderId: 'safe', folderPath: 'Safe', description: '', snippet: 'deploy script', projectTitle: 'Alpha', savedAt: 1 }],
+            nextCursor: 'all-p2',
+          };
+        }
+        return {
+          items: [{ entryId: 'e2', sessionId: 's2', revision: 1, title: 'Bug deploy', folderId: 'f', folderPath: 'Bugs', description: '', snippet: 'deploy fix', projectTitle: 'Alpha', savedAt: 2 }],
+        };
+      }
+      return { items: [] };
+    },
+  });
+  await click('folders', 'tab');
+  assert.equal(calls.some(c => c.key === 'listSafe'), false, 'root gallery must not call listSafe before search');
+  assert.ok(get('input', 'folder-search'), 'search input must be visible at Folders root');
+  await submit('folder-search', 'deploy');
+  assert.deepEqual(calls.filter(c => c.key === 'listSafe').at(-1).payload, { folderId: '__all__', term: 'deploy' });
+  assert.match(text(render()), /Prod deploy/);
+  assert.match(text(render()), /deploy script/);
+  await click('continue-folder-search');
+  assert.deepEqual(calls.filter(c => c.key === 'listSafe').at(-1).payload, { folderId: '__all__', term: 'deploy', cursor: 'all-p2' });
+  assert.match(text(render()), /Bug deploy/);
+  // Clearing returns to root folder gallery:
+  find(render(), n => n.type === 'button' && n.children.includes('Clear'))[0].props.onClick();
+  render(); await flush(); render();
+  assert.ok(get('folder', 'safe'));
+  assert.doesNotMatch(text(render()), /Prod deploy/);
+});
+
+test('subfolders can be created inside a folder, navigated via breadcrumbs, block parent deletion, and show in picker', async () => {
+  const folderList = [{ id: 'work', name: 'Work', count: 0 }, { id: 'other', name: 'Other', count: 0 }];
+  const { render, click, submit, get, calls } = await panel({
+    listFolders: () => ({ folders: [...folderList] }),
+    createFolder: (payload) => {
+      const created = { id: 'sub1', name: payload.name, ...(payload.parentId ? { parentId: payload.parentId } : {}), count: 0 };
+      folderList.push(created);
+      return created;
+    },
+    listSafe: ({ folderId, term }) => {
+      if (folderId === 'work' && term === 'jwt') {
+        return { items: [{ entryId: 'e-sub', sessionId: 's-sub', revision: 1, title: 'JWT bug', folderId: 'sub1', folderPath: 'Work / Auth', description: '', snippet: 'jwt expired', projectTitle: 'Alpha', savedAt: 1 }] };
+      }
+      return { items: [] };
+    },
+    updateFolder: (p) => (p.action === 'delete' ? { id: p.folderId, deleted: true } : { id: p.folderId, name: p.name }),
+  });
+  await click('folders', 'tab');
+  await click('work', 'folder');
+  await click('new-subfolder');
+  await submit('folder-name', 'Auth');
+  assert.deepEqual(calls.find(c => c.key === 'createFolder').payload, { name: 'Auth', parentId: 'work' });
+  // Subfolder tile appears inside Work:
+  assert.ok(get('folder', 'sub1'));
+  // Parent folder with subfolder cannot be deleted:
+  await click('delete-folder');
+  assert.match(text(find(render(), n => n.type === 'dialog')[0]), /subfolders/i);
+  assert.equal(find(render(), n => n.props['data-spig-archive-action'] === 'confirm-delete-folder').length, 0);
+  find(render(), n => n.type === 'button' && n.children.includes('Cancel'))[0].props.onClick();
+  render();
+  // Searching inside Work hits items in subfolder and shows subfolder badge:
+  await submit('folder-search', 'jwt');
+  assert.match(text(render()), /JWT bug/);
+  assert.match(text(render()), /Work \/ Auth/);
+  // Clicking result folder badge enters subfolder with breadcrumb back to Work:
+  await click('open-result-folder');
+  assert.ok(get('breadcrumb', 'work'));
+  // Deleting empty subfolder navigates back to parent Work:
+  await click('delete-folder');
+  await click('confirm-delete-folder');
+  assert.equal(calls.filter(c => c.key === 'updateFolder').at(-1).payload.folderId, 'sub1');
+  assert.match(text(render()), /Work/);
+});
+
+test('Trash tab searches only Trash content, renders snippets, paginates, and clears cleanly', async () => {
+  const { render, click, submit, get, calls } = await panel({
+    listTrash: ({ term, cursor } = {}) => {
+      if (!term) return { items: [{ entryId: 't1', sessionId: 's1', revision: 1, state: 'trash', title: 'Trashed A', projectTitle: 'Alpha', trashedAt: 2 }, { entryId: 't2', sessionId: 's2', revision: 1, state: 'trash', title: 'Trashed B', projectTitle: 'Beta', trashedAt: 1 }] };
+      if (term === 'secret') {
+        if (!cursor) return { items: [{ entryId: 't1', sessionId: 's1', revision: 1, state: 'trash', title: 'Trashed A', snippet: 'contains secret key', projectTitle: 'Alpha', trashedAt: 2 }], nextCursor: 'trash-p2', unreadable: [{ sessionId: 'sx', code: 'archive/unavailable' }] };
+        return { items: [{ entryId: 't2', sessionId: 's2', revision: 1, state: 'trash', title: 'Trashed B', snippet: 'another secret', projectTitle: 'Beta', trashedAt: 1 }] };
+      }
+      return { items: [] };
+    },
+  });
+  await click('trash', 'tab');
+  assert.ok(get('input', 'trash-search'));
+  assert.match(text(render()), /Trashed A/);
+  assert.match(text(render()), /Trashed B/);
+  await submit('trash-search', 'secret');
+  assert.deepEqual(calls.filter(c => c.key === 'listTrash').at(-1).payload, { term: 'secret' });
+  assert.ok(!calls.some(c => c.key === 'searchArchived' || c.key === 'listSafe'));
+  assert.match(text(render()), /contains secret key/);
+  assert.match(text(render()), /1 conversation\(s\) could not be read/);
+  await click('continue-trash-search');
+  assert.deepEqual(calls.filter(c => c.key === 'listTrash').at(-1).payload, { term: 'secret', cursor: 'trash-p2' });
+  assert.match(text(render()), /another secret/);
+  // No-matches state:
+  await submit('trash-search', 'nope');
+  assert.match(text(render()), /No matches in Trash/);
+  // Clear restores full Trash list:
+  find(render(), n => n.type === 'button' && n.children.includes('Clear'))[0].props.onClick();
+  render(); await flush(); render();
+  assert.deepEqual(calls.filter(c => c.key === 'listTrash').at(-1).payload, {});
+  assert.match(text(render()), /Trashed A/);
+});

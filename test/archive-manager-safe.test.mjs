@@ -362,3 +362,180 @@ test('the Safe survives a reinstall and reports capability', async (t) => {
   assert.deepEqual(ids(await h.call('spig-archive.listSafe')), ['s3']);
   assert.equal((await h.call('spig-archive.capabilities')).value.canSafe, true);
 });
+
+test('subfolders persist across reload, scope search to self + descendants, and all-folders search covers every folder only', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'spig-arch-subfolders-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const routes = new Map();
+  const browserPeer = { principal: { kind: 'owner' } };
+  const connection = {
+    browserPeer,
+    admit: () => ({ peer: browserPeer }),
+    fetch: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path); } },
+  };
+  const allIds = ['s-safe', 's-work', 's-back', 's-auth', 's-pers', 's-pers-sub', 's-arch', 's-trash'];
+  const archived = new Set(allIds);
+  const workspaces = [{ id: 'ws-a', title: 'Alpha', path: 'C:\\Alpha', sessionIds: allIds }];
+  const workspaceRegistry = {
+    list: () => workspaces,
+    get: (id) => workspaces.find((w) => w.id === id),
+    get archivedSessionIds() { return [...archived]; },
+  };
+  const opened = [];
+  const sessionQuery = {
+    async filterSessions([{ values }]) {
+      return values.map((id) => ({ header: { id, createdAt: 1000 }, live: false, persisted: true }));
+    },
+    async readTitleSnapshots(idList) {
+      return idList.map((id) => ({ sessionId: id, status: 'fulfilled', value: { session: { id, createdAt: 1000 }, title: { title: 'Title ' + id, updatedAt: 1000 } } }));
+    },
+    async observeSession(id) {
+      opened.push(id);
+      return {
+        header: { id, createdAt: 1000 },
+        events: [{ seq: 0, type: 'user/message', surfaceOp: 'append', data: { id: 'm0', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'common-token ' + id }] } }],
+        [Symbol.dispose]() {},
+      };
+    },
+  };
+  const ctx = { get: (k) => ({ sessionQuery, workspaceRegistry, connection }[k]), effect(fn) { return fn(); } };
+  const queryLib = { buildSessionEventRecords: (id, evs) => evs.map((e) => ({ sessionId: id, seq: e.seq, type: e.type, surface: 'current' })) };
+  async function call(method, payload = {}) {
+    const route = routes.get(`/api/${method}`);
+    assert.ok(route, `route /api/${method} must exist`);
+    const res = await route.fetch(new Request(`http://local/api/${method}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'client-request', rpcId: 'r1', method, payload }),
+    }));
+    return (await res.json()).result;
+  }
+  const trashPath = join(dir, 'archive-trash.json');
+  const install = () => installArchiveManager(ctx, { queryLib, trashPath });
+  await install();
+
+  const work = (await call('spig-archive.createFolder', { name: 'Work' })).value;
+  const personal = (await call('spig-archive.createFolder', { name: 'Personal' })).value;
+  const backend = (await call('spig-archive.createFolder', { name: 'Backend', parentId: work.id })).value;
+  assert.equal(backend.parentId, work.id);
+  const auth = (await call('spig-archive.createFolder', { name: 'Auth', parentId: backend.id })).value;
+  assert.equal(auth.parentId, backend.id);
+  // Same subfolder name allowed under a different parent, refused under the same parent:
+  const persBack = (await call('spig-archive.createFolder', { name: 'Backend', parentId: personal.id })).value;
+  assert.equal(persBack.parentId, personal.id);
+  assert.equal((await call('spig-archive.createFolder', { name: 'backend', parentId: work.id })).error.code, 'archive/duplicate-folder');
+  assert.equal((await call('spig-archive.createFolder', { name: 'Orphan', parentId: 'missing' })).error.code, 'archive/not-found');
+
+  await call('spig-archive.moveToFolder', { folderId: 'safe', items: [{ sessionId: 's-safe', workspaceId: 'ws-a' }] });
+  await call('spig-archive.moveToFolder', { folderId: work.id, items: [{ sessionId: 's-work', workspaceId: 'ws-a' }] });
+  await call('spig-archive.moveToFolder', { folderId: backend.id, items: [{ sessionId: 's-back', workspaceId: 'ws-a' }] });
+  await call('spig-archive.moveToFolder', { folderId: auth.id, items: [{ sessionId: 's-auth', workspaceId: 'ws-a' }] });
+  await call('spig-archive.moveToFolder', { folderId: personal.id, items: [{ sessionId: 's-pers', workspaceId: 'ws-a' }] });
+  await call('spig-archive.moveToFolder', { folderId: persBack.id, items: [{ sessionId: 's-pers-sub', workspaceId: 'ws-a' }] });
+  await call('spig-archive.trash', { sessionId: 's-trash', workspaceId: 'ws-a' });
+
+  // Reload from disk and verify hierarchy survives:
+  await install();
+  const listedFolders = (await call('spig-archive.listFolders')).value.folders;
+  assert.equal(listedFolders.find((f) => f.id === auth.id)?.parentId, backend.id);
+
+  // Browsing Work without term shows ONLY direct sessions:
+  assert.deepEqual(ids(await call('spig-archive.listSafe', { folderId: work.id })), ['s-work']);
+
+  // Searching inside Work covers Work + Backend + Auth ONLY:
+  opened.length = 0;
+  const workSearch = await call('spig-archive.listSafe', { folderId: work.id, term: 'common-token' });
+  assert.deepEqual(ids(workSearch).sort(), ['s-auth', 's-back', 's-work']);
+  assert.deepEqual([...new Set(opened)].sort(), ['s-auth', 's-back', 's-work']);
+  assert.equal(workSearch.value.items.find((i) => i.sessionId === 's-auth').folderPath, 'Work / Backend / Auth');
+
+  // Searching inside Backend covers Backend + Auth ONLY (excludes parent Work):
+  opened.length = 0;
+  const backSearch = await call('spig-archive.listSafe', { folderId: backend.id, term: 'common-token' });
+  assert.deepEqual(ids(backSearch).sort(), ['s-auth', 's-back']);
+  assert.deepEqual([...new Set(opened)].sort(), ['s-auth', 's-back']);
+
+  // Searching inside Auth covers Auth ONLY:
+  opened.length = 0;
+  const authSearch = await call('spig-archive.listSafe', { folderId: auth.id, term: 'common-token' });
+  assert.deepEqual(ids(authSearch), ['s-auth']);
+  assert.deepEqual(opened, ['s-auth']);
+
+  // Searching all folders (`__all__`) covers every folder & subfolder, NEVER regular archived or Trash:
+  opened.length = 0;
+  const allPage1 = await call('spig-archive.listSafe', { folderId: '__all__', term: 'common-token', limit: 2 });
+  assert.equal(allPage1.value.items.length, 2);
+  assert.ok(allPage1.value.nextCursor);
+  // Cursor from __all__ cannot be replayed against a specific folder:
+  assert.equal((await call('spig-archive.listSafe', { folderId: work.id, term: 'common-token', cursor: allPage1.value.nextCursor })).error.code, 'archive/stale');
+  const allCollected = [...ids(allPage1)];
+  let cur = allPage1.value.nextCursor;
+  while (cur) {
+    const next = await call('spig-archive.listSafe', { folderId: '__all__', term: 'common-token', limit: 2, cursor: cur });
+    allCollected.push(...ids(next));
+    cur = next.value.nextCursor;
+  }
+  assert.deepEqual(allCollected.sort(), ['s-auth', 's-back', 's-pers', 's-pers-sub', 's-safe', 's-work']);
+  assert.ok(!opened.includes('s-arch'), 'all-folders search must never open regular archived sessions');
+  assert.ok(!opened.includes('s-trash'), 'all-folders search must never open Trash sessions');
+
+  // Rename preserves parentId; cannot delete folder with subfolders even when direct sessions are empty:
+  const renamed = (await call('spig-archive.updateFolder', { action: 'rename', folderId: backend.id, previous: 'Backend', name: 'API' })).value;
+  assert.equal(renamed.parentId, work.id);
+  const workDirect = (await call('spig-archive.listSafe', { folderId: work.id })).value.items[0];
+  await call('spig-archive.safeToArchive', workDirect);
+  assert.equal((await call('spig-archive.updateFolder', { action: 'delete', folderId: work.id, previous: 'Work' })).error.code, 'archive/folder-not-empty');
+
+  // Corrupt cycle in archive-folders.json fails closed without overwriting:
+  const foldersFile = join(dir, 'archive-folders.json');
+  const cyclic = JSON.stringify({ version: 3, folders: [{ id: 'a', name: 'A', parentId: 'b' }, { id: 'b', name: 'B', parentId: 'a' }], descriptions: {} });
+  writeFileSync(foldersFile, cyclic, 'utf8');
+  await install();
+  assert.equal((await call('spig-archive.capabilities')).value.canSafe, false);
+  assert.equal((await call('spig-archive.listSafe', { folderId: '__all__', term: 'common-token' })).error.code, 'archive/corrupt');
+  assert.equal(readFileSync(foldersFile, 'utf8'), cyclic);
+});
+
+test('Trash search only inspects Trash entries (title + body), paginates, and rejects cross-scope cursors', async (t) => {
+  const h = makeHarness(t);
+  await h.install();
+  // s1 -> Trash, s2 -> Safe folder, s3 -> stays in Archived
+  await h.call('spig-archive.trash', { sessionId: 's1', workspaceId: 'ws-a' });
+  await h.call('spig-archive.moveToSafe', { sessionId: 's2', workspaceId: 'ws-b' });
+
+  // Search Trash by body:
+  h.opened.length = 0;
+  const bodyRes = await h.call('spig-archive.listTrash', { term: 'needle' });
+  assert.equal(bodyRes.ok, true);
+  assert.deepEqual(ids(bodyRes), ['s1']);
+  assert.match(bodyRes.value.items[0].snippet, /needle s1/);
+  assert.deepEqual(h.opened, ['s1'], 'Trash search must never open Safe or Archived sessions');
+
+  // Search Trash by title (fast path without opening body):
+  h.opened.length = 0;
+  const titleRes = await h.call('spig-archive.listTrash', { term: 'Title s1' });
+  assert.deepEqual(ids(titleRes), ['s1']);
+  assert.deepEqual(h.opened, []);
+
+  // Searching for a term only in Safe/Archived returns empty:
+  assert.deepEqual(ids(await h.call('spig-archive.listTrash', { term: 's2' })), []);
+  assert.deepEqual(ids(await h.call('spig-archive.listTrash', { term: 's3' })), []);
+
+  // Pagination & stale cursor when Trash changes:
+  await h.call('spig-archive.trash', { sessionId: 's3', workspaceId: 'ws-a' });
+  const page1 = await h.call('spig-archive.listTrash', { term: 'needle', limit: 1 });
+  assert.equal(page1.value.items.length, 1);
+  assert.ok(page1.value.nextCursor);
+  // Folder endpoint rejects Trash cursor:
+  assert.equal((await h.call('spig-archive.listSafe', { folderId: '__all__', term: 'needle', cursor: page1.value.nextCursor })).error.code, 'archive/stale');
+  const page2 = await h.call('spig-archive.listTrash', { term: 'needle', limit: 1, cursor: page1.value.nextCursor });
+  assert.deepEqual([...ids(page1), ...ids(page2)].sort(), ['s1', 's3']);
+
+  // Mutating Trash invalidates cursor:
+  const entry1 = page1.value.items[0];
+  await h.call('spig-archive.restore', { entryId: entry1.entryId, revision: entry1.revision });
+  assert.equal((await h.call('spig-archive.listTrash', { term: 'needle', limit: 1, cursor: page1.value.nextCursor })).error.code, 'archive/stale');
+
+  // RPC validation guards:
+  assert.equal((await h.call('spig-archive.listTrash', { idsOnly: true, term: 'needle' })).error.code, 'archive/bad-request');
+  assert.equal((await h.call('spig-archive.listTrash', { cursor: 'abc' })).error.code, 'archive/bad-request');
+});

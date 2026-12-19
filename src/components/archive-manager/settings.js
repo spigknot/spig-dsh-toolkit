@@ -39,12 +39,16 @@ async function saveRegistry(filePath, data, label) {
 }
 
 export const SAFE_ID = 'safe';
+export const ALL_FOLDERS_ID = '__all__';
+export const MAX_FOLDER_DEPTH = 20;
 const defaultFolder = Object.freeze({ id: SAFE_ID, name: 'Safe' });
 const folderKey = (name) => name.trim().normalize('NFC').toLowerCase();
+const siblingKey = (parentId, name) => `${parentId ?? ''}\u0000${folderKey(name)}`;
 
 // The Safe registry remains the sole membership/visibility authority. This
-// sidecar keeps empty folders and user metadata independent of session logs.
-// All writes are serialized across hosts/processes via the shared directory lock.
+// sidecar keeps empty folders, subfolder hierarchy, and user metadata
+// independent of session logs. All writes are serialized across hosts/processes
+// via the shared directory lock.
 export class ArchiveFolders {
   constructor(safeStore) {
     this.store = safeStore;
@@ -79,21 +83,41 @@ export class ArchiveFolders {
     if (!force && raw === this._lastRaw) return;
     try {
       const data = JSON.parse(raw.replace(/^\uFEFF/u, ''));
-      if (![1, 2].includes(data?.version) || !Array.isArray(data.folders)) throw new Error('Invalid folder registry');
-      const folders = data.version === 2 ? new Map() : new Map([[SAFE_ID, defaultFolder]]);
+      if (![1, 2, 3].includes(data?.version) || !Array.isArray(data.folders)) throw new Error('Invalid folder registry');
+      const folders = data.version >= 2 ? new Map() : new Map([[SAFE_ID, defaultFolder]]);
       if (!data.descriptions || typeof data.descriptions !== 'object' || Array.isArray(data.descriptions)) throw new Error('Invalid descriptions');
       const descriptions = new Map(Object.entries(data.descriptions));
       for (const [id, text] of descriptions) {
         if (!id || typeof text !== 'string') throw new Error('Invalid description');
       }
-      const names = new Set([...folders.values()].map(f => folderKey(f.name)));
+      const names = new Set([...folders.values()].map(f => siblingKey(f.parentId, f.name)));
       for (const folder of data.folders) {
-        if (!folder || typeof folder.id !== 'string' || !folder.id || folders.has(folder.id)
-          || typeof folder.name !== 'string' || !folder.name.trim() || names.has(folderKey(folder.name))) {
+        if (!folder || typeof folder.id !== 'string' || !folder.id || folder.id === ALL_FOLDERS_ID || folders.has(folder.id)
+          || typeof folder.name !== 'string' || !folder.name.trim()) {
           throw new Error('Invalid folder');
         }
-        names.add(folderKey(folder.name));
-        folders.set(folder.id, { id: folder.id, name: folder.name });
+        const hasParent = folder.parentId !== undefined && folder.parentId !== null;
+        if (hasParent && (typeof folder.parentId !== 'string' || !folder.parentId || folder.parentId === folder.id || folder.parentId === ALL_FOLDERS_ID)) {
+          throw new Error('Invalid parentId');
+        }
+        const parentId = hasParent ? folder.parentId : undefined;
+        const key = siblingKey(parentId, folder.name);
+        if (names.has(key)) throw new Error('Duplicate folder');
+        names.add(key);
+        folders.set(folder.id, parentId ? { id: folder.id, name: folder.name, parentId } : { id: folder.id, name: folder.name });
+      }
+      // Validate all parent references exist and form an acyclic forest within depth bounds.
+      for (const folder of folders.values()) {
+        let cur = folder.parentId;
+        const seen = new Set([folder.id]);
+        let depth = 0;
+        while (cur) {
+          if (seen.has(cur) || !folders.has(cur)) throw new Error('Invalid folder hierarchy');
+          seen.add(cur);
+          depth += 1;
+          if (depth > MAX_FOLDER_DEPTH) throw new Error('Folder nesting too deep');
+          cur = folders.get(cur).parentId;
+        }
       }
       this.folders = folders;
       this.descriptions = descriptions;
@@ -113,6 +137,47 @@ export class ArchiveFolders {
   require(id) {
     this.check();
     if (!this.folders.has(id)) throw new TrashError('archive/not-found', 'Folder not found. Reload the list.');
+  }
+
+  depthOf(id) {
+    let depth = 0;
+    let cur = this.folders.get(id)?.parentId;
+    const seen = new Set([id]);
+    while (cur && !seen.has(cur) && this.folders.has(cur)) {
+      seen.add(cur);
+      depth += 1;
+      cur = this.folders.get(cur).parentId;
+    }
+    return depth;
+  }
+
+  subtreeIds(folderId) {
+    this.require(folderId);
+    const result = new Set([folderId]);
+    const queue = [folderId];
+    while (queue.length > 0) {
+      const current = queue.shift();
+      for (const f of this.folders.values()) {
+        if (f.parentId === current && !result.has(f.id)) {
+          result.add(f.id);
+          queue.push(f.id);
+        }
+      }
+    }
+    return result;
+  }
+
+  pathOf(folderId) {
+    this.sync();
+    const parts = [];
+    let cur = this.folders.get(folderId);
+    const seen = new Set();
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      parts.unshift(cur.name);
+      cur = cur.parentId ? this.folders.get(cur.parentId) : undefined;
+    }
+    return parts.join(' / ');
   }
 
   list() {
@@ -169,6 +234,9 @@ export class ArchiveFolders {
       if (this.store.list().some(e => (e.folderId ?? SAFE_ID) === folderId)) {
         throw new TrashError('archive/folder-not-empty', 'Move the sessions out before deleting this folder.');
       }
+      if ([...this.folders.values()].some(f => f.parentId === folderId)) {
+        throw new TrashError('archive/folder-not-empty', 'Delete or move subfolders out before deleting this folder.');
+      }
       const next = new Map(this.folders);
       next.delete(folderId);
       const raw = await this.persist(next, this.descriptions);
@@ -178,17 +246,34 @@ export class ArchiveFolders {
     });
   }
 
-  saveName(name, id = randomBytes(12).toString('hex')) {
+  saveName(name, id = randomBytes(12).toString('hex'), parentId = undefined) {
     return withRegistryLock(this.filePath ?? this.store.filePath, async () => {
       this.sync(true);
       this.check();
       if (typeof name !== 'string' || !name.trim() || name.trim().length > 120) {
         throw new TrashError('archive/bad-request', 'Use a folder name of 1–120 characters.');
       }
-      if ([...this.folders.values()].some(f => f.id !== id && folderKey(f.name) === folderKey(name))) {
+      const existing = this.folders.get(id);
+      let resolvedParentId = existing ? existing.parentId : undefined;
+      if (!existing && parentId !== undefined && parentId !== null) {
+        if (typeof parentId !== 'string' || !parentId || parentId === ALL_FOLDERS_ID) {
+          throw new TrashError('archive/bad-request', 'Invalid parent folder.');
+        }
+        if (!this.folders.has(parentId)) {
+          throw new TrashError('archive/not-found', 'Parent folder not found. Reload the list.');
+        }
+        if (this.depthOf(parentId) + 1 > MAX_FOLDER_DEPTH) {
+          throw new TrashError('archive/bad-request', 'Maximum subfolder depth reached.');
+        }
+        resolvedParentId = parentId;
+      }
+      const targetKey = siblingKey(resolvedParentId, name);
+      if ([...this.folders.values()].some(f => f.id !== id && siblingKey(f.parentId, f.name) === targetKey)) {
         throw new TrashError('archive/duplicate-folder', 'A folder with that name already exists.');
       }
-      const folder = { id, name: name.trim() };
+      const folder = resolvedParentId
+        ? { id, name: name.trim(), parentId: resolvedParentId }
+        : { id, name: name.trim() };
       const next = new Map(this.folders).set(folder.id, folder);
       const raw = await this.persist(next, this.descriptions);
       this.folders = next;
@@ -236,7 +321,8 @@ export class ArchiveFolders {
   persist(folderMap, descriptions) {
     if (!this.filePath) return;
     const folders = [...folderMap.values()];
-    return saveRegistry(this.filePath, { version: 2, folders, descriptions: Object.fromEntries(descriptions) }, 'Archive folders');
+    const version = folders.some((f) => Boolean(f.parentId)) ? 3 : 2;
+    return saveRegistry(this.filePath, { version, folders, descriptions: Object.fromEntries(descriptions) }, 'Archive folders');
   }
 }
 

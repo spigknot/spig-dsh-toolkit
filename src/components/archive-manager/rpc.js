@@ -89,8 +89,14 @@ function validate(method, p) {
     case 'spig-archive.getSettings':
     case 'spig-archive.diagnoseOrphans':
     case 'spig-archive.diagnoseCaches':
-    case 'spig-archive.listTrash':
     case 'spig-archive.listFolders':
+      return null;
+    case 'spig-archive.listTrash':
+      if (p.idsOnly !== undefined && typeof p.idsOnly !== 'boolean') return 'idsOnly must be a boolean';
+      if (p.term !== undefined && typeof p.term !== 'string') return 'invalid term';
+      if (!isLimit(p.limit, ARCHIVE_SEARCH_MAX_LIMIT)) return 'invalid search limit';
+      if (p.cursor !== undefined && (typeof p.cursor !== 'string' || !p.term?.trim())) return 'invalid cursor';
+      if (p.idsOnly === true && (p.term !== undefined || p.cursor !== undefined)) return 'invalid listTrash options';
       return null;
     case 'spig-archive.setDescription':
       if (!isNonEmptyString(p.sessionId) || !isNonEmptyString(p.entryId)) return 'invalid session or entry';
@@ -115,7 +121,9 @@ function validate(method, p) {
       if (p.action === 'delete') return null;
       return p.action === 'rename' && isNonEmptyString(p.name) ? null : 'invalid folder action';
     case 'spig-archive.createFolder':
-      return isNonEmptyString(p.name) ? null : 'name must be a non-empty string';
+      if (!isNonEmptyString(p.name)) return 'name must be a non-empty string';
+      if (p.parentId !== undefined && !isNonEmptyString(p.parentId)) return 'invalid parentId';
+      return null;
     case 'spig-archive.listSafe':
       if (p.folderId !== undefined && !isNonEmptyString(p.folderId)) return 'invalid folderId';
       if (p.term !== undefined && typeof p.term !== 'string') return 'invalid term';

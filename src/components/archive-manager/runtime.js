@@ -5,7 +5,7 @@ import { ALL_PROJECTS_ID, createArchiveCatalog } from './catalog.js';
 import { createArchiveSearch } from './search.js';
 import { createArchivePreview } from './preview.js';
 import { FavoritesStore, defaultFavoritesPath } from './favorites.js';
-import { ArchiveFolders, ArchiveSettingsStore, SAFE_ID, defaultArchiveSettingsPath } from './settings.js';
+import { ALL_FOLDERS_ID, ArchiveFolders, ArchiveSettingsStore, SAFE_ID, defaultArchiveSettingsPath } from './settings.js';
 import { IDLE_MAX_DAYS, IDLE_MIN_DAYS, filterIdleCandidates, isIdleCandidate } from './idle.js';
 import { openAuthorizedWorkspaceFolder } from './explorer.js';
 import { createPhysicalDeleter, isSessionTranscriptUnavailable } from './physical-delete.js';
@@ -100,17 +100,25 @@ export function createArchiveManagerHost({
   const hiddenIds = () => new Set([...trashStore.hiddenIds(), ...safeStore.hiddenIds()]);
   // Both stores replace their arrays after durable writes or external disk sync.
   // A scan or list may be suspended while another panel or host moves a result.
-  function captureScope(inFolder) {
+  function captureScope(scopeKind) {
     syncStores();
     const saved = safeStore.entries;
     const trashed = trashStore.entries;
     const descriptions = folders.descriptions;
+    const folderMap = folders.folders;
     const archivedKey = Array.isArray(workspaceRegistry.archivedSessionIds) ? workspaceRegistry.archivedSessionIds.join('\u0000') : '';
     return () => {
       syncStores();
+      if (scopeKind === 'trash') {
+        if (saved !== safeStore.entries || trashed !== trashStore.entries) {
+          throw new TrashError('archive/stale', 'The session list changed. Please reload.');
+        }
+        return;
+      }
+      const inFolder = scopeKind === 'folder' || scopeKind === true;
       const currentArchived = Array.isArray(workspaceRegistry.archivedSessionIds) ? workspaceRegistry.archivedSessionIds.join('\u0000') : '';
       if (saved !== safeStore.entries || currentArchived !== archivedKey
-        || (inFolder ? descriptions !== folders.descriptions : trashed !== trashStore.entries)) {
+        || (inFolder ? (descriptions !== folders.descriptions || folderMap !== folders.folders) : trashed !== trashStore.entries)) {
         throw new TrashError('archive/stale', 'The session list changed. Please reload.');
       }
     };
@@ -431,7 +439,7 @@ export function createArchiveManagerHost({
     });
   }
 
-  function listTrash({ idsOnly = false } = {}) {
+  function listTrash({ idsOnly = false, term, cursor, limit } = {}, signal) {
     syncStores();
     // The sidebar needs only the union, including every folder and simulated purge.
     // Fail closed if Safe or Trash storage is corrupt/newer: hide all archived
@@ -445,22 +453,31 @@ export function createArchiveManagerHost({
       }
       return { sessionIds: [...hiddenIds()] };
     }
-    const workspaces = projectTitles();
-    const filed = safeStore.hiddenIds();
-    const items = trashStore.list()
-      .filter((e) => (e.state === 'trash' || e.state === 'purging') && !filed.has(e.sessionId))
-      .sort((a, b) => (b.trashedAt ?? 0) - (a.trashedAt ?? 0))
-      .map((e) => ({
-        entryId: e.entryId,
-        sessionId: e.sessionId,
-        workspaceId: e.workspaceId,
-        projectTitle: e.workspaceId ? (workspaces.get(e.workspaceId) ?? '') : '',
-        title: e.title,
-        trashedAt: e.trashedAt,
-        revision: e.revision,
-        state: e.state,
-      }));
-    return { items };
+    const buildTrashItems = () => {
+      const workspaces = projectTitles();
+      const filed = safeStore.hiddenIds();
+      return trashStore.list()
+        .filter((e) => (e.state === 'trash' || e.state === 'purging') && !filed.has(e.sessionId))
+        .sort((a, b) => (b.trashedAt ?? 0) - (a.trashedAt ?? 0))
+        .map((e) => ({
+          entryId: e.entryId,
+          sessionId: e.sessionId,
+          workspaceId: e.workspaceId,
+          projectTitle: e.workspaceId ? (workspaces.get(e.workspaceId) ?? '') : '',
+          title: e.title,
+          trashedAt: e.trashedAt,
+          revision: e.revision,
+          state: e.state,
+        }));
+    };
+    if (term?.trim()) {
+      return (async () => {
+        assertVisibilityStoresReadable();
+        const items = buildTrashItems();
+        return search.searchArchived({ term, cursor, limit }, signal, { kind: 'trash', id: '__trash__', items });
+      })();
+    }
+    return { items: buildTrashItems() };
   }
 
   function trash({ sessionId, workspaceId }, signal) {
@@ -666,10 +683,10 @@ export function createArchiveManagerHost({
     return { folders: folders.list() };
   }
 
-  function createFolder({ name }) {
+  function createFolder({ name, parentId }) {
     return enqueueRegistryOp(() => {
       if (!safeReadable()) throw new TrashError('archive/unavailable', 'Folder storage is unavailable.');
-      return folders.saveName(name);
+      return folders.saveName(name, undefined, parentId);
     });
   }
 
@@ -712,27 +729,46 @@ export function createArchiveManagerHost({
 
   async function listSafe({ folderId = SAFE_ID, term, cursor, limit } = {}, signal) {
     assertVisibilityStoresReadable();
-    folders.require(folderId);
+    const isAll = folderId === ALL_FOLDERS_ID;
+    const isSearch = Boolean(term?.trim());
+    if (isAll) folders.check();
+    else folders.require(folderId);
+    // Searching inside a folder covers that folder and all its descendant
+    // subfolders; root Folders search (`__all__`) covers every folder.
+    // Plain browsing inside a folder lists only its direct sessions.
+    const allowedFolders = isAll ? null : (isSearch ? folders.subtreeIds(folderId) : new Set([folderId]));
     const workspaces = projectTitles();
     const entries = safeStore.list()
-      .filter((e) => e.state === 'safe' && (e.folderId ?? SAFE_ID) === folderId)
+      .filter((e) => {
+        if (e.state !== 'safe') return false;
+        const actualFolderId = e.folderId ?? SAFE_ID;
+        if (allowedFolders === null) {
+          folders.require(actualFolderId);
+          return true;
+        }
+        return allowedFolders.has(actualFolderId);
+      })
       .sort((a, b) => (b.trashedAt ?? 0) - (a.trashedAt ?? 0));
     const liveTitles = entries.length > 0
       ? await catalog.readTitles(entries.map((e) => e.sessionId), signal)
       : new Map();
-    const items = entries.map((e) => ({
-      entryId: e.entryId,
-      sessionId: e.sessionId,
-      workspaceId: e.workspaceId,
-      projectTitle: e.workspaceId ? (workspaces.get(e.workspaceId) ?? '') : '',
-      title: liveTitles.get(e.sessionId)?.title || e.title,
-      folderId,
-      description: folders.description(e.sessionId),
-      savedAt: e.trashedAt,
-      revision: e.revision,
-    }));
-    if (!term?.trim()) return { items };
-    return search.searchArchived({ term, cursor, limit }, signal, { id: folderId, items });
+    const items = entries.map((e) => {
+      const actualFolderId = e.folderId ?? SAFE_ID;
+      return {
+        entryId: e.entryId,
+        sessionId: e.sessionId,
+        workspaceId: e.workspaceId,
+        projectTitle: e.workspaceId ? (workspaces.get(e.workspaceId) ?? '') : '',
+        title: liveTitles.get(e.sessionId)?.title || e.title,
+        folderId: actualFolderId,
+        folderPath: folders.pathOf(actualFolderId),
+        description: folders.description(e.sessionId),
+        savedAt: e.trashedAt,
+        revision: e.revision,
+      };
+    });
+    if (!isSearch) return { items };
+    return search.searchArchived({ term, cursor, limit }, signal, { kind: 'folder', id: folderId, items });
   }
 
   function moveToSafe({ sessionId, workspaceId }, signal) {

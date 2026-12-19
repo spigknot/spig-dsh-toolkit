@@ -70,9 +70,11 @@ export function createArchiveSearch({
     ? (signal ?? lifetimeSignal)
     : AbortSignal.any([signal, lifetimeSignal]);
 
-  // `folder` is a trusted snapshot built by the host, never part of the RPC
-  // payload. Folder and project searches share the same bounded body scanner.
-  async function searchArchived({ workspaceId, term: rawTerm, limit = ARCHIVE_SEARCH_DEFAULT_LIMIT, cursor: rawCursor, dateFrom = '', dateTo = '', favoritesOnly = false, sort = 'createdDesc' } = {}, signal, folder) {
+  // `scope` is a trusted snapshot built by the host (folder/subtree/all-folders
+  // or Trash), never part of the RPC payload. Scoped and archived searches
+  // share the same bounded body scanner.
+  async function searchArchived({ workspaceId, term: rawTerm, limit = ARCHIVE_SEARCH_DEFAULT_LIMIT, cursor: rawCursor, dateFrom = '', dateTo = '', favoritesOnly = false, sort = 'createdDesc' } = {}, signal, scope) {
+    const scopeKind = scope ? (scope.kind ?? 'folder') : null;
     let term;
     let pattern;
     try {
@@ -81,7 +83,7 @@ export function createArchiveSearch({
     } catch (err) {
       throw new TrashError('archive/bad-request', err?.message ?? 'Invalid search term.');
     }
-    if (!folder) {
+    if (!scope) {
       if (typeof dateFrom !== 'string' || typeof dateTo !== 'string' || !validDateRange(dateFrom, dateTo)) {
         throw new TrashError('archive/bad-request', 'Invalid date range.');
       }
@@ -93,13 +95,13 @@ export function createArchiveSearch({
     const combined = combine(signal);
     if (combined?.aborted === true) throw new TrashError('archive/cancelled', 'The search was cancelled.');
 
-    // Resolve membership BEFORE opening a body. Folder snapshots already have
+    // Resolve membership BEFORE opening a body. Scoped snapshots already have
     // titles and ordering, including entries whose logs are currently offline.
-    const check = captureScope?.(Boolean(folder));
+    const check = captureScope?.(scopeKind);
     let metaById;
     let preloadedTitles = null;
-    if (folder) {
-      metaById = new Map(folder.items.map(item => [item.sessionId, item]));
+    if (scope) {
+      metaById = new Map(scope.items.map(item => [item.sessionId, item]));
     } else {
       const candidateIds = catalog.archivedIdsForProject(workspaceId);
       if (candidateIds === null) throw new TrashError('archive/not-found', `Project "${workspaceId}" was not found.`);
@@ -130,9 +132,11 @@ export function createArchiveSearch({
       }
     }
     const eligible = [...metaById.keys()];
-    const fp = folder
-      ? requestFingerprint({ op: 'folder', folderId: folder.id, term, entries: folder.items.map(e => [e.entryId, e.revision, e.description]) })
-      : requestFingerprint({ v: 1, op: 'searchArchived', workspaceId, term, ids: eligible, dateFrom, dateTo, favoritesOnly: Boolean(favoritesOnly), sort });
+    const fp = scopeKind === 'trash'
+      ? requestFingerprint({ op: 'trash', term, entries: scope.items.map(e => [e.entryId, e.revision, e.state ?? '']) })
+      : scopeKind === 'folder'
+        ? requestFingerprint({ op: 'folder', folderId: scope.id, term, entries: scope.items.map(e => [e.entryId, e.revision, e.folderId ?? '', e.description ?? '']) })
+        : requestFingerprint({ v: 1, op: 'searchArchived', workspaceId, term, ids: eligible, dateFrom, dateTo, favoritesOnly: Boolean(favoritesOnly), sort });
 
     let startIndex = 0;
     let resume = null;
@@ -166,11 +170,13 @@ export function createArchiveSearch({
       const sessionResume = index === startIndex ? resume : null;
       if (sessionResume === null) attempts += 1;
       check?.();
-      if (folder) {
-        const { title, description } = metaById.get(sessionId);
-        const text = `${title ?? ''}\n${description}`;
+      if (scope) {
+        const item = metaById.get(sessionId);
+        const text = scopeKind === 'trash'
+          ? `${item.title ?? ''}`
+          : `${item.title ?? ''}\n${item.description ?? ''}`;
         pattern.primary.lastIndex = 0;
-        if (pattern.primary.test(text) && pattern.filters.every(re => re.test(text))) {
+        if (pattern.primary.test(text) && pattern.filters.every((re) => { re.lastIndex = 0; return re.test(text); })) {
           hits.push({ sessionId });
           scanned += 1;
           continue;
@@ -223,7 +229,7 @@ export function createArchiveSearch({
 
     const complete = index >= eligible.length;
     check?.();
-    const items = folder
+    const items = scope
       ? hits.map(hit => ({ ...metaById.get(hit.sessionId), ...hit }))
       : await enrichHits(hits, workspaceId, metaById, catalog, combined, preloadedTitles);
     check?.();
