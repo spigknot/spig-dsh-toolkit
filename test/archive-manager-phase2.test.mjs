@@ -125,7 +125,7 @@ test('physical confirmPurge deletes session + subagent descendants but preserves
   }
 });
 
-test('diagnoseOrphans and cleanOrphans detect and delete only true orphan subagents', async () => {
+test('maintenance sends only true orphan subagents to Trash without permanently deleting sessions', async () => {
   const dir = makeTempDir();
   try {
     const root = join(dir, 'sessions');
@@ -142,7 +142,7 @@ test('diagnoseOrphans and cleanOrphans detect and delete only true orphan subage
     }
     const persistence = makePersistence(root, headers);
     const host = createArchiveManagerHost({
-      workspaceRegistry: { archivedSessionIds: [], list: () => [] },
+      workspaceRegistry: { archivedSessionIds: [], list: () => [], async archiveSession(id) { this.archivedSessionIds.push(id); } },
       sessionQuery: { async filterSessions() { return []; }, async observeSession() { return { events: [], [Symbol.dispose]() {} }; } },
       buildSessionEventRecords: () => [],
       trashStore: new TrashStore({ filePath: join(dir, 'trash.json') }),
@@ -158,7 +158,9 @@ test('diagnoseOrphans and cleanOrphans detect and delete only true orphan subage
     const cleaned = await host.cleanOrphans({ sessionIds: ['sub-orphan', 'sub-alive'] });
     assert.deepEqual(cleaned.cleanedSessionIds, ['sub-orphan']);
     assert.deepEqual(cleaned.skippedSessionIds, ['sub-alive']);
-    assert.equal(existsSync(sessionArtifactPath(root, orphanSub)), false);
+    assert.equal(existsSync(sessionArtifactPath(root, orphanSub)), true);
+    assert.deepEqual(host.listTrash().items.map(e => e.sessionId), ['sub-orphan']);
+    assert.equal((await host.diagnoseOrphans()).count, 0, 'already in Trash');
     assert.equal(existsSync(sessionArtifactPath(root, childAlive)), true);
     assert.equal(existsSync(sessionArtifactPath(root, orphanFork)), true);
   } finally {

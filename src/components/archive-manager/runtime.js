@@ -5,7 +5,7 @@ import { ALL_PROJECTS_ID, createArchiveCatalog } from './catalog.js';
 import { createArchiveSearch } from './search.js';
 import { createArchivePreview } from './preview.js';
 import { FavoritesStore, defaultFavoritesPath } from './favorites.js';
-import { ArchiveSettingsStore, defaultArchiveSettingsPath } from './settings.js';
+import { ArchiveFolders, ArchiveSettingsStore, SAFE_ID, defaultArchiveSettingsPath } from './settings.js';
 import { IDLE_MAX_DAYS, IDLE_MIN_DAYS, filterIdleCandidates } from './idle.js';
 import { openAuthorizedWorkspaceFolder } from './explorer.js';
 import { createPhysicalDeleter } from './physical-delete.js';
@@ -71,7 +71,20 @@ export function createArchiveManagerHost({
   maxSessionsPerCall,
   now = () => Date.now(),
 } = {}) {
+  const folders = new ArchiveFolders(safeStore);
   const hiddenIds = () => new Set([...trashStore.hiddenIds(), ...safeStore.hiddenIds()]);
+  // Both stores replace their arrays after durable writes. A scan may be
+  // suspended while the user moves a result from a different panel.
+  function captureScope(inFolder) {
+    const saved = safeStore.entries;
+    const trashed = trashStore.entries;
+    const descriptions = folders.descriptions;
+    return () => {
+      if (saved !== safeStore.entries || (inFolder ? descriptions !== folders.descriptions : trashed !== trashStore.entries)) {
+        throw new TrashError('archive/stale', 'The session list changed. Please reload.');
+      }
+    };
+  }
   const favoriteIds = () => favoritesStore.idSet();
 
   const catalog = createArchiveCatalog({
@@ -84,6 +97,7 @@ export function createArchiveManagerHost({
   });
   const search = createArchiveSearch({
     catalog,
+    captureScope,
     sessionQuery,
     buildSessionEventRecords,
     timeBudgetMs,
@@ -99,8 +113,8 @@ export function createArchiveManagerHost({
   // exclusivity, so an illegible opposite store fails closed (ROUND2).
   const trashReadable = () => Boolean(trashStore) && trashStore.corrupt !== true && trashStore.newer !== true;
   const safeReadable = () => Boolean(safeStore) && safeStore.corrupt !== true && safeStore.newer !== true;
-  // RISCO-02: the Safe guard consulted by every physical deletion path
-  // (purge cascade and orphan cleanup alike). Fails closed: an illegible or
+  // RISCO-02: the same guard protects every folder in purge cascades and
+  // during orphan scans. Fails closed: an illegible or
   // newer-format Safe store (including the unavailable stub) protects every
   // session, because its real contents cannot be known.
   const isSessionProtected = (sessionId) => {
@@ -122,8 +136,14 @@ export function createArchiveManagerHost({
   const orphanManager = createOrphanManager({
     sessionPersistence,
     sessionsService,
-    physicalDeleter,
-    isSessionProtected,
+    isSessionProtected: id => !trashReadable() || trashStore.hiddenIds().has(id) || isSessionProtected(id),
+    async moveToTrash(sessionId, headers) {
+      physicalDeleter.checkTreeProtection(sessionId, headers);
+      if (!catalog.isArchived(sessionId)) await archive({ sessionId });
+      const { id: workspaceId } = catalog.workspaceOfSession(sessionId);
+      const titles = await catalog.readTitles([sessionId]);
+      await trashStore.trash({ sessionId, workspaceId, title: titles.get(sessionId)?.title || sessionId });
+    },
   });
   const cacheRebuilder = createCacheRebuilder({
     sessionPersistence,
@@ -161,13 +181,13 @@ export function createArchiveManagerHost({
       canUnarchive: typeof workspaceRegistry.unarchiveSession === 'function',
       canTrash: trashReadable() && safeReadable(),
       canRestore: trashReadable() && safeReadable(),
-      canPurge: trashReadable() && safeReadable(),
+      canPurge: trashReadable() && safeReadable() && !folders.unreadable,
       canSafe: safeReadable() && trashReadable(),
       canFavorites: !favoritesStore.newer && !favoritesStore.corrupt,
       canSettings: !settingsStore.newer && !settingsStore.corrupt,
       canOpenExplorer: true,
       physicalDeleteSupported: physicalDeleter.supported,
-      canCleanOrphans: orphanManager.supported && safeReadable(),
+      canCleanOrphans: orphanManager.supported && safeReadable() && trashReadable(),
       canRebuildCache: cacheRebuilder.supported,
       canMoveSession: Boolean(sessionPersistence && typeof sessionPersistence.locate === 'function') && trashReadable() && safeReadable(),
     };
@@ -274,11 +294,12 @@ export function createArchiveManagerHost({
   }
 
   function listTrash({ idsOnly = false } = {}) {
-    // The native sidebar needs membership only, including simulated purges.
-    if (idsOnly === true) return { sessionIds: [...trashStore.hiddenIds()] };
+    // The sidebar needs only the union, including every folder and simulated purge.
+    if (idsOnly === true) return { sessionIds: [...hiddenIds()] };
     const workspaces = projectTitles();
+    const filed = safeStore.hiddenIds();
     const items = trashStore.list()
-      .filter((e) => e.state === 'trash' || e.state === 'purging')
+      .filter((e) => (e.state === 'trash' || e.state === 'purging') && !filed.has(e.sessionId))
       .sort((a, b) => (b.trashedAt ?? 0) - (a.trashedAt ?? 0))
       .map((e) => ({
         entryId: e.entryId,
@@ -334,6 +355,10 @@ export function createArchiveManagerHost({
       if (!safeReadable()) {
         throw new TrashError('archive/in-safe', 'The Safe cannot be read, so a trashed session cannot be proven absent from it before restoring.');
       }
+      const entry = trashStore.list().find(e => e.entryId === entryId);
+      if (entry?.state === 'trash' && safeStore.hiddenIds().has(entry.sessionId)) {
+        throw new TrashError('archive/in-safe', 'This session is still filed. Finish moving it to Trash from its folder.');
+      }
       return trashStore.restore({ entryId, revision });
     });
   }
@@ -347,6 +372,7 @@ export function createArchiveManagerHost({
   function confirmPurge({ token }) {
     return enqueueRegistryOp(async () => {
       const { entry } = trashStore.peekPurgeToken(token);
+      folders.check();
       if (isSessionProtected(entry.sessionId)) {
         throw new TrashError('archive/in-safe', 'Sessions in the Safe cannot be deleted.');
       }
@@ -359,10 +385,13 @@ export function createArchiveManagerHost({
       // here, so expiry mid-delete cannot strand the session, and a crash
       // leaves a retryable `purging` entry instead of a half-deleted one.
       const reservation = await trashStore.beginPurge({ token });
-      if (!physicalDeleter.supported) {
+      // Keep cleanup retryable under the same durable purge reservation.
+      const finish = async (physicallyDeleted) => {
+        await folders.setDescription(entry.sessionId, '');
         const purged = await trashStore.completePurge({ entryId: reservation.entryId, revision: reservation.revision });
-        return { ...purged, physicallyDeleted: false };
-      }
+        return { ...purged, physicallyDeleted };
+      };
+      if (!physicalDeleter.supported) return finish(false);
       return enqueueDiskOp(async () => {
         let preflightRefusal;
         try {
@@ -377,8 +406,7 @@ export function createArchiveManagerHost({
           }
           throw error;
         }
-        const purged = await trashStore.completePurge({ entryId: reservation.entryId, revision: reservation.revision });
-        return { ...purged, physicallyDeleted: true };
+        return finish(true);
       });
     });
   }
@@ -451,10 +479,59 @@ export function createArchiveManagerHost({
     });
   }
 
-  function listSafe() {
+  function listFolders() {
+    return { folders: folders.list() };
+  }
+
+  function createFolder({ name }) {
+    return enqueueRegistryOp(() => {
+      if (!safeReadable()) throw new TrashError('archive/unavailable', 'Folder storage is unavailable.');
+      return folders.saveName(name);
+    });
+  }
+
+  function updateFolder(payload) {
+    return enqueueRegistryOp(() => {
+      if (!safeReadable()) throw new TrashError('archive/unavailable', 'Folder storage is unavailable.');
+      return folders.update(payload);
+    });
+  }
+
+  function setDescription({ sessionId, entryId, revision, previous, description }) {
+    return enqueueRegistryOp(async () => {
+      const entry = safeStore.bySession?.(sessionId);
+      if (!safeReadable() || entry?.state !== 'safe' || entry.entryId !== entryId || entry.revision !== revision
+        || folders.description(sessionId) !== previous) {
+        throw new TrashError('archive/stale', 'This session changed. Reload the folder.');
+      }
+      await folders.setDescription(sessionId, description);
+      return { sessionId, description };
+    });
+  }
+
+  function moveToFolder({ items, folderId }, signal) {
+    return enqueueRegistryOp(async () => {
+      if (!trashReadable() || !safeReadable()) throw new TrashError('archive/unavailable', 'Folder storage is unavailable.');
+      folders.require(folderId);
+      const trashed = trashStore.hiddenIds();
+      const ids = [];
+      for (const item of items) {
+        if (trashed.has(item.sessionId)) throw new TrashError('archive/in-trash', 'Restore the session from Trash first.');
+        if (item.entryId === undefined) {
+          await assertArchivedIn(item.sessionId, item.workspaceId, 'folder');
+          ids.push(item.sessionId);
+        }
+      }
+      const titles = await catalog.readTitles(ids, signal);
+      return folders.move(items, folderId, titles, now());
+    });
+  }
+
+  function listSafe({ folderId = SAFE_ID, term, cursor, limit } = {}, signal) {
+    folders.require(folderId);
     const workspaces = projectTitles();
     const items = safeStore.list()
-      .filter((e) => e.state === 'safe')
+      .filter((e) => e.state === 'safe' && (e.folderId ?? SAFE_ID) === folderId)
       .sort((a, b) => (b.trashedAt ?? 0) - (a.trashedAt ?? 0))
       .map((e) => ({
         entryId: e.entryId,
@@ -462,10 +539,13 @@ export function createArchiveManagerHost({
         workspaceId: e.workspaceId,
         projectTitle: e.workspaceId ? (workspaces.get(e.workspaceId) ?? '') : '',
         title: e.title,
+        folderId,
+        description: folders.description(e.sessionId),
         savedAt: e.trashedAt,
         revision: e.revision,
       }));
-    return { items };
+    if (!term?.trim()) return { items };
+    return search.searchArchived({ term, cursor, limit }, signal, { id: folderId, items });
   }
 
   function moveToSafe({ sessionId, workspaceId }, signal) {
@@ -476,6 +556,7 @@ export function createArchiveManagerHost({
       if (trashStore.hiddenIds().has(sessionId)) {
         throw new TrashError('archive/in-trash', 'Restore the session from the trash before moving it to the Safe.');
       }
+      folders.require(SAFE_ID);
       await assertArchivedIn(sessionId, workspaceId, 'Safe');
       const titles = await catalog.readTitles([sessionId], signal);
       const title = titles.get(sessionId)?.title ?? '';
@@ -483,23 +564,42 @@ export function createArchiveManagerHost({
     });
   }
 
-  function safeToArchive({ entryId, revision }) {
+  function folderEntry({ entryId, revision }, toTrash = false) {
+    if (!trashReadable()) throw new TrashError('archive/in-trash', 'The trash cannot be read.');
+    if (!safeReadable()) throw new TrashError('archive/in-safe', 'Folder storage is unavailable.');
+    const entry = safeStore.list().find(e => e.entryId === entryId);
+    if (entry?.state !== 'safe') throw new TrashError('archive/not-found', 'This folder entry no longer exists.');
+    if (entry.revision !== revision) throw new TrashError('archive/stale', 'This entry changed; reload the folder.');
+    const existing = trashStore.bySession(entry.sessionId);
+    if (existing && !(toTrash && existing.state === 'trash')) {
+      throw new TrashError('archive/in-trash', 'Finish moving this session to Trash first.');
+    }
+    return entry;
+  }
+
+  function folderToTrash(payload) {
     return enqueueRegistryOp(async () => {
-      if (!trashReadable()) {
-        throw new TrashError('archive/in-trash', 'The trash cannot be read, so a Safe session cannot be proven absent from it before returning to the archive.');
+      const entry = folderEntry(payload, true);
+      // Destination first. On interruption the folder retains ownership and
+      // purge protection; retry reuses the existing Trash entry by session ID.
+      const trashed = await trashStore.trash(entry);
+      try {
+        await safeStore.restore(entry);
+      } catch (error) {
+        await trashStore.restore(trashed).catch(() => {});
+        throw error;
       }
-      return safeStore.restore({ entryId, revision });
+      return trashed;
     });
+  }
+
+  function safeToArchive(payload) {
+    return enqueueRegistryOp(() => safeStore.restore(folderEntry(payload)));
   }
 
   function safeUnarchive({ entryId, revision }) {
     return enqueueRegistryOp(async () => {
-      const entry = safeStore.list().find((e) => e.entryId === entryId);
-      if (!entry || entry.state !== 'safe') throw new TrashError('archive/not-found', 'This Safe entry no longer exists.');
-      if (entry.revision !== revision) throw new TrashError('archive/stale', 'This entry changed; reload the list.');
-      if (!trashReadable()) {
-        throw new TrashError('archive/in-trash', 'The trash cannot be read, so the session cannot be proven absent from it before unarchiving from the Safe.');
-      }
+      const entry = folderEntry({ entryId, revision });
       if (typeof workspaceRegistry.unarchiveSession !== 'function') {
         throw new TrashError('archive/unavailable', 'Unarchiving is not available in this host.');
       }
@@ -535,6 +635,12 @@ export function createArchiveManagerHost({
     preparePurge,
     confirmPurge,
     unarchive,
+    listFolders,
+    createFolder,
+    updateFolder,
+    moveToFolder,
+    setDescription,
+    folderToTrash,
     listSafe,
     moveToSafe,
     safeToArchive,

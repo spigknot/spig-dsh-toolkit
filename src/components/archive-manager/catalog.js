@@ -352,6 +352,7 @@ export function createArchiveCatalog({
     workspaceOfSession,
     isArchived: (sessionId) => archivedSet().has(sessionId),
     readTitles,
+    loadMetadata,
     listArchived,
     listUnarchived,
   };

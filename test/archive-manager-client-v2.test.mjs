@@ -306,6 +306,7 @@ test('ArchiveManagerPanel supports sidebarEntry toggle, unarchived tab, and main
   scanBtn.props.onClick();
   await flush();
   assert.ok(calls.some((c) => c.method === 'spig-archive.diagnoseOrphans'));
+  assert.ok(find(render(), n => n.type === 'button' && n.children.join('').includes('to Trash')).length, 'maintenance only moves to Trash');
 });
 
 for (const first of [0, 1]) test(`two Archive panels restore navigation exactly, closing ${first} first`, () => {
@@ -372,6 +373,8 @@ test('native All conversations and Archived only exclude Trash even with the Arc
   const factory = new Function('fetch', 'window', 'globalThis', `${source}\nreturn createArchiveManagerClient;`)(fetch, window, window);
   const rpc = async (method, payload) => {
     if (method === 'spig-archive.listArchived') return { items: [{ sessionId: 'archived', workspaceId: 'ws' }] };
+    if (method === 'spig-archive.listFolders') return { folders: [{ id: 'safe', name: 'Safe', count: 0 }] };
+    if (method === 'spig-archive.listSafe') return { items: [{ sessionId: 'archived', entryId: 'filed', revision: 1 }] };
     if (method === 'spig-archive.trash') return { ...payload, entryId: 'e1', revision: 1 };
     if (method === 'spig-archive.restore') return { sessionId: 'archived', state: 'restored' };
     return {};
@@ -397,6 +400,19 @@ test('native All conversations and Archived only exclude Trash even with the Arc
     assert.ok(button, label);
     button.props.onClick(); await flush();
   };
+  const clickFolder = async () => {
+    find(render(), n => n.props['data-spig-archive-folder'] === 'safe')[0].props.onClick();
+    render(); await flush();
+  };
+  await click('Move to folder');
+  await clickFolder();
+  assert.deepEqual(sidebar().ids, ['active'], 'filing updates the sidebar without waiting for focus');
+  assert.equal(sidebar().byId.archived, undefined);
+  await click('Folders'); render(); await flush();
+  await clickFolder();
+  await click('Return to archive');
+  assert.deepEqual(sidebar().ids, ['active', 'archived'], 'returning from a folder restores the row');
+  await click('Archived'); render(); await flush();
   const stale = Promise.withResolvers();
   snapshot = stale.promise;
   window.dispatchEvent(new Event('focus'));

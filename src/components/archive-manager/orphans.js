@@ -20,7 +20,7 @@ export async function isOrphanSubagent(header, knownIds, { sessionPersistence, s
 export function createOrphanManager({
   sessionPersistence = null,
   sessionsService = null,
-  physicalDeleter = null,
+  moveToTrash = null,
   // Safe guard (RISCO-02): true for sessions the Safe protects. Fails closed:
   // a throwing guard protects everything.
   isSessionProtected = () => false,
@@ -28,7 +28,7 @@ export function createOrphanManager({
   const supported = Boolean(
     sessionPersistence
     && typeof sessionPersistence.list === 'function'
-    && physicalDeleter?.supported,
+    && typeof moveToTrash === 'function',
   );
 
   function isProtected(sessionId) {
@@ -103,7 +103,7 @@ export function createOrphanManager({
           skippedSessionIds.push(sessionId);
           continue;
         }
-        await physicalDeleter.deleteSession(sessionId, { storedHeaders });
+        await moveToTrash(sessionId, storedHeaders);
         cleanedSessionIds.push(sessionId);
       } catch (error) {
         failures.push({ sessionId, message: error?.message ?? String(error) });

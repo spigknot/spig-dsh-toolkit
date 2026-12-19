@@ -30,6 +30,12 @@ export const ARCHIVE_METHODS = [
   'spig-archive.preparePurge',
   'spig-archive.confirmPurge',
   'spig-archive.unarchive',
+  'spig-archive.listFolders',
+  'spig-archive.createFolder',
+  'spig-archive.updateFolder',
+  'spig-archive.moveToFolder',
+  'spig-archive.setDescription',
+  'spig-archive.folderToTrash',
   'spig-archive.listSafe',
   'spig-archive.moveToSafe',
   'spig-archive.safeToArchive',
@@ -84,7 +90,37 @@ function validate(method, p) {
     case 'spig-archive.diagnoseOrphans':
     case 'spig-archive.diagnoseCaches':
     case 'spig-archive.listTrash':
+    case 'spig-archive.listFolders':
+      return null;
+    case 'spig-archive.setDescription':
+      if (!isNonEmptyString(p.sessionId) || !isNonEmptyString(p.entryId)) return 'invalid session or entry';
+      if (!Number.isSafeInteger(p.revision) || p.revision < 1) return 'invalid revision';
+      if (typeof p.previous !== 'string' || typeof p.description !== 'string' || p.description.length > 10000) return 'invalid description';
+      return null;
+    case 'spig-archive.moveToFolder': {
+      if (!isNonEmptyString(p.folderId)) return 'invalid folderId';
+      if (!Array.isArray(p.items) || !p.items.length) return 'items must be a non-empty array';
+      const seen = new Set();
+      for (const item of p.items) {
+        if (!isNonEmptyString(item?.sessionId) || seen.has(item.sessionId)) return 'invalid or duplicate sessionId';
+        seen.add(item.sessionId);
+        if (item.entryId === undefined) {
+          if (!isNonEmptyString(item.workspaceId)) return 'invalid workspaceId';
+        } else if (!isNonEmptyString(item.entryId) || !Number.isSafeInteger(item.revision) || item.revision < 1) return 'invalid entry';
+      }
+      return null;
+    }
+    case 'spig-archive.updateFolder':
+      if (!isNonEmptyString(p.folderId) || !isNonEmptyString(p.previous)) return 'invalid folder';
+      if (p.action === 'delete') return null;
+      return p.action === 'rename' && isNonEmptyString(p.name) ? null : 'invalid folder action';
+    case 'spig-archive.createFolder':
+      return isNonEmptyString(p.name) ? null : 'name must be a non-empty string';
     case 'spig-archive.listSafe':
+      if (p.folderId !== undefined && !isNonEmptyString(p.folderId)) return 'invalid folderId';
+      if (p.term !== undefined && typeof p.term !== 'string') return 'invalid term';
+      if (!isLimit(p.limit, ARCHIVE_SEARCH_MAX_LIMIT)) return 'invalid search limit';
+      if (p.cursor !== undefined && (typeof p.cursor !== 'string' || !p.term?.trim())) return 'invalid cursor';
       return null;
     case 'spig-archive.listArchived':
     case 'spig-archive.listUnarchived':
@@ -149,6 +185,7 @@ function validate(method, p) {
       return null;
     case 'spig-archive.restore':
     case 'spig-archive.preparePurge':
+    case 'spig-archive.folderToTrash':
     case 'spig-archive.safeToArchive':
     case 'spig-archive.safeUnarchive':
       if (!isNonEmptyString(p.entryId)) return 'entryId must be a non-empty string';
@@ -188,6 +225,12 @@ const HANDLER_KEY = {
   'spig-archive.preparePurge': 'preparePurge',
   'spig-archive.confirmPurge': 'confirmPurge',
   'spig-archive.unarchive': 'unarchive',
+  'spig-archive.listFolders': 'listFolders',
+  'spig-archive.createFolder': 'createFolder',
+  'spig-archive.updateFolder': 'updateFolder',
+  'spig-archive.moveToFolder': 'moveToFolder',
+  'spig-archive.setDescription': 'setDescription',
+  'spig-archive.folderToTrash': 'folderToTrash',
   'spig-archive.listSafe': 'listSafe',
   'spig-archive.moveToSafe': 'moveToSafe',
   'spig-archive.safeToArchive': 'safeToArchive',

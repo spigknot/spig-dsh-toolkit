@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 const source = readFileSync(new URL('../src/client/archive-manager-client.js', import.meta.url), 'utf8');
-const createArchiveManagerClient = new Function(`${source}\nreturn createArchiveManagerClient;`)();
+const createArchiveManagerClient = new Function('window', `${source}\nreturn createArchiveManagerClient;`)(new EventTarget());
 
 // A tiny hook runtime: enough state/effect semantics to drive one panel.
 function mountPanel(rpc, ctx) {
@@ -42,43 +42,174 @@ function find(node, predicate, out = []) {
   for (const child of node.children ?? []) find(child, predicate, out);
   return out;
 }
-const text = (node) => (node.children ?? []).map((c) => (typeof c === 'object' ? text(c) : String(c ?? ''))).join('');
+const text = (node) => (node.children ?? []).map((c) => (c && typeof c === 'object' ? text(c) : String(c ?? ''))).join('');
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-for (const lang of ['en', 'pt']) test(`the Safe tab is blue and its rows offer only Move to archive and Unarchive in English (${lang})`, async () => {
+async function panel(overrides = {}) {
   const calls = [];
-  const safeEntry = { entryId: 'e1', sessionId: 's1', revision: 1, title: 'Keep me', projectTitle: 'Alpha', savedAt: 1 };
-  const rpc = async (method, payload) => {
-    calls.push({ method, payload });
-    if (method === 'spig-archive.projects') return { projects: [] };
-    if (method === 'spig-archive.listArchived') return { items: [{ sessionId: 's9', workspaceId: 'ws', title: 'Old' }] };
-    if (method === 'spig-archive.listSafe') return { items: [safeEntry] };
+  const folders = [{ id: 'safe', name: 'Safe', count: 1 }, { id: 'f', name: 'Bugs', count: 0 }];
+  const entry = { entryId: 'e1', sessionId: 's1', revision: 1, title: 'Keep me', description: '', projectTitle: 'Alpha', savedAt: 1 };
+  const render = mountPanel(async (method, payload) => {
+    const key = method.slice('spig-archive.'.length);
+    calls.push({ key, payload });
+    if (overrides[key]) return overrides[key](payload);
+    if (key === 'listArchived') return { items: [{ sessionId: 's9', workspaceId: 'ws', title: 'Old' }] };
+    if (key === 'listFolders') return { folders: [...folders] };
+    if (key === 'listSafe') return { items: payload.folderId === 'safe' ? [{ ...entry, folderId: 'safe' }] : [] };
+    if (key === 'createFolder') {
+      const folder = { id: 'new', name: payload.name, count: 0 };
+      folders.push(folder);
+      return folder;
+    }
+    if (key === 'setDescription') entry.description = payload.description;
     return {};
+  });
+  const get = (attr, value) => {
+    const node = find(render(), n => n.props[`data-spig-archive-${attr}`] === value)[0];
+    assert.ok(node, `${attr}=${value}`);
+    return node;
   };
-  // A real locale: the pt dictionary must not translate any Safe label.
-  const locale = { bind: () => (key) => lang === 'pt' && key === 'unarchive' ? 'Desarquivar' : undefined, subscribe: () => () => {}, getSnapshot: () => lang };
-  const render = mountPanel(rpc, { get: (k) => (k === 'locale' ? locale : undefined) });
-  render(); await flush();
-  let tree = render();
+  const settle = async () => { render(); await flush(); render(); await flush(); };
+  const click = async (value, attr = 'action') => { get(attr, value).props.onClick(); await settle(); };
+  const submit = async (type, value) => {
+    get('input', type).props.onChange({ target: { value } });
+    get('form', type).props.onSubmit({ preventDefault() {} });
+    await settle();
+  };
+  await settle();
+  return { calls, render, click, submit, get };
+}
 
-  const archivedRow = find(tree, (n) => n.props['data-spig-archive-action'] === 'move-to-safe');
-  assert.equal(archivedRow.length, 1, 'archived rows offer Move to Safe');
-  assert.equal(text(archivedRow[0]), 'Move to Safe');
-  const safeTab = find(tree, (n) => n.props['data-spig-archive-tab'] === 'safe')[0];
-  assert.equal(text(safeTab), 'Safe');
-  assert.equal(safeTab.props.style.color, '#3b82f6', 'the Safe label is blue');
+test('one destination picker files archived rows and moves between folders with revision checks', async () => {
+  const { render, click, calls } = await panel();
+  await click('move-to-folder');
+  await click('safe', 'folder');
+  assert.equal(find(render(), n => n.type === 'li' && text(n).includes('Old')).length, 0);
+  await click('folders', 'tab');
+  await click('safe', 'folder');
+  await click('move-to-folder');
+  assert.equal(find(render(), n => n.props['data-spig-archive-folder'] === 'safe').length, 0);
+  await click('f', 'folder');
+  assert.deepEqual(calls.filter(c => c.key === 'moveToFolder').map(c => c.payload), [
+    { folderId: 'safe', items: [{ sessionId: 's9', workspaceId: 'ws' }] },
+    { folderId: 'f', items: [{ sessionId: 's1', entryId: 'e1', revision: 1 }] },
+  ]);
+  assert.ok(!calls.some(c => /purge|trash/i.test(c.key)));
+});
 
-  safeTab.props.onClick();
-  render(); await flush();
-  tree = render();
-  const list = find(tree, (n) => n.props['data-spig-archive-safe'] === '')[0];
-  assert.ok(list, 'the Safe list renders');
-  const labels = find(list, (n) => n.type === 'button').map(text);
-  assert.deepEqual(labels, ['Move to archive', 'Unarchive']);
-  assert.ok(!labels.some((label) => /trash|forever|delete|remove/i.test(label)), 'no delete action inside the Safe');
+test('folder rows edit a blank note, search within one folder and clear the scope on return', async () => {
+  const { render, click, submit, get, calls } = await panel();
+  await click('folders', 'tab');
+  await click('safe', 'folder');
+  await click('description');
+  const note = 'Sessão de reparo do bug do Antigravity';
+  await submit('description', note);
+  assert.match(text(render()), /Antigravity/);
+  assert.deepEqual(calls.find(c => c.key === 'setDescription').payload, {
+    sessionId: 's1', entryId: 'e1', revision: 1, description: note, previous: '',
+  });
+  await submit('folder-search', 'bug');
+  assert.equal(calls.filter(c => c.key === 'listSafe').at(-1).payload.term, 'bug');
+  assert.ok(!calls.some(c => c.key === 'searchArchived'));
+  await click('all-folders');
+  await click('f', 'folder');
+  assert.equal(get('input', 'folder-search').props.value, '');
+  assert.doesNotMatch(text(render()), /Antigravity/);
+});
 
-  find(list, (n) => n.props['data-spig-archive-action'] === 'safe-unarchive')[0].props.onClick();
-  await flush();
-  assert.deepEqual(calls.find((c) => c.method === 'spig-archive.safeUnarchive')?.payload, { entryId: 'e1', revision: 1 });
-  assert.ok(!calls.some((c) => /purge|trash/i.test(c.method) && c.method !== 'spig-archive.listTrash'), 'the Safe never issues a delete or trash call');
+test('folder exits use the displayed revision and never issue a purge', async () => {
+  for (const [action, method] of [['safe-to-archive', 'safeToArchive'], ['safe-unarchive', 'safeUnarchive'], ['folder-to-trash', 'folderToTrash']]) {
+    const { render, click, calls } = await panel();
+    await click('folders', 'tab');
+    await click('safe', 'folder');
+    const secondary = find(render(), n => n.type === 'details')[0];
+    assert.ok(secondary, 'secondary exits are grouped away from everyday actions');
+    assert.ok(find(secondary, n => n.props['data-spig-archive-action'] === action).length);
+    await click(action);
+    assert.deepEqual(calls.find(c => c.key === method)?.payload, { entryId: 'e1', revision: 1 });
+    assert.ok(!calls.some(c => /purge/i.test(c.key)));
+    assert.doesNotMatch(text(render()), /Keep me/);
+  }
+});
+
+test('a late folder response cannot replace another folder; a failed save keeps the draft', async () => {
+  const late = Promise.withResolvers();
+  const { render, click, submit, get } = await panel({
+    listSafe: ({ folderId }) => folderId === 'safe' ? late.promise : { items: [{ title: 'Only here', entryId: 'e2', sessionId: 's2', revision: 1 }] },
+    setDescription: () => { throw new Error('Disk unavailable'); },
+  });
+  await click('folders', 'tab');
+  await click('safe', 'folder');
+  await click('all-folders');
+  await click('f', 'folder');
+  late.resolve({ items: [{ title: 'Secret' }] }); await flush();
+  assert.doesNotMatch(text(render()), /Secret/);
+  await click('description');
+  await submit('description', 'Unsaved');
+  assert.equal(get('input', 'description').props.value, 'Unsaved');
+  assert.match(text(render()), /Disk unavailable/);
+});
+
+test('creation inside the picker files the current selection and displays the literal destination name', async () => {
+  const { render, click, submit, calls } = await panel();
+  find(render(), n => n.type === 'input' && n.props.type === 'checkbox').at(-1).props.onChange();
+  await click('move-selected');
+  await click('new-folder');
+  await submit('folder-name', 'Projetos $&');
+  assert.ok(text(render()).includes('Projetos $&'));
+  assert.deepEqual(calls.find(c => c.key === 'moveToFolder').payload, {
+    folderId: 'new', items: [{ sessionId: 's9', workspaceId: 'ws' }],
+  });
+});
+
+test('folder results stay scoped across continuation pages and show the applied query', async () => {
+  const { render, click, submit, calls } = await panel({
+    listSafe: ({ term, cursor }) => !term ? { items: [] } : !cursor
+      ? { items: [], nextCursor: 'p2' }
+      : { items: [{ title: 'Second page', entryId: 'e2', sessionId: 's2', revision: 1 }] },
+  });
+  await click('folders', 'tab');
+  await click('safe', 'folder');
+  await submit('folder-search', 'antigravity');
+  assert.ok(!text(render()).includes('No matches'));
+  assert.match(text(render()), /antigravity/);
+  await click('continue-folder-search');
+  assert.deepEqual(calls.filter(c => c.key === 'listSafe').at(-1).payload, { folderId: 'safe', term: 'antigravity', cursor: 'p2' });
+  assert.match(text(render()), /Second page/);
+});
+
+test('rename and confirm deletion inside any empty folder including Safe', async () => {
+  const { click, submit, calls, get } = await panel({ listSafe: () => ({ items: [] }), updateFolder: p => ({ id: p.folderId, name: p.name }) });
+  await click('folders', 'tab');
+  await click('safe', 'folder');
+  await click('rename-folder');
+  assert.equal(get('input', 'folder-name').props.value, 'Safe');
+  await submit('folder-name', 'Meu arquivo');
+  await click('delete-folder');
+  assert.equal(calls.filter(c => c.key === 'updateFolder').length, 1);
+  await click('confirm-delete-folder');
+  assert.deepEqual(calls.filter(c => c.key === 'updateFolder').map(c => c.payload), [
+    { action: 'rename', folderId: 'safe', previous: 'Safe', name: 'Meu arquivo' },
+    { action: 'delete', folderId: 'safe', previous: 'Meu arquivo' },
+  ]);
+  assert.ok(!calls.some(c => /purge|trash/i.test(c.key)));
+});
+
+test('Folders replaces the Safe tab with a gallery, counts, creation and a path back', async () => {
+  const { render, click, submit, get, calls } = await panel();
+  await click('folders', 'tab');
+  assert.match(text(get('folder', 'safe')), /Safe.*1/);
+  assert.match(text(get('folder', 'f')), /Bugs.*0/);
+  assert.equal(calls.some(c => c.key === 'listSafe'), false, 'gallery does not load all conversations');
+  await click('new-folder');
+  await submit('folder-name', 'Correções');
+  assert.match(text(get('folder', 'new')), /Correções/);
+  await click('safe', 'folder');
+  assert.match(text(render()), /Keep me/);
+  assert.doesNotMatch(text(render()), /Delete permanently/);
+  await click('all-folders');
+  assert.doesNotMatch(text(render()), /Keep me/);
+  await click('f', 'folder');
+  assert.doesNotMatch(text(render()), /Keep me/);
+  assert.deepEqual(calls.filter(c => c.key === 'listSafe').map(c => c.payload.folderId), ['safe', 'f']);
 });

@@ -486,6 +486,9 @@ export function createPhysicalDeleter({
 
   return {
     supported,
+    checkTreeProtection(rootId, headers) {
+      for (const id of deletionClosure(rootId, headers)) checkNotProtected(id);
+    },
     deleteSession,
   };
 }

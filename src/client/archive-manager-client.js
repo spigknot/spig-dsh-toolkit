@@ -73,9 +73,40 @@ function createArchiveManagerClient(require) {
       confirmAction: 'Delete permanently',
       cancel: 'Cancel',
       errorPrefix: 'Error: {error}',
-      safeNote: 'Safe: important conversations kept out of every search. They can never be deleted here.',
-      emptySafe: 'The Safe is empty.',
-      movedToSafe: 'Moved to the Safe.',
+      folders: 'Folders',
+      folderNote: 'Filed sessions stay archived, out of the sidebar and general search. Search inside a folder to find them.',
+      newFolder: 'New folder',
+      moveToFolder: 'Move to folder',
+      moveMany: 'Move selection to folder ({count})',
+      movedToFolder: 'Moved to “{name}”.',
+      chooseFolder: 'Choose a destination',
+      createAndMove: 'Create and move',
+      folderCreated: 'Folder created.',
+      folderSearch: 'Search titles, descriptions and messages in this folder…',
+      folderNoMatches: 'No matches in this folder.',
+      folderMore: 'Continue searching',
+      description: 'Description (optional)',
+      addDescription: 'Add description',
+      editDescription: 'Edit description',
+      descriptionHint: 'What would you like to remember about this session?',
+      descriptionSaved: 'Description saved.',
+      save: 'Save',
+      folderTrash: 'Moved to Trash. Restore it there to return it to Archived.',
+      partialCleanup: 'Some sessions could not be moved. Check the list and try again.',
+      folderName: 'Folder name',
+      duplicateFolder: 'That name is already in use. Choose another name.',
+      createFolder: 'Create folder',
+      oneSession: '1 session',
+      sessionCount: '{count} sessions',
+      emptyFolder: 'This folder is empty.',
+      fileHint: 'In Archived, choose “Move to folder” next to a session.',
+      backToArchive: 'Go to Archived',
+      moveToArchive: 'Return to archive',
+      folderUnavailable: 'No folders yet. Create one to organize your sessions.',
+      renameFolder: 'Rename folder', deleteFolder: 'Delete folder',
+      confirmFolder: 'Delete the empty folder “{name}”?',
+      notEmpty: 'Move all sessions out of this folder before deleting it.',
+      folderDeleted: 'Folder deleted.', folderRenamed: 'Folder renamed.',
       movedToArchive: 'Moved back to the archived list.',
       sidebarToggle: 'Show shortcut in sidebar',
       favoritesOnly: 'Favorites only',
@@ -111,12 +142,12 @@ function createArchiveManagerClient(require) {
       movedWorkspace: 'Moved session to "{workspace}".',
       movedWithBackup: 'Moved to "{workspace}". Review the retained backup on the Host for additional files or events. Do not repeat the move.',
       orphansTitle: 'Orphan subagents',
-      orphansDesc: 'Detect subagent sessions whose parent session was deleted externally and reclaim disk space.',
+      orphansDesc: 'Find subagents whose parent session no longer exists. Review them in Trash before deleting permanently.',
       orphansScan: 'Scan orphans',
-      orphansClean: 'Clean {count} orphan(s)',
+      orphansClean: 'Move {count} to Trash',
       orphansNone: 'No orphan subagents found.',
       orphansFound: '{count} orphan subagent(s) using {size}.',
-      orphansCleaned: 'Cleaned {count} orphan subagent(s).',
+      moreActions: 'More actions',
       cacheTitle: 'Session list cache',
       cacheDesc: 'Detect sessions missing list cache entries (blank titles) and rebuild them read-only.',
       cacheScan: 'Diagnose cache',
@@ -196,9 +227,40 @@ function createArchiveManagerClient(require) {
       confirmAction: 'Excluir permanentemente',
       cancel: 'Cancelar',
       errorPrefix: 'Erro: {error}',
-      safeNote: 'Safe: conversas importantes fora de todas as buscas. Aqui elas nunca podem ser excluídas.',
-      emptySafe: 'O Safe está vazio.',
-      movedToSafe: 'Movida para o Safe.',
+      folders: 'Pastas',
+      folderNote: 'As sessões nas pastas continuam arquivadas, fora da barra lateral e da busca geral. Para encontrá-las, busque dentro da pasta.',
+      newFolder: 'Nova pasta',
+      moveToFolder: 'Mover para pasta',
+      moveMany: 'Mover selecionadas para pasta ({count})',
+      movedToFolder: 'Movida(s) para “{name}”.',
+      chooseFolder: 'Escolha a pasta de destino',
+      createAndMove: 'Criar e mover',
+      folderCreated: 'Pasta criada.',
+      folderSearch: 'Buscar títulos, descrições e mensagens nesta pasta…',
+      folderNoMatches: 'Nenhum resultado nesta pasta.',
+      folderMore: 'Continuar busca',
+      description: 'Descrição (opcional)',
+      addDescription: 'Adicionar descrição',
+      editDescription: 'Editar descrição',
+      descriptionHint: 'O que você quer lembrar sobre esta sessão?',
+      descriptionSaved: 'Descrição salva.',
+      save: 'Salvar',
+      folderTrash: 'Sessão movida para a Lixeira. Restaure por lá para voltar a Arquivadas.',
+      partialCleanup: 'Não foi possível mover todas as sessões. Confira a lista e tente novamente.',
+      folderName: 'Nome da pasta',
+      duplicateFolder: 'Já existe uma pasta com esse nome. Escolha outro.',
+      createFolder: 'Criar pasta',
+      oneSession: '1 sessão',
+      sessionCount: '{count} sessões',
+      emptyFolder: 'Esta pasta está vazia.',
+      fileHint: 'Em Arquivadas, escolha “Mover para pasta” ao lado de uma sessão.',
+      backToArchive: 'Ir para Arquivadas',
+      moveToArchive: 'Voltar para Arquivadas',
+      folderUnavailable: 'Nenhuma pasta ainda. Crie uma para organizar suas sessões.',
+      renameFolder: 'Renomear pasta', deleteFolder: 'Excluir pasta',
+      confirmFolder: 'Excluir a pasta vazia “{name}”?',
+      notEmpty: 'Mova todas as sessões para fora desta pasta antes de excluí-la.',
+      folderDeleted: 'Pasta excluída.', folderRenamed: 'Pasta renomeada.',
       movedToArchive: 'Devolvida à lista de arquivadas.',
       sidebarToggle: 'Mostrar atalho na barra lateral',
       favoritesOnly: 'Somente favoritas',
@@ -234,12 +296,12 @@ function createArchiveManagerClient(require) {
       movedWorkspace: 'Sessão movida para "{workspace}".',
       movedWithBackup: 'Movida para "{workspace}". Confira se a cópia retida no Host contém arquivos ou eventos adicionais. Não repita a movimentação.',
       orphansTitle: 'Subagentes órfãos',
-      orphansDesc: 'Detecta subagentes cuja sessão pai foi apagada externamente e libera espaço em disco.',
+      orphansDesc: 'Encontre subagentes cuja sessão principal não existe mais. Revise os itens na Lixeira antes de excluir permanentemente.',
       orphansScan: 'Escanear órfãos',
-      orphansClean: 'Limpar {count} órfão(s)',
+      orphansClean: 'Mover para a Lixeira ({count})',
       orphansNone: 'Nenhum subagente órfão encontrado.',
       orphansFound: '{count} subagente(s) órfão(s) ocupando {size}.',
-      orphansCleaned: '{count} subagente(s) órfão(s) limpo(s).',
+      moreActions: 'Mais ações',
       cacheTitle: 'Cache de lista de sessões',
       cacheDesc: 'Detecta sessões sem cache de lista (títulos em branco) e reconstrói em modo somente-leitura.',
       cacheScan: 'Diagnosticar cache',
@@ -431,17 +493,39 @@ function createArchiveManagerClient(require) {
     background: active ? 'var(--dsw-alias-bg-layer-2, rgba(148,163,184,0.18))' : 'transparent',
     color, fontSize: '12px', fontWeight: active ? 600 : 400, cursor: 'pointer',
   });
-  const SAFE_BLUE = '#3b82f6';
-  // Safe labels stay in English in every locale.
-  const SAFE_LABELS = Object.freeze({
-    tabSafe: 'Safe', moveToSafe: 'Move to Safe', movingToSafe: 'Saving…',
-    moveToArchive: 'Move to archive', movingToArchive: 'Moving…',
-    safeUnarchive: 'Unarchive', safeUnarchiving: 'Unarchiving…',
+  const brand = 'var(--dsw-alias-brand-primary)';
+  const secondary = 'var(--dsw-alias-label-secondary)';
+  const flow = { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' };
+  const stack = { display: 'flex', flexDirection: 'column', gap: '10px', minWidth: 0 };
+  const accentButton = disabled => ({
+    ...btnStyle(false, disabled), display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 550,
+    color: brand, borderColor: `color-mix(in srgb, ${brand} 40%, transparent)`,
+    background: `color-mix(in srgb, ${brand} 8%, transparent)`,
   });
-  const safeBtnStyle = (disabled = false) => ({
-    ...btnStyle(false, disabled),
-    border: '1px solid rgba(59,130,246,0.45)', background: 'rgba(59,130,246,0.1)', color: SAFE_BLUE,
-  });
+  const folderCSS = `
+    .spig-archive-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,174px),1fr)); gap:10px }
+    .spig-archive-tile { display:flex; align-items:center; gap:12px; padding:15px 14px; text-align:start; cursor:pointer;
+      min-width:0; min-height:78px; color:inherit; background:var(--dsw-alias-bg-layer-1);
+      border:1px solid var(--dsw-alias-border-l1); border-radius:12px; font:inherit }
+    .spig-archive-tile:hover:not(:disabled), .spig-archive-tile:focus-visible {
+      border-color:var(--dsw-alias-brand-primary); background:color-mix(in srgb,var(--dsw-alias-brand-primary) 6%,var(--dsw-alias-bg-layer-1)) }
+    .spig-archive-tile:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:2px }
+    .spig-archive-tile:disabled { cursor:wait; opacity:.6 }
+    .spig-archive-more { margin-inline-start:auto }
+    .spig-archive-more[open] { flex-basis:100% }
+    .spig-archive-more summary { width:fit-content; margin-inline-start:auto }
+    .spig-archive-dialog { box-sizing:border-box; width:min(480px,92vw); max-height:85vh; overflow:auto; overflow-wrap:anywhere;
+      margin:auto; padding:18px; color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-overlay);
+      border:1px solid var(--dsw-alias-border-l2); border-radius:14px; font-size:13px }
+    .spig-archive-dialog::backdrop { background:color-mix(in srgb,var(--dsw-alias-bg-base) 65%,transparent) }
+  `;
+
+  function folderIcon(h, size = 32) {
+    return h('svg', { width: size, height: size, viewBox: '0 0 32 32', 'aria-hidden': true, style: { color: brand, flexShrink: 0 } },
+      h('path', { d: 'M2 9a3 3 0 0 1 3-3h7l4 4h11a3 3 0 0 1 3 3v11a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3Z', fill: 'currentColor', fillOpacity: 0.28, stroke: 'currentColor', strokeWidth: 1.5 }),
+      h('path', { d: 'M2 14h28v10a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3Z', fill: 'currentColor', fillOpacity: 0.68 }),
+    );
+  }
 
   function fmtDate(ms) {
     if (!ms) return '';
@@ -473,7 +557,7 @@ function createArchiveManagerClient(require) {
     const t = (key, params) => {
       const raw = locale?.bind?.(namespace)?.(key, params) ?? dictionaries.en[key] ?? key;
       if (!params) return raw;
-      return Object.entries(params).reduce((acc, [k, v]) => acc.replaceAll(`{${k}}`, String(v)), raw);
+      return Object.entries(params).reduce((acc, [k, v]) => acc.replaceAll(`{${k}}`, () => String(v)), raw);
     };
 
     const [tab, setTab] = useState('archived');
@@ -491,7 +575,18 @@ function createArchiveManagerClient(require) {
     const [nextCursor, setNextCursor] = useState(undefined);
     const [complete, setComplete] = useState(true);
     const [trashItems, setTrashItems] = useState([]);
-    const [safeItems, setSafeItems] = useState([]);
+    const [folders, setFolders] = useState([]);
+    const [folder, setFolder] = useState(null);
+    const [folderItems, setFolderItems] = useState([]);
+    const [folderInput, setFolderInput] = useState('');
+    const [folderTerm, setFolderTerm] = useState('');
+    const [folderCursor, setFolderCursor] = useState();
+    const previewGen = useRef(0);
+    const [folderDialog, setFolderDialog] = useState(null);
+    const [draft, setDraft] = useState('');
+    const [dialogError, setDialogError] = useState(null);
+    const [choosing, setChoosing] = useState(false);
+    const pickerGen = useRef(0);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState(null);
     const [notice, setNotice] = useState(null);
@@ -625,17 +720,45 @@ function createArchiveManagerClient(require) {
       }
     }
 
-    async function loadSafe() {
+    function navigate(nextTab, nextFolder = null) {
+      if (tab === nextTab && folder === nextFolder) return;
+      abortRef.current?.abort();
+      reqGen.current += 1;
+      setLoading(false);
+      setNotice(null);
+      setError(null);
+      closePreview();
+      setConfirmingTrashAll(false);
+      setSelectedIds(new Set());
+      setFolderInput('');
+      setFolderTerm('');
+      setFolderCursor(undefined);
+      setFolderItems([]);
+      setFolder(nextFolder);
+      setTab(nextTab);
+    }
+
+    async function loadFolders(cursor, query = folderTerm) {
       if (panelSignal.current?.aborted) return;
       const { gen, signal } = startRequest();
       setLoading(true);
       setError(null);
+      if (!cursor) {
+        setFolderItems([]);
+        setFolderCursor(undefined);
+      }
       try {
-        const res = await rpc('spig-archive.listSafe', {}, signal);
+        const res = folder
+          ? await rpc('spig-archive.listSafe', { folderId: folder.id, ...(query ? { term: query, cursor } : {}) }, signal)
+          : await rpc('spig-archive.listFolders', {}, signal);
         if (reqGen.current !== gen) return;
-        setSafeItems(res.items ?? []);
+        if (folder) {
+          setFolderItems(prev => cursor ? [...prev, ...res.items] : res.items ?? []);
+          setFolderCursor(res.nextCursor);
+        } else setFolders(res.folders ?? []);
       } catch (e) {
         if (reqGen.current !== gen || e.name === 'AbortError') return;
+        if (cursor && isStaleCursorError(e)) return void loadFolders(undefined, query);
         setError(e.message);
       } finally {
         if (reqGen.current === gen) setLoading(false);
@@ -645,7 +768,7 @@ function createArchiveManagerClient(require) {
     const reloadTab = () => {
       if (tab === 'archived') void loadSessionList('archived', projectId, activeTerm);
       else if (tab === 'unarchived') void loadSessionList('unarchived', projectId, '');
-      else if (tab === 'safe') void loadSafe();
+      else if (tab === 'folders') void loadFolders();
       else if (tab === 'trash') void loadTrash();
     };
 
@@ -665,7 +788,7 @@ function createArchiveManagerClient(require) {
       };
     }, []);
 
-    useEffect(() => { reloadTab(); }, [tab, projectId, activeTerm, favoritesOnly, dateFrom, dateTo, sort]);
+    useEffect(() => { reloadTab(); }, [tab, folder, projectId, activeTerm, favoritesOnly, dateFrom, dateTo, sort]);
 
     // A filter/project change invalidates the scope a dangling Move-all
     // confirmation was opened against: close it so it cannot be confirmed
@@ -675,7 +798,7 @@ function createArchiveManagerClient(require) {
     useEffect(() => {
       if (!confirming && !confirmingTrashAll && !previewData) return;
       const onKey = (e) => {
-        if (e.key === 'Escape') { setConfirming(null); setConfirmingTrashAll(false); setPreviewData(null); }
+        if (e.key === 'Escape') { setConfirming(null); setConfirmingTrashAll(false); closePreview(); }
       };
       window.addEventListener('keydown', onKey);
       return () => window.removeEventListener('keydown', onKey);
@@ -728,18 +851,26 @@ function createArchiveManagerClient(require) {
       } catch (e) { setError(e.message); } finally { setBusyRow(null); }
     }
 
+    function closePreview() {
+      previewGen.current++;
+      setPreviewData(null);
+    }
+
     async function handlePreview(item) {
+      const gen = ++previewGen.current;
+      const query = folder ? folderTerm : activeTerm;
       setError(null);
       setPreviewLoading(true);
       setPreviewData({ sessionId: item.sessionId, title: item.title || t('untitled'), messages: [] });
       try {
-        const res = await rpc('spig-archive.preview', { sessionId: item.sessionId, term: activeTerm || '' });
-        setPreviewData({ ...res, title: item.title || t('untitled'), term: activeTerm || '' });
+        const res = await rpc('spig-archive.preview', { sessionId: item.sessionId, term: query });
+        if (gen === previewGen.current) setPreviewData({ ...res, title: item.title || t('untitled'), term: query });
       } catch (e) {
+        if (gen !== previewGen.current) return;
         setPreviewData(null);
         setError(e.message);
       } finally {
-        setPreviewLoading(false);
+        if (gen === previewGen.current) setPreviewLoading(false);
       }
     }
 
@@ -864,38 +995,120 @@ function createArchiveManagerClient(require) {
       } catch (e) { setError(e.message); } finally { setBusyRow(null); }
     }
 
-    async function handleMoveToSafe(item) {
-      setError(null);
-      setBusyRow({ id: item.sessionId, action: 'safe' });
+    function closeFolderDialog() {
+      pickerGen.current++;
+      setFolderDialog(null);
+      setDialogError(null);
+      setDraft('');
+      setChoosing(false);
+    }
+
+    async function chooseDestination(rows) {
+      const gen = ++pickerGen.current;
+      const signal = panelSignal.current;
+      setFolderDialog({ rows });
+      setChoosing(true);
+      setDialogError(null);
       try {
-        await rpc('spig-archive.moveToSafe', { sessionId: item.sessionId, workspaceId: item.workspaceId || projectId });
-        setItems((prev) => prev.filter((it) => it.sessionId !== item.sessionId));
-        setSelectedIds((prev) => { const n = new Set(prev); n.delete(item.sessionId); return n; });
-        setNotice({ text: t('movedToSafe') });
+        const res = await rpc('spig-archive.listFolders', {}, signal);
+        if (gen !== pickerGen.current || signal?.aborted) return;
+        setFolders(res.folders ?? []);
+      } catch (e) {
+        if (gen === pickerGen.current && !signal?.aborted) {
+          setFolders([]);
+          setDialogError(e.message);
+        }
+      } finally { if (gen === pickerGen.current) setChoosing(false); }
+    }
+
+    async function fileSessions(destination) {
+      const rows = folderDialog.rows;
+      const targets = rows.map(({ sessionId, workspaceId, entryId, revision }) => entryId
+        ? { sessionId, entryId, revision } : { sessionId, workspaceId: workspaceId || projectId });
+      await rpc('spig-archive.moveToFolder', { folderId: destination.id, items: targets });
+      const moved = new Set(rows.map(row => row.sessionId));
+      updateSidebarTrash?.(moved, true);
+      setItems(prev => prev.filter(it => !moved.has(it.sessionId)));
+      setSelectedIds(prev => new Set([...prev].filter(id => !moved.has(id))));
+      setFolderItems(prev => prev.filter(it => !moved.has(it.sessionId)));
+      closePreview();
+      setError(null);
+      setNotice({ text: t('movedToFolder', { name: destination.name }), destination });
+      void loadProjects();
+    }
+
+    async function changeFolder(action) {
+      if (busy) return;
+      setBusyRow({ action });
+      setDialogError(null);
+      try {
+        const updated = await rpc('spig-archive.updateFolder', {
+          action, folderId: folder.id, previous: folder.name,
+          ...(action === 'rename' ? { name: draft.trim() } : {}),
+        });
+        closeFolderDialog();
+        if (action === 'delete') navigate('folders');
+        else setFolder(updated);
+        setNotice({ text: t(action === 'delete' ? 'folderDeleted' : 'folderRenamed') });
+      } catch (e) {
+        setDialogError(e.code === 'archive/folder-not-empty' ? t('notEmpty') : e.code === 'archive/duplicate-folder' ? t('duplicateFolder') : e.message);
+      } finally { setBusyRow(null); }
+    }
+
+    async function saveFolder(destination) {
+      if (busy) return;
+      setBusyRow({ action: 'filing' });
+      setDialogError(null);
+      try {
+        if (!destination) {
+          destination = await rpc('spig-archive.createFolder', { name: draft.trim() });
+          setFolders(prev => [...prev, { ...destination, count: 0 }]);
+          setDraft('');
+          setFolderDialog(prev => ({ ...prev, creating: false }));
+        }
+        if (folderDialog.rows) await fileSessions(destination);
+        else setNotice({ text: t('folderCreated'), destination });
+        closeFolderDialog();
+      } catch (e) {
+        setDialogError(e.code === 'archive/duplicate-folder' ? t('duplicateFolder') : e.message);
+      } finally { setBusyRow(null); }
+    }
+
+    async function leaveFolder(entry, method, message) {
+      setError(null);
+      setBusyRow({ id: entry.entryId, action: method });
+      try {
+        await rpc(method, { entryId: entry.entryId, revision: entry.revision });
+        updateSidebarTrash?.([entry.sessionId], method === 'spig-archive.folderToTrash');
+        setFolderItems(prev => prev.filter(it => it.entryId !== entry.entryId));
+        closePreview();
+        setNotice({ text: t(message) });
         void loadProjects();
       } catch (e) { setError(e.message); } finally { setBusyRow(null); }
     }
 
-    async function handleSafeToArchive(entry) {
-      setError(null);
-      setBusyRow({ id: entry.entryId, action: 'toArchive' });
+    async function saveDescription(entry) {
+      if (busy) return;
+      setBusyRow({ id: entry.entryId, action: 'description' });
+      setDialogError(null);
       try {
-        await rpc('spig-archive.safeToArchive', { entryId: entry.entryId, revision: entry.revision });
-        setSafeItems((prev) => prev.filter((it) => it.entryId !== entry.entryId));
-        setNotice({ text: t('movedToArchive') });
-        void loadProjects();
-      } catch (e) { setError(e.message); } finally { setBusyRow(null); }
+        await rpc('spig-archive.setDescription', {
+          sessionId: entry.sessionId, entryId: entry.entryId, revision: entry.revision,
+          previous: entry.description ?? '', description: draft,
+        });
+        setFolderItems(prev => prev.map(it => it.entryId === entry.entryId ? { ...it, description: draft } : it));
+        if (folderTerm) void loadFolders();
+        setNotice({ text: t('descriptionSaved') });
+        closeFolderDialog();
+      } catch (e) { setDialogError(e.message); } finally { setBusyRow(null); }
     }
 
-    async function handleSafeUnarchive(entry) {
-      setError(null);
-      setBusyRow({ id: entry.entryId, action: 'unarchive' });
-      try {
-        await rpc('spig-archive.safeUnarchive', { entryId: entry.entryId, revision: entry.revision });
-        setSafeItems((prev) => prev.filter((it) => it.entryId !== entry.entryId));
-        setNotice({ text: t('unarchivedNote') });
-        void loadProjects();
-      } catch (e) { setError(e.message); } finally { setBusyRow(null); }
+    function searchFolder(query) {
+      if (busy) return;
+      setFolderTerm(query);
+      setNotice(null);
+      closePreview();
+      void loadFolders(undefined, query);
     }
 
     async function trashBatch(targets) {
@@ -1048,7 +1261,11 @@ function createArchiveManagerClient(require) {
       setLoading(true);
       try {
         const res = await rpc('spig-archive.cleanOrphans', { sessionIds: orphanDiag.items.map((i) => i.sessionId) });
-        setNotice({ text: t('orphansCleaned', { count: res.cleanedSessionIds?.length ?? 0 }) });
+        const ids = res.cleanedSessionIds ?? [];
+        updateSidebarTrash?.(ids, true);
+        setNotice({ text: t('movedAllToTrash', { count: ids.length }) });
+        if (res.failures?.length) setError(t('partialCleanup'));
+        void loadProjects();
         setOrphanDiag(await rpc('spig-archive.diagnoseOrphans'));
       } catch (e) { setError(e.message); } finally { setLoading(false); }
     }
@@ -1092,7 +1309,7 @@ function createArchiveManagerClient(require) {
     const statusText = batchProgress
       ? (batchProgress.total > 0 ? t('removingProgress', batchProgress) : t('loadingSessions'))
       : loading
-        ? (activeTerm ? t('searching') : t('loadingSessions'))
+        ? ((tab === 'folders' ? folderTerm : activeTerm) ? t('searching') : t('loadingSessions'))
         : tab === 'archived'
           ? (activeTerm
             ? t(complete ? 'statusFound' : 'statusFoundPartial', { count: items.length })
@@ -1101,11 +1318,162 @@ function createArchiveManagerClient(require) {
             ? t('statusUnarchived', { count: items.length })
             : tab === 'tools'
               ? ''
-              : `${tab === 'safe' ? safeItems.length : trashItems.length}`;
+              : tab === 'folders' ? '' : `${trashItems.length}`;
 
     const showProjectBar = tab === 'archived' || tab === 'unarchived';
 
+    const countText = count => count === 1 ? t('oneSession') : t('sessionCount', { count });
+    const folderGrid = (picker = false) => h('div', { className: 'spig-archive-grid' },
+      folders.filter(f => !picker || f.id !== folder?.id).map(f =>
+        h('button', {
+          key: f.id, type: 'button', className: 'spig-archive-tile', disabled: busy,
+          'data-spig-archive-folder': f.id, title: f.name,
+          onClick: () => picker ? void saveFolder(f) : navigate('folders', f),
+        }, folderIcon(h),
+        h('span', { style: { ...stack, gap: '4px' } },
+          h('strong', { style: { fontSize: '14px', overflowWrap: 'anywhere' } }, f.name),
+          h('span', { style: { fontSize: '12px', color: secondary } }, countText(f.count)),
+        )),
+      ),
+    );
+    const newFolderButton = h('button', {
+      type: 'button', 'data-spig-archive-action': 'new-folder', disabled: busy || loading || choosing,
+      style: accentButton(busy || loading || choosing),
+      onClick: () => { setDraft(''); setDialogError(null); setFolderDialog(prev => ({ ...prev, creating: true })); },
+    }, '+ ', t('newFolder'));
+    const moveButton = (rows, batch = false) => h('button', {
+      type: 'button', 'data-spig-archive-action': batch ? 'move-selected' : 'move-to-folder',
+      style: accentButton(busy || loading), disabled: busy || loading, onClick: () => void chooseDestination(rows),
+    }, folderIcon(h, 16), batch ? t('moveMany', { count: rows.length }) : t('moveToFolder'));
+
+    function renderFolders() {
+      if (!folder) return h('div', { style: stack },
+        h('div', { style: { ...flow, justifyContent: 'space-between' } },
+          h('strong', { style: { fontSize: '14px' } }, t('folders')), newFolderButton,
+        ),
+        !loading && !error && !folders.length && h('span', { role: 'alert' }, t('folderUnavailable')),
+        folderGrid(),
+      );
+      return h('div', { style: stack },
+        h('div', { style: flow },
+          h('button', { type: 'button', 'data-spig-archive-action': 'all-folders', style: btnStyle(false, busy), disabled: busy, onClick: () => navigate('folders') }, '← ', t('folders')),
+          folderIcon(h, 22), h('strong', { style: { fontSize: '15px', overflowWrap: 'anywhere' } }, folder.name),
+          !loading && h('span', { role: 'status', style: { fontSize: '12px', color: secondary, overflowWrap: 'anywhere' } }, folderTerm
+            ? `${t(folderCursor ? 'statusFoundPartial' : 'statusFound', { count: folderItems.length })} · “${folderTerm}”` : countText(folderItems.length)),
+        ),
+        h('div', { style: flow },
+          h('button', { type: 'button', 'data-spig-archive-action': 'rename-folder', style: btnStyle(false, busy), disabled: busy,
+            onClick: () => { setDraft(folder.name); setFolderDialog({ renaming: true }); } }, t('renameFolder')),
+          h('button', { type: 'button', 'data-spig-archive-action': 'delete-folder', style: btnStyle(true, busy || loading), disabled: busy || loading,
+            onClick: () => setFolderDialog({ deleting: true }) }, t('deleteFolder')),
+        ),
+        h('form', {
+          'data-spig-archive-form': 'folder-search', style: flow,
+          onSubmit: e => { e.preventDefault(); searchFolder(folderInput.trim()); },
+        },
+          h('input', {
+            'data-spig-archive-input': 'folder-search', type: 'search', value: folderInput,
+            placeholder: t('folderSearch'), 'aria-label': t('folderSearch'), disabled: busy,
+            style: { ...inputStyle, minWidth: 0, flex: '1 1 230px', padding: '8px 10px', fontSize: '13px' },
+            onChange: e => { setFolderInput(e.target.value); if (!e.target.value && folderTerm) searchFolder(''); },
+          }),
+          h('button', { type: 'submit', disabled: busy, style: accentButton(busy) }, t('searchButton')),
+          folderTerm && h('button', { type: 'button', disabled: busy, style: btnStyle(false, busy), onClick: () => { setFolderInput(''); searchFolder(''); } }, t('clearSearch')),
+        ),
+        !folderItems.length && !loading && !error && !folderCursor && (folderTerm
+          ? h('span', { role: 'status', style: { fontSize: '13px', color: secondary } }, t('folderNoMatches'))
+          : h('div', { style: { ...stack, padding: '28px 12px', alignItems: 'center', textAlign: 'center', fontSize: '13px' } },
+          folderIcon(h, 40), h('strong', null, t('emptyFolder')),
+          h('span', { style: { color: secondary } }, t('fileHint')),
+          h('button', { type: 'button', style: accentButton(busy), disabled: busy, onClick: () => navigate('archived') }, t('backToArchive')),
+        )),
+        h('ul', { style: { ...stack, listStyle: 'none', margin: 0, padding: 0 } },
+          folderItems.map(entry => h('li', {
+            key: entry.entryId, style: { ...stack, border: '1px solid var(--dsw-alias-border-l1)', borderRadius: '10px', padding: '12px', overflowWrap: 'anywhere' },
+          },
+            h('div', { style: { ...flow, justifyContent: 'space-between' } },
+              h('strong', { style: { fontSize: '14px' } }, entry.title || t('untitled')),
+              h('span', { style: { color: secondary, fontSize: '12px' } }, `${entry.projectTitle || t('unassigned')} · ${fmtDate(entry.savedAt)}`),
+            ),
+            h('button', {
+              type: 'button', 'data-spig-archive-action': 'description', disabled: busy || loading,
+              onClick: () => { setDraft(entry.description ?? ''); setFolderDialog({ entry }); },
+              style: { ...stack, alignItems: 'flex-start', gap: '4px', padding: '8px 10px', borderRadius: '7px', border: 0,
+                color: 'inherit', background: 'var(--dsw-alias-bg-layer-2)', fontSize: '13px', cursor: 'pointer', textAlign: 'start' },
+            },
+              entry.description && h('span', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '9em', overflowY: 'auto', width: '100%' } }, renderHighlighted(h, entry.description, folderTerm)),
+              h('span', { style: { color: brand, fontSize: '12px' } }, t(entry.description ? 'editDescription' : 'addDescription')),
+            ),
+            entry.snippet && h('span', { style: { fontSize: '12px', color: secondary } }, renderHighlighted(h, entry.snippet, folderTerm)),
+            h('div', { style: flow },
+              moveButton([entry]),
+              h('button', { type: 'button', style: btnStyle(false, busy), disabled: busy, onClick: () => void handlePreview(entry) }, t('preview')),
+              h('button', { type: 'button', style: btnStyle(false, busy), disabled: busy, onClick: () => navRef.current?.open(entry.sessionId, { keepArchived: true }) }, t('openArchived')),
+              h('details', { className: 'spig-archive-more' },
+                h('summary', { style: { ...btnStyle(), color: secondary } }, t('moreActions')),
+                h('div', { style: { ...flow, paddingTop: '8px' } },
+                  h('button', { type: 'button', 'data-spig-archive-action': 'safe-to-archive', style: btnStyle(false, busy || loading), disabled: busy || loading, onClick: () => void leaveFolder(entry, 'spig-archive.safeToArchive', 'movedToArchive') }, t('moveToArchive')),
+                  h('button', { type: 'button', 'data-spig-archive-action': 'safe-unarchive', style: btnStyle(false, busy || loading), disabled: busy || loading, onClick: () => void leaveFolder(entry, 'spig-archive.safeUnarchive', 'unarchivedNote') }, t('unarchive')),
+                  h('button', { type: 'button', 'data-spig-archive-action': 'folder-to-trash', style: { ...btnStyle(true, busy || loading), marginLeft: 'auto' }, disabled: busy || loading, onClick: () => void leaveFolder(entry, 'spig-archive.folderToTrash', 'folderTrash') }, t('moveToTrash')),
+                ),
+              ),
+            ),
+          )),
+        ),
+        folderCursor && h('button', { type: 'button', 'data-spig-archive-action': 'continue-folder-search', disabled: busy || loading, style: btnStyle(false, busy || loading), onClick: () => void loadFolders(folderCursor) }, t('folderMore')),
+      );
+    }
+
+    function renderFolderDialog() {
+      const { creating, rows, entry, renaming, deleting } = folderDialog;
+      const heading = t(deleting ? 'deleteFolder' : renaming ? 'renameFolder' : entry ? 'description' : creating ? 'newFolder' : 'chooseFolder');
+      return h('dialog', {
+        className: 'spig-archive-dialog', 'aria-label': heading,
+        ref: node => { if (node && !node.open) node.showModal(); },
+        onCancel: event => { event.preventDefault(); if (!busy) closeFolderDialog(); },
+        onKeyDown: e => { if (e.key === 'Escape') e.stopPropagation(); },
+      }, h('div', { style: { ...stack, gap: '14px' } },
+        h('div', { style: { ...flow, justifyContent: 'space-between' } },
+          h('strong', { style: { fontSize: '15px' } }, heading),
+          rows && !creating && newFolderButton,
+        ),
+        rows && h('span', { style: { color: secondary } }, rows.length === 1 ? rows[0].title || t('untitled') : countText(rows.length)),
+        deleting ? (folderItems.length || folderTerm || error
+          ? h('span', null, t('notEmpty'))
+          : h('div', { style: stack },
+            h('span', null, t('confirmFolder', { name: folder.name })),
+            h('button', { type: 'button', 'data-spig-archive-action': 'confirm-delete-folder', style: btnStyle(true, busy), disabled: busy, onClick: () => void changeFolder('delete') }, t('deleteFolder')),
+          )) : entry ? h('form', {
+          'data-spig-archive-form': 'description', style: stack,
+          onSubmit: e => { e.preventDefault(); void saveDescription(entry); },
+        },
+          h('span', { style: { color: secondary } }, entry.title || t('untitled')),
+          h('textarea', {
+            'data-spig-archive-input': 'description', 'aria-label': t('description'), autoFocus: true,
+            placeholder: t('descriptionHint'), value: draft, rows: 5, maxLength: 10000, disabled: busy,
+            onChange: e => setDraft(e.target.value),
+            style: { ...inputStyle, padding: '10px', resize: 'vertical', font: 'inherit', lineHeight: 1.5 },
+          }),
+          h('button', { type: 'submit', disabled: busy, style: { ...accentButton(busy), justifyContent: 'center', padding: '8px' } }, t('save')),
+        ) : creating || renaming ? h('form', {
+          'data-spig-archive-form': 'folder-name', style: stack,
+          onSubmit: e => { e.preventDefault(); if (draft.trim()) void (renaming ? changeFolder('rename') : saveFolder()); },
+        },
+          h('input', {
+            'data-spig-archive-input': 'folder-name', type: 'text', autoFocus: true, required: true,
+            value: draft, maxLength: 120, placeholder: t('folderName'), 'aria-label': t('folderName'),
+            onChange: e => setDraft(e.target.value), style: { ...inputStyle, padding: '9px' }, disabled: busy,
+          }),
+          h('button', { type: 'submit', disabled: busy || !draft.trim(), style: { ...accentButton(busy || !draft.trim()), justifyContent: 'center', padding: '8px' } }, t(renaming ? 'save' : rows ? 'createAndMove' : 'createFolder')),
+        ) : choosing ? h('span', { role: 'status' }, t('loadingSessions')) : folderGrid(true),
+        dialogError && h('span', { role: 'alert', style: { color: 'var(--dsw-alias-state-error-primary)' } }, dialogError),
+        h('button', { type: 'button', autoFocus: deleting, disabled: busy, style: { ...btnStyle(false, busy), alignSelf: 'flex-end' }, onClick: closeFolderDialog }, t('cancel')),
+      ));
+    }
+
     return h('section', { 'aria-label': t('title'), style: cardStyle(wide) },
+      h('style', null, folderCSS),
+      folderDialog && renderFolderDialog(),
       h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', flexWrap: 'wrap' } },
         h('div', null,
           h('h2', { style: { margin: '0 0 4px', fontSize: '16px', fontWeight: 600 } }, t('title')),
@@ -1126,14 +1494,16 @@ function createArchiveManagerClient(require) {
         ),
       ),
       h('p', { style: { margin: 0, fontSize: '11px', opacity: 0.72 } },
-        t(tab === 'safe' ? 'safeNote' : caps.physicalDeleteSupported ? 'physicalNote' : 'simulatedNote'),
+        t(tab === 'folders' ? 'folderNote' : caps.physicalDeleteSupported ? 'physicalNote' : 'simulatedNote'),
       ),
       h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' } },
-        h('button', { type: 'button', 'data-spig-archive-tab': 'archived', style: tabStyle(tab === 'archived'), disabled: busy, onClick: () => setTab('archived') }, t('tabArchived')),
-        h('button', { type: 'button', 'data-spig-archive-tab': 'unarchived', style: tabStyle(tab === 'unarchived'), disabled: busy, onClick: () => setTab('unarchived') }, t('tabUnarchived')),
-        h('button', { type: 'button', 'data-spig-archive-tab': 'trash', style: tabStyle(tab === 'trash'), disabled: busy, onClick: () => setTab('trash') }, t('tabTrash')),
-        h('button', { type: 'button', 'data-spig-archive-tab': 'safe', style: tabStyle(tab === 'safe', SAFE_BLUE), disabled: busy, onClick: () => setTab('safe') }, SAFE_LABELS.tabSafe),
-        h('button', { type: 'button', 'data-spig-archive-tab': 'tools', style: tabStyle(tab === 'tools'), disabled: busy, onClick: () => setTab('tools') }, t('tabTools')),
+        [['archived', 'tabArchived'], ['folders', 'folders'], ['unarchived', 'tabUnarchived'], ['trash', 'tabTrash'], ['tools', 'tabTools']].map(([id, label]) =>
+          h('button', {
+            key: id, type: 'button', 'data-spig-archive-tab': id, 'aria-pressed': tab === id,
+            style: { ...tabStyle(tab === id, tab === id ? brand : 'inherit'), display: 'inline-flex', alignItems: 'center', gap: '6px' },
+            disabled: busy, onClick: () => navigate(id),
+          }, id === 'folders' ? folderIcon(h, 16) : null, t(label)),
+        ),
         showProjectBar && h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', marginLeft: 'auto', flexWrap: 'wrap' } },
           h('label', { style: { display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px' } },
             t('projectLabel'),
@@ -1209,6 +1579,7 @@ function createArchiveManagerClient(require) {
               else setSelectedIds(new Set(items.map((i) => i.sessionId)));
             },
           }, selectedIds.size === items.length ? t('clearSelection') : t('selectAllVisible', { count: items.length })),
+          tab === 'archived' && selectedIds.size > 0 && moveButton(items.filter(it => selectedIds.has(it.sessionId)), true),
           tab === 'archived' && selectedIds.size > 0 && h('button', {
             type: 'button', style: btnStyle(true, busy || loading), disabled: busy || loading,
             onClick: () => void trashBatch(items.filter((it) => selectedIds.has(it.sessionId))),
@@ -1244,7 +1615,8 @@ function createArchiveManagerClient(require) {
         activeTerm && h('button', { type: 'button', style: btnStyle(false, busy), disabled: busy, onClick: () => { setTerm(''); setActiveTerm(''); } }, t('clearSearch')),
       ),
       notice && h('div', { role: 'status', style: { display: 'flex', alignItems: 'center', gap: '10px', fontSize: '12px', padding: '8px 10px', borderRadius: '7px', border: '1px solid var(--dsw-alias-border-l2, rgba(148,163,184,0.3))' } },
-        h('span', null, notice.text),
+        h('span', { style: { overflowWrap: 'anywhere' } }, notice.text),
+        notice.destination && h('button', { type: 'button', style: btnStyle(false, busy), disabled: busy, onClick: () => navigate('folders', notice.destination) }, t('openFolder')),
         notice.path && h('input', {
           type: 'text', readOnly: true, value: notice.path, 'aria-label': t('projectLabel'),
           onFocus: e => e.currentTarget.select(), style: { ...inputStyle, minWidth: 0, flex: 1 },
@@ -1256,7 +1628,7 @@ function createArchiveManagerClient(require) {
       previewData && h('div', { role: 'dialog', 'aria-label': t('previewTitle'), style: { padding: '12px 14px', borderRadius: '8px', border: '1px solid var(--dsw-alias-border-l2, rgba(148,163,184,0.35))', background: 'var(--dsw-alias-bg-layer-2, rgba(148,163,184,0.06))', display: 'flex', flexDirection: 'column', gap: '8px' } },
         h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' } },
           h('strong', { style: { fontSize: '13px' } }, `${t('previewTitle')}: ${previewData.title}`),
-          h('button', { type: 'button', style: btnStyle(), onClick: () => setPreviewData(null) }, t('close')),
+          h('button', { type: 'button', style: btnStyle(), onClick: closePreview }, t('close')),
         ),
         previewLoading
           ? h('p', { style: { margin: 0, fontSize: '12px', opacity: 0.75 } }, t('previewLoading'))
@@ -1315,9 +1687,7 @@ function createArchiveManagerClient(require) {
                     rowBusy && busyRow.action === 'unarchive' ? t('unarchiving') : t('unarchive'),
                   ),
                   tab === 'archived' && h('button', { type: 'button', style: btnStyle(false, busy), disabled: busy, onClick: () => void handleUnarchive(item, true) }, t('unarchiveAndOpen')),
-                  tab === 'archived' && h('button', { type: 'button', 'data-spig-archive-action': 'move-to-safe', style: safeBtnStyle(busy), disabled: busy, onClick: () => void handleMoveToSafe(item) },
-                    rowBusy && busyRow.action === 'safe' ? SAFE_LABELS.movingToSafe : SAFE_LABELS.moveToSafe,
-                  ),
+                  tab === 'archived' && moveButton([item]),
                   tab === 'archived' && h('button', { type: 'button', style: btnStyle(true, busy), disabled: busy, onClick: () => void handleTrash(item) },
                     rowBusy && busyRow.action === 'trash' ? t('movingToTrash') : t('moveToTrash'),
                   ),
@@ -1342,29 +1712,8 @@ function createArchiveManagerClient(require) {
               );
             }),
           ))
-        : tab === 'safe'
-        ? (safeItems.length === 0 && !loading
-          ? h('p', { style: { margin: 0, fontSize: '12px', opacity: 0.7 } }, t('emptySafe'))
-          : h('ul', { 'data-spig-archive-safe': '', style: { listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: '8px' } },
-            safeItems.map((entry) => {
-              const rowBusy = busyRow?.id === entry.entryId;
-              // No delete action exists in the Safe, by design.
-              return h('li', { key: entry.entryId, style: { padding: '10px 12px', borderRadius: '8px', border: '1px solid rgba(59,130,246,0.35)', display: 'flex', flexDirection: 'column', gap: '6px', opacity: rowBusy ? 0.65 : 1 } },
-                h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-                  h('strong', { style: { fontSize: '13px' } }, entry.title || t('untitled')),
-                  h('span', { style: { fontSize: '11px', opacity: 0.65 } }, `${entry.projectTitle || t('unassigned')} · ${fmtDate(entry.savedAt)}`),
-                ),
-                h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
-                  h('button', { type: 'button', 'data-spig-archive-action': 'safe-to-archive', style: btnStyle(false, busy), disabled: busy, onClick: () => void handleSafeToArchive(entry) },
-                    rowBusy && busyRow.action === 'toArchive' ? SAFE_LABELS.movingToArchive : SAFE_LABELS.moveToArchive,
-                  ),
-                  h('button', { type: 'button', 'data-spig-archive-action': 'safe-unarchive', style: btnStyle(false, busy), disabled: busy, onClick: () => void handleSafeUnarchive(entry) },
-                    rowBusy && busyRow.action === 'unarchive' ? SAFE_LABELS.safeUnarchiving : SAFE_LABELS.safeUnarchive,
-                  ),
-                ),
-              );
-            }),
-          ))
+        : tab === 'folders'
+        ? renderFolders()
         : tab === 'tools'
         ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '12px' } },
           h('div', { style: { padding: '12px', borderRadius: '8px', border: '1px solid var(--dsw-alias-border-l2, rgba(148,163,184,0.25))', display: 'flex', flexDirection: 'column', gap: '8px' } },

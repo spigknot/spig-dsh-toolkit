@@ -24,6 +24,156 @@ function normalize(raw) {
   };
 }
 
+async function saveRegistry(filePath, data, label) {
+  await mkdir(dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`;
+  try {
+    await writeFile(tmp, JSON.stringify(data, null, 2) + '\n', 'utf8');
+    await rename(tmp, filePath);
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw new TrashError('archive/write-failed', `${label} could not be saved (${error?.code ?? 'error'}).`);
+  }
+}
+
+export const SAFE_ID = 'safe';
+const defaultFolder = Object.freeze({ id: SAFE_ID, name: 'Safe' });
+const folderKey = (name) => name.trim().normalize('NFC').toLowerCase();
+
+// The Safe registry remains the sole membership/visibility authority. This
+// sidecar keeps empty folders and user metadata independent of session logs.
+// All writes are serialized by the host's registry queue.
+export class ArchiveFolders {
+  constructor(safeStore) {
+    this.store = safeStore;
+    this.folders = new Map([[SAFE_ID, defaultFolder]]);
+    this.descriptions = new Map();
+    if (!safeStore.filePath) return;
+    this.filePath = join(dirname(safeStore.filePath), 'archive-folders.json');
+    try {
+      const data = JSON.parse(readFileSync(this.filePath, 'utf8').replace(/^\uFEFF/u, ''));
+      if (![1, 2].includes(data?.version) || !Array.isArray(data.folders)) throw new Error('Invalid folder registry');
+      // v1 implied Safe; v2 persists the entire list, including an empty one.
+      if (data.version === 2) this.folders.clear();
+      if (!data.descriptions || typeof data.descriptions !== 'object' || Array.isArray(data.descriptions)) throw new Error('Invalid descriptions');
+      const descriptions = new Map(Object.entries(data.descriptions));
+      for (const [id, text] of descriptions) {
+        if (!id || typeof text !== 'string') throw new Error('Invalid description');
+      }
+      this.descriptions = descriptions;
+      const names = new Set([...this.folders.values()].map(f => folderKey(f.name)));
+      for (const folder of data.folders) {
+        if (!folder || typeof folder.id !== 'string' || !folder.id || this.folders.has(folder.id)
+          || typeof folder.name !== 'string' || !folder.name.trim() || names.has(folderKey(folder.name))) {
+          throw new Error('Invalid folder');
+        }
+        names.add(folderKey(folder.name));
+        this.folders.set(folder.id, { id: folder.id, name: folder.name });
+      }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') this.unreadable = true;
+    }
+  }
+
+  check() {
+    if (this.unreadable) throw new TrashError('archive/corrupt', 'The folder registry is unreadable. It has not been modified.');
+  }
+
+  require(id) {
+    this.check();
+    if (!this.folders.has(id)) throw new TrashError('archive/not-found', 'Folder not found. Reload the list.');
+  }
+
+  list() {
+    this.check();
+    const counts = new Map();
+    for (const entry of this.store.list()) {
+      if (entry.state !== 'safe') continue;
+      const id = entry.folderId ?? SAFE_ID;
+      this.require(id);
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    return [...this.folders.values()].map(folder => ({ ...folder, count: counts.get(folder.id) ?? 0 }));
+  }
+
+  // Use the Safe's copy-on-write transaction: a move must never remove the
+  // session from the hidden set, even transiently or after a failed write.
+  move(items, folderId, titles, now) {
+    this.require(folderId);
+    return this.store._mutate(entries => {
+      const bySession = new Map(entries.map(entry => [entry.sessionId, entry]));
+      for (const { sessionId, workspaceId, entryId, revision } of items) {
+        const current = bySession.get(sessionId);
+        if (current || entryId !== undefined) {
+          if (!current || current.state !== 'safe' || current.entryId !== entryId || current.revision !== revision) {
+            throw new TrashError('archive/stale', 'This session moved. Reload the list.');
+          }
+          current.folderId = folderId;
+          current.revision += 1;
+          current.trashedAt = now;
+        } else {
+          const entry = {
+            entryId: randomBytes(12).toString('hex'), sessionId, workspaceId, folderId,
+            state: 'safe', title: (titles.get(sessionId)?.title ?? '').slice(0, 300), trashedAt: now, revision: 1,
+          };
+          entries.push(entry);
+          bySession.set(sessionId, entry);
+        }
+      }
+      return { count: items.length };
+    });
+  }
+
+  async update({ folderId, previous, action, name }) {
+    this.require(folderId);
+    if (this.folders.get(folderId).name !== previous) throw new TrashError('archive/stale', 'Folder changed. Reload the list.');
+    if (action === 'rename') return this.saveName(name, folderId);
+    if (action !== 'delete') throw new TrashError('archive/bad-request', 'Invalid folder action.');
+    if (this.store.list().some(e => (e.folderId ?? SAFE_ID) === folderId)) {
+      throw new TrashError('archive/folder-not-empty', 'Move the sessions out before deleting this folder.');
+    }
+    const next = new Map(this.folders);
+    next.delete(folderId);
+    await this.persist(next, this.descriptions);
+    this.folders = next;
+    return { id: folderId, deleted: true };
+  }
+
+  async saveName(name, id = randomBytes(12).toString('hex')) {
+    this.check();
+    if (typeof name !== 'string' || !name.trim() || name.trim().length > 120) {
+      throw new TrashError('archive/bad-request', 'Use a folder name of 1–120 characters.');
+    }
+    if ([...this.folders.values()].some(f => f.id !== id && folderKey(f.name) === folderKey(name))) {
+      throw new TrashError('archive/duplicate-folder', 'A folder with that name already exists.');
+    }
+    const folder = { id, name: name.trim() };
+    const next = new Map(this.folders).set(folder.id, folder);
+    await this.persist(next, this.descriptions);
+    this.folders = next;
+    return { ...folder };
+  }
+
+  description(sessionId) {
+    return this.descriptions.get(sessionId) ?? '';
+  }
+
+  async setDescription(sessionId, text) {
+    this.check();
+    if (text === this.description(sessionId)) return;
+    const next = new Map(this.descriptions);
+    if (text) next.set(sessionId, text); else next.delete(sessionId);
+    await this.persist(this.folders, next);
+    this.descriptions = next;
+  }
+
+  persist(folderMap, descriptions) {
+    if (!this.filePath) return;
+    const folders = [...folderMap.values()];
+    return saveRegistry(this.filePath, { version: 2, folders, descriptions: Object.fromEntries(descriptions) }, 'Archive folders');
+  }
+}
+
 export class ArchiveSettingsStore {
   constructor({ filePath, onWarn } = {}) {
     this.filePath = filePath ?? defaultArchiveSettingsPath();
@@ -89,16 +239,7 @@ export class ArchiveSettingsStore {
     return run;
   }
 
-  async _persist(settings) {
-    await mkdir(dirname(this.filePath), { recursive: true });
-    const payload = JSON.stringify({ version: ARCHIVE_SETTINGS_FORMAT, settings }, null, 2) + '\n';
-    const tmp = `${this.filePath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`;
-    try {
-      await writeFile(tmp, payload, 'utf8');
-      await rename(tmp, this.filePath);
-    } catch (error) {
-      await rm(tmp, { force: true }).catch(() => {});
-      throw new TrashError('archive/write-failed', `Archive settings could not be saved (${error?.code ?? 'error'}).`);
-    }
+  _persist(settings) {
+    return saveRegistry(this.filePath, { version: ARCHIVE_SETTINGS_FORMAT, settings }, 'Archive settings');
   }
 }

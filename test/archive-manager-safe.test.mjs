@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { installArchiveManager } from '../src/components/archive-manager/runtime.js';
 import { TrashStore, readHiddenSessionIds } from '../src/core/trash-registry.js';
 
-function makeHarness(t, { unarchiveFails = false } = {}) {
+function makeHarness(t, { unarchiveFails = false, beforeOpen } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'spig-arch-safe-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const routes = new Map();
@@ -30,6 +30,7 @@ function makeHarness(t, { unarchiveFails = false } = {}) {
       archived.delete(id);
     },
   };
+  const opened = [];
   const sessionQuery = {
     async filterSessions([{ values }]) {
       return values.map((id) => ({ header: { id, createdAt: 1000 }, live: false, persisted: true }));
@@ -38,6 +39,8 @@ function makeHarness(t, { unarchiveFails = false } = {}) {
       return ids.map((id) => ({ sessionId: id, status: 'fulfilled', value: { session: { id, createdAt: 1000 }, title: { title: 'Title ' + id, updatedAt: 1000 } } }));
     },
     async observeSession(id) {
+      opened.push(id);
+      await beforeOpen?.(id);
       return {
         header: { id, createdAt: 1000 },
         events: [{ seq: 0, type: 'user/message', surfaceOp: 'append', data: { id: 'm0', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'needle ' + id }] } }],
@@ -62,7 +65,7 @@ function makeHarness(t, { unarchiveFails = false } = {}) {
   }
   const trashPath = join(dir, 'archive-trash.json');
   const install = () => installArchiveManager(ctx, { queryLib, trashPath });
-  return { call, install, archived, trashPath, safePath: join(dir, 'archive-safe.json') };
+  return { call, install, archived, opened, trashPath, safePath: join(dir, 'archive-safe.json') };
 }
 
 const ids = (result) => result.value.items.map((item) => item.sessionId);
@@ -82,7 +85,7 @@ test('Safe takes a session out of the archived list and searches, and keeps it b
   assert.equal(safe.value.items[0].title, 'Title s1');
   assert.equal(typeof safe.value.items[0].savedAt, 'number');
 
-  // Global Session Search reads the same files: Safe ids are skipped like trashed ones.
+  // The native archive flag excludes these from Session Search; file readers also see them.
   assert.deepEqual([...readHiddenSessionIds(h.safePath)], ['s1']);
   assert.equal(JSON.parse(readFileSync(h.safePath, 'utf8')).entries[0].state, 'safe');
   assert.equal((await h.call('spig-archive.listTrash')).value.items.length, 0, 'the Safe is not the trash');
@@ -150,6 +153,205 @@ test('Unarchive from the Safe unarchives first and keeps the session protected i
   assert.deepEqual(ids(await failing.call('spig-archive.listSafe')), ['s1'], 'a failed unarchive never drops the Safe entry');
   const stale = await failing.call('spig-archive.safeUnarchive', { entryId: kept.entryId, revision: kept.revision + 1 });
   assert.equal(stale.error.code, 'archive/stale');
+});
+
+test('user folders survive reload beside a pre-existing Safe; names are data, not paths', async (t) => {
+  const h = makeHarness(t);
+  const legacy = new TrashStore({ kind: 'safe', filePath: h.safePath });
+  await legacy.trash({ sessionId: 's1', workspaceId: 'ws-a', title: 'Legacy' });
+  await h.install();
+  const create = (name) => h.call('spig-archive.createFolder', { name });
+  const name = 'Reparos / UI: ação 🔧';
+  const created = await create(` ${name} `);
+  assert.equal(created.ok, true);
+  assert.equal(created.value.name, name);
+  assert.notEqual(created.value.id, name);
+  assert.equal((await create('   ')).ok, false);
+  assert.equal((await create(' SAFE ')).ok, false);
+  assert.equal((await create(name.toLowerCase())).ok, false);
+  await h.install();
+  const { folders } = (await h.call('spig-archive.listFolders')).value;
+  assert.deepEqual(folders, [{ id: 'safe', name: 'Safe', count: 1 }, { ...created.value, count: 0 }]);
+  assert.deepEqual(ids(await h.call('spig-archive.listSafe', { folderId: 'safe' })), ['s1']);
+  assert.deepEqual(ids(await h.call('spig-archive.listSafe', { folderId: created.value.id })), []);
+  assert.equal((await h.call('spig-archive.listSafe', { folderId: 'missing' })).ok, false);
+});
+
+test('a folder move is exclusive, versioned, hidden in the sidebar and never unarchives a session', async t => {
+  const h = makeHarness(t);
+  await h.install();
+  const { id } = (await h.call('spig-archive.createFolder', { name: 'Reparos' })).value;
+  const source = { sessionId: 's1', workspaceId: 'ws-a' };
+  const move = (items, folderId = id) => h.call('spig-archive.moveToFolder', { items, folderId });
+  const sidebar = async () => (await h.call('spig-archive.listTrash', { idsOnly: true })).value.sessionIds;
+  assert.equal((await move([source, { sessionId: 's2', workspaceId: 'ws-a' }])).error.code, 'archive/wrong-project');
+  assert.deepEqual(await sidebar(), []);
+  assert.equal((await move([source], 'unknown')).ok, false);
+  assert.equal((await move([source, { sessionId: 's2', workspaceId: 'ws-b' }])).ok, true);
+  await h.install();
+  assert.deepEqual((await sidebar()).sort(), ['s1', 's2']);
+  assert.deepEqual([...readHiddenSessionIds(h.safePath)].sort(), ['s1', 's2']);
+  assert.deepEqual(ids(await h.call('spig-archive.listArchived', { workspaceId: '__all__' })), ['s3']);
+  assert.deepEqual(ids(await h.call('spig-archive.listSafe')), []);
+  const entries = (await h.call('spig-archive.listSafe', { folderId: id })).value.items;
+  const saved = entries.find(e => e.sessionId === 's1');
+  assert.equal(saved.folderId, id);
+  assert.equal((await h.call('spig-archive.preparePurge', saved)).ok, false);
+  assert.equal((await h.call('spig-archive.trash', source)).ok, false);
+  assert.equal((await move([source], 'safe')).ok, false, 'an old archive row cannot move a filed session');
+  assert.equal((await move([saved], 'safe')).ok, true);
+  assert.equal((await h.call('spig-archive.safeToArchive', saved)).error.code, 'archive/stale');
+  assert.deepEqual(ids(await h.call('spig-archive.listSafe')), ['s1']);
+  assert.deepEqual(ids(await h.call('spig-archive.listSafe', { folderId: id })), ['s2']);
+  assert.ok(h.archived.has('s1'));
+  await h.call('spig-archive.safeToArchive', entries.find(e => e.sessionId === 's2'));
+  assert.deepEqual(await sidebar(), ['s1']);
+});
+
+test('optional descriptions follow the session ID through folders, archive and Trash; purge forgets them', async t => {
+  const h = makeHarness(t);
+  await h.install();
+  const { id } = (await h.call('spig-archive.createFolder', { name: 'Outro' })).value;
+  const source = { sessionId: 's1', workspaceId: 'ws-a' };
+  const first = async (folderId = 'safe') => (await h.call('spig-archive.listSafe', { folderId })).value.items[0];
+  const edit = (entry, description) => h.call('spig-archive.setDescription', {
+    sessionId: entry.sessionId, entryId: entry.entryId, revision: entry.revision, previous: entry.description, description,
+  });
+  await h.call('spig-archive.moveToSafe', source);
+  const original = await first();
+  assert.equal(original.description, '');
+  const note = 'Sessão de reparo do bug do Antigravity\nSegunda linha.';
+  assert.ok((await edit(original, note)).ok);
+  assert.equal((await edit(original, 'late')).error.code, 'archive/stale');
+  assert.ok((await h.call('spig-archive.moveToFolder', { items: [await first()], folderId: id })).ok);
+  await h.install();
+  const moved = await first(id);
+  assert.equal(moved.description, note);
+  assert.equal((await edit(original, 'stale')).ok, false);
+  assert.ok((await h.call('spig-archive.safeToArchive', moved)).ok);
+  const trashed = (await h.call('spig-archive.trash', source)).value;
+  await h.call('spig-archive.restore', trashed);
+  await h.call('spig-archive.moveToSafe', source);
+  assert.equal((await first()).description, note, 'new entry, same session ID');
+  assert.ok((await edit(await first(), '')).ok);
+  assert.equal((await first()).description, '');
+  await edit(await first(), note);
+  await h.call('spig-archive.safeToArchive', await first());
+  const prep = await h.call('spig-archive.preparePurge', (await h.call('spig-archive.trash', source)).value);
+  assert.ok((await h.call('spig-archive.confirmPurge', prep.value)).ok);
+  assert.doesNotMatch(readFileSync(join(h.safePath, '..', 'archive-folders.json'), 'utf8'), /Antigravity/);
+});
+
+test('folder search only opens its own bodies and covers title, description, Safe and scoped cursors', async t => {
+  const h = makeHarness(t);
+  await h.install();
+  const { id } = (await h.call('spig-archive.createFolder', { name: 'Notas' })).value;
+  const items = ['s1', 's3'].map(sessionId => ({ sessionId, workspaceId: 'ws-a' }));
+  await h.call('spig-archive.moveToFolder', { folderId: id, items });
+  await h.call('spig-archive.moveToSafe', { sessionId: 's2', workspaceId: 'ws-b' });
+  const entry = (await h.call('spig-archive.listSafe', { folderId: id })).value.items[0];
+  await h.call('spig-archive.setDescription', { ...entry, previous: '', description: 'Reparo do Antigravity' });
+  const search = (folderId, term, options) => h.call('spig-archive.listSafe', { folderId, term, ...options });
+  assert.deepEqual(ids(await search(id, 'ANTIGRAVITY reparo')), [entry.sessionId]);
+  assert.deepEqual(ids(await search(id, '"Title s3"')), ['s3']);
+  assert.deepEqual(ids(await search(id, 'needle s2')), []);
+  const page = await search(id, 'needle', { limit: 1 });
+  assert.equal(page.value.items.length, 1);
+  assert.match(page.value.items[0].snippet, /needle/);
+  const cursor = page.value.nextCursor;
+  assert.ok(cursor);
+  assert.equal((await search('safe', 'needle', { cursor })).error.code, 'archive/stale');
+  assert.deepEqual([...ids(page), ...ids(await search(id, 'needle', { cursor }))].sort(), ['s1', 's3']);
+  assert.deepEqual([...new Set(h.opened)].sort(), ['s1', 's3']);
+  assert.deepEqual(ids(await search('safe', 'needle')), ['s2']);
+  assert.deepEqual(ids(await h.call('spig-archive.searchArchived', { workspaceId: '__all__', term: 'needle', folderId: id })), []);
+});
+
+test('only a current folder entry can send a filed session to Trash; restore keeps the note', async t => {
+  const h = makeHarness(t);
+  await h.install();
+  const source = { sessionId: 's1', workspaceId: 'ws-a' };
+  const saved = (await h.call('spig-archive.moveToSafe', source)).value;
+  const { id } = (await h.call('spig-archive.createFolder', { name: 'Transferências' })).value;
+  await h.call('spig-archive.moveToFolder', { folderId: id, items: [saved] });
+  assert.equal((await h.call('spig-archive.folderToTrash', saved)).error.code, 'archive/stale');
+  const entry = (await h.call('spig-archive.listSafe', { folderId: id })).value.items[0];
+  await h.call('spig-archive.setDescription', { ...entry, previous: '', description: 'Nota' });
+  const trashed = (await h.call('spig-archive.folderToTrash', entry)).value;
+  await h.install();
+  assert.deepEqual(ids(await h.call('spig-archive.listTrash')), ['s1']);
+  assert.deepEqual(ids(await h.call('spig-archive.listSafe', { folderId: id })), []);
+  assert.deepEqual((await h.call('spig-archive.listTrash', { idsOnly: true })).value.sessionIds, ['s1']);
+  assert.ok((await h.call('spig-archive.restore', trashed)).ok);
+  await h.call('spig-archive.moveToSafe', source);
+  assert.equal((await h.call('spig-archive.listSafe')).value.items[0].description, 'Nota');
+});
+
+test('illegible folder metadata cannot cause a new irreversible purge or get overwritten', async t => {
+  const h = makeHarness(t);
+  await h.install();
+  const entry = (await h.call('spig-archive.trash', { sessionId: 's1', workspaceId: 'ws-a' })).value;
+  const path = join(h.safePath, '..', 'archive-folders.json');
+  writeFileSync(path, '{broken');
+  await h.install();
+  assert.equal((await h.call('spig-archive.createFolder', { name: 'New' })).ok, false);
+  assert.equal((await h.call('spig-archive.capabilities')).value.canPurge, false);
+  const prep = await h.call('spig-archive.preparePurge', entry);
+  if (prep.ok) assert.equal((await h.call('spig-archive.confirmPurge', prep.value)).ok, false);
+  assert.equal((await h.call('spig-archive.listTrash')).value.items[0].state, 'trash');
+  assert.equal(readFileSync(path, 'utf8'), '{broken');
+});
+
+test('a concurrent move invalidates an in-flight search before it opens the next filed session', async t => {
+  const started = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const h = makeHarness(t, { beforeOpen(id) { started.resolve(id); return resume.promise; } });
+  const host = await h.install();
+  const pending = host.searchArchived({ workspaceId: 'ws-a', term: 'needle' });
+  await started.promise;
+  await host.moveToFolder({ folderId: 'safe', items: ['s1', 's3'].map(sessionId => ({ sessionId, workspaceId: 'ws-a' })) });
+  resume.resolve();
+  await assert.rejects(pending, { code: 'archive/stale' });
+  assert.equal(h.opened.length, 1);
+});
+
+test('an interrupted folder-to-trash transfer stays protected, invisible in Trash, and retryable', async t => {
+  const h = makeHarness(t);
+  await h.install();
+  const entry = (await h.call('spig-archive.moveToSafe', { sessionId: 's1', workspaceId: 'ws-a' })).value;
+  const shadow = await new TrashStore({ filePath: h.trashPath }).trash(entry);
+  const host = await h.install();
+  assert.deepEqual(ids(await h.call('spig-archive.listSafe')), ['s1']);
+  assert.deepEqual(ids(await h.call('spig-archive.listTrash')), []);
+  await assert.rejects(host.restore(shadow), { code: 'archive/in-safe' });
+  await assert.rejects(host.confirmPurge(host.preparePurge(shadow)), { code: 'archive/in-safe' });
+  const trashed = await host.folderToTrash(entry);
+  assert.equal(trashed.entryId, shadow.entryId);
+  assert.deepEqual(ids(await h.call('spig-archive.listTrash')), ['s1']);
+  assert.deepEqual(ids(await h.call('spig-archive.listSafe')), []);
+});
+
+test('Safe is an ordinary initial folder: rename with legacy contents, delete when empty and never recreate on restart', async t => {
+  const h = makeHarness(t);
+  await h.install();
+  const source = { sessionId: 's1', workspaceId: 'ws-a' };
+  const entry = (await h.call('spig-archive.moveToSafe', source)).value;
+  const change = (folderId, previous, name) => h.call('spig-archive.updateFolder', { folderId, previous, name, action: name === undefined ? 'delete' : 'rename' });
+  assert.ok((await change('safe', 'Safe', 'Projetos')).ok);
+  await h.install();
+  assert.equal((await change('safe', 'Safe')).error.code, 'archive/stale');
+  assert.equal((await change('safe', 'Projetos')).error.code, 'archive/folder-not-empty');
+  assert.deepEqual(ids(await h.call('spig-archive.listSafe')), ['s1']);
+  const other = (await h.call('spig-archive.createFolder', { name: 'Safe' })).value;
+  assert.equal((await change(other.id, 'Safe', 'PROJETOS')).error.code, 'archive/duplicate-folder');
+  await h.call('spig-archive.safeToArchive', entry);
+  assert.ok((await change('safe', 'Projetos')).ok);
+  assert.ok((await change(other.id, 'Safe', 'Outra')).ok);
+  assert.ok((await change(other.id, 'Outra')).ok);
+  await h.install();
+  assert.deepEqual((await h.call('spig-archive.listFolders')).value.folders, []);
+  assert.equal((await h.call('spig-archive.moveToSafe', source)).ok, false);
+  assert.deepEqual([...readHiddenSessionIds(h.safePath)], []);
 });
 
 test('the Safe survives a reinstall and reports capability', async (t) => {

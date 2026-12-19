@@ -47,6 +47,7 @@ function dispose(observation) {
 
 export function createArchiveSearch({
   catalog,
+  captureScope,
   sessionQuery,
   buildSessionEventRecords,
   timeBudgetMs = ARCHIVE_SEARCH_TIME_BUDGET_MS,
@@ -67,7 +68,9 @@ export function createArchiveSearch({
     ? (signal ?? lifetimeSignal)
     : AbortSignal.any([signal, lifetimeSignal]);
 
-  async function searchArchived({ workspaceId, term: rawTerm, limit = ARCHIVE_SEARCH_DEFAULT_LIMIT, cursor: rawCursor } = {}, signal) {
+  // `folder` is a trusted snapshot built by the host, never part of the RPC
+  // payload. Folder and project searches share the same bounded body scanner.
+  async function searchArchived({ workspaceId, term: rawTerm, limit = ARCHIVE_SEARCH_DEFAULT_LIMIT, cursor: rawCursor } = {}, signal, folder) {
     let term;
     let pattern;
     try {
@@ -80,33 +83,22 @@ export function createArchiveSearch({
     const combined = combine(signal);
     if (combined?.aborted === true) throw new TrashError('archive/cancelled', 'The search was cancelled.');
 
-    // Intersect project + archived - hidden BEFORE opening any session body.
-    const candidateIds = catalog.archivedIdsForProject(workspaceId);
-    if (candidateIds === null) {
-      throw new TrashError('archive/not-found', `Project "${workspaceId}" was not found.`);
+    // Resolve membership BEFORE opening a body. Folder snapshots already have
+    // titles and ordering, including entries whose logs are currently offline.
+    const check = captureScope?.(Boolean(folder));
+    let metaById;
+    if (folder) {
+      metaById = new Map(folder.items.map(item => [item.sessionId, item]));
+    } else {
+      const candidateIds = catalog.archivedIdsForProject(workspaceId);
+      if (candidateIds === null) throw new TrashError('archive/not-found', `Project "${workspaceId}" was not found.`);
+      const sorted = await catalog.loadMetadata(candidateIds, combined);
+      metaById = new Map(sorted.map(r => [r.header.id, r]));
     }
-    if (candidateIds.length === 0) {
-      return { items: [], scannedSessions: 0, totalCandidates: 0, complete: true, unreadable: [] };
-    }
-
-    let metadata;
-    try {
-      metadata = await sessionQuery.filterSessions([{ kind: 'id', values: candidateIds }], combined);
-    } catch (err) {
-      if (combined?.aborted === true || err?.code === 'SESSION_QUERY_ABORTED') {
-        throw new TrashError('archive/cancelled', 'The search was cancelled.');
-      }
-      throw new TrashError('archive/unavailable', 'The session catalog is unavailable.');
-    }
-    const sorted = (metadata ?? []).slice().sort((a, b) => {
-      const ta = Number(a?.header?.createdAt ?? 0);
-      const tb = Number(b?.header?.createdAt ?? 0);
-      if (tb !== ta) return tb - ta;
-      return String(a?.header?.id ?? '').localeCompare(String(b?.header?.id ?? ''));
-    });
-    const eligible = sorted.map((r) => r.header.id);
-    const metaById = new Map(sorted.map((r) => [r.header.id, r]));
-    const fp = requestFingerprint({ v: 1, op: 'searchArchived', workspaceId, term, ids: eligible });
+    const eligible = [...metaById.keys()];
+    const fp = folder
+      ? requestFingerprint({ op: 'folder', folderId: folder.id, term, entries: folder.items.map(e => [e.entryId, e.revision, e.description]) })
+      : requestFingerprint({ v: 1, op: 'searchArchived', workspaceId, term, ids: eligible });
 
     let startIndex = 0;
     let resume = null;
@@ -132,12 +124,24 @@ export function createArchiveSearch({
     const overBudget = () => attempts >= 1 && (attempts >= maxSessionsPerCall || now() >= deadlineMs);
     let index = startIndex;
 
+    let nextResume;
     for (; index < eligible.length; index++) {
-      if (overBudget()) break;
+      if (hits.length >= limit || overBudget()) break;
       if (combined?.aborted === true) throw new TrashError('archive/cancelled', 'The search was cancelled.');
       const sessionId = eligible[index];
       const sessionResume = index === startIndex ? resume : null;
       if (sessionResume === null) attempts += 1;
+      check?.();
+      if (folder) {
+        const { title, description } = metaById.get(sessionId);
+        const text = `${title ?? ''}\n${description}`;
+        pattern.primary.lastIndex = 0;
+        if (pattern.primary.test(text) && pattern.filters.every(re => re.test(text))) {
+          hits.push({ sessionId });
+          scanned += 1;
+          continue;
+        }
+      }
       let observation;
       try {
         observation = await sessionQuery.observeSession(sessionId, { signal: combined, projectionMode: 'none' });
@@ -167,28 +171,9 @@ export function createArchiveSearch({
         scanned += 1;
         if (page.items.length > 0) {
           hits.push({ sessionId, snippet: page.items[0].snippet });
-          if (hits.length >= limit) {
-            const done = index + 1 >= eligible.length;
-            const items = await enrichHits(hits, workspaceId, metaById, catalog, combined);
-            return {
-              items,
-              scannedSessions: scanned,
-              totalCandidates: eligible.length,
-              complete: done,
-              unreadable,
-              ...(!done ? { nextCursor: encodeCursor({ fp, index: index + 1 }) } : {}),
-            };
-          }
         } else if (page.nextResume) {
-          const items = await enrichHits(hits, workspaceId, metaById, catalog, combined);
-          return {
-            items,
-            scannedSessions: scanned,
-            totalCandidates: eligible.length,
-            complete: false,
-            unreadable,
-            nextCursor: encodeCursor({ fp, index, resume: page.nextResume }),
-          };
+          nextResume = page.nextResume;
+          break;
         }
       } catch (err) {
         if (combined?.aborted === true || err?.name === 'AbortError' || (err instanceof SearchError && err.code === 'search/cancelled')) {
@@ -203,14 +188,18 @@ export function createArchiveSearch({
     }
 
     const complete = index >= eligible.length;
-    const items = await enrichHits(hits, workspaceId, metaById, catalog, combined);
+    check?.();
+    const items = folder
+      ? hits.map(hit => ({ ...metaById.get(hit.sessionId), ...hit }))
+      : await enrichHits(hits, workspaceId, metaById, catalog, combined);
+    check?.();
     return {
       items,
       scannedSessions: scanned,
       totalCandidates: eligible.length,
       complete,
       unreadable,
-      ...(!complete ? { nextCursor: encodeCursor({ fp, index }) } : {}),
+      ...(!complete ? { nextCursor: encodeCursor({ fp, index, resume: nextResume }) } : {}),
     };
   }
 
