@@ -6,7 +6,7 @@ const source = readFileSync(new URL('../src/client/archive-manager-client.js', i
 const createArchiveManagerClient = new Function('window', `${source}\nreturn createArchiveManagerClient;`)(new EventTarget());
 
 // A tiny hook runtime: enough state/effect semantics to drive one panel.
-function mountPanel(rpc, ctx) {
+function mountPanel(rpc, ctx, factory = createArchiveManagerClient) {
   const state = [];
   let cursor = 0;
   let effects = [];
@@ -25,7 +25,7 @@ function mountPanel(rpc, ctx) {
     },
     useSyncExternalStore: (_s, get) => get(),
   };
-  const { ArchiveManagerPanel } = createArchiveManagerClient(() => react);
+  const { ArchiveManagerPanel } = factory(() => react);
   const render = () => {
     cursor = 0;
     const tree = ArchiveManagerPanel({ ctx, rpc });
@@ -44,6 +44,30 @@ function find(node, predicate, out = []) {
 }
 const text = (node) => (node.children ?? []).map((c) => (c && typeof c === 'object' ? text(c) : String(c ?? ''))).join('');
 const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+test('a stale host returning HTTP 404 for folders explains a full restart and blocks writes until reload succeeds', async () => {
+  let missing = 'listFolders';
+  const fetch = async url => {
+    if (url === `/api/spig-archive.${missing}`) return new Response(null, { status: 404 });
+    return Response.json({ result: { ok: true, value: { folders: [], items: [] } } });
+  };
+  const factory = new Function('window', 'fetch', `${source}\nreturn createArchiveManagerClient;`)(new EventTarget(), fetch);
+  const render = mountPanel(undefined, undefined, factory);
+  const button = label => find(render(), n => n.type === 'button' && n.children.includes(label))[0];
+  render(); await flush();
+  button('Folders').props.onClick(); render(); await flush();
+  assert.match(text(render()), /restart DeepSeek Harness/i);
+  assert.equal(button('New folder').props.disabled, true);
+  missing = 'createFolder';
+  button('Reload').props.onClick(); await flush();
+  assert.equal(button('New folder').props.disabled, false);
+  button('New folder').props.onClick();
+  find(render(), n => n.props['data-spig-archive-input'] === 'folder-name')[0].props.onChange({ target: { value: 'Notes' } });
+  find(render(), n => n.props['data-spig-archive-form'] === 'folder-name')[0].props.onSubmit({ preventDefault() {} });
+  await flush();
+  assert.match(text(find(render(), n => n.type === 'dialog')[0]), /restart DeepSeek Harness/i);
+  assert.equal(find(render(), n => n.props['data-spig-archive-input'] === 'folder-name')[0].props.value, 'Notes');
+});
 
 async function panel(overrides = {}) {
   const calls = [];

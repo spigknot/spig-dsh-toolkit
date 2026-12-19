@@ -103,6 +103,7 @@ function createArchiveManagerClient(require) {
       backToArchive: 'Go to Archived',
       moveToArchive: 'Return to archive',
       folderUnavailable: 'No folders yet. Create one to organize your sessions.',
+      folderRestart: 'The server does not have the folder API. Fully quit and restart DeepSeek Harness, then reload this panel. Refreshing the page alone is not enough.',
       renameFolder: 'Rename folder', deleteFolder: 'Delete folder',
       confirmFolder: 'Delete the empty folder “{name}”?',
       notEmpty: 'Move all sessions out of this folder before deleting it.',
@@ -257,6 +258,7 @@ function createArchiveManagerClient(require) {
       backToArchive: 'Ir para Arquivadas',
       moveToArchive: 'Voltar para Arquivadas',
       folderUnavailable: 'Nenhuma pasta ainda. Crie uma para organizar suas sessões.',
+      folderRestart: 'O servidor não reconhece as rotas de pastas. Encerre completamente o DeepSeek Harness, abra-o novamente e recarregue este painel. Atualizar só a página não basta.',
       renameFolder: 'Renomear pasta', deleteFolder: 'Excluir pasta',
       confirmFolder: 'Excluir a pasta vazia “{name}”?',
       notEmpty: 'Mova todas as sessões para fora desta pasta antes de excluí-la.',
@@ -323,7 +325,7 @@ function createArchiveManagerClient(require) {
       body: JSON.stringify({ type: 'client-request', rpcId, method, payload }),
       signal,
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
     const json = await res.json();
     if (json?.result?.ok !== true) {
       const err = new Error(json?.result?.error?.message ?? 'Invalid Host response');
@@ -576,6 +578,19 @@ function createArchiveManagerClient(require) {
     const [complete, setComplete] = useState(true);
     const [trashItems, setTrashItems] = useState([]);
     const [folders, setFolders] = useState([]);
+    const [folderApiMissing, setFolderApiMissing] = useState(false);
+    async function folderRpc(method, payload, signal) {
+      try {
+        const result = await rpc(method, payload, signal);
+        if (!signal?.aborted && method === 'spig-archive.listFolders') setFolderApiMissing(false);
+        return result;
+      } catch (e) {
+        if (signal?.aborted || e.status !== 404) throw e;
+        setFolderApiMissing(true);
+        setFolders([]);
+        throw new Error(t('folderRestart'));
+      }
+    }
     const [folder, setFolder] = useState(null);
     const [folderItems, setFolderItems] = useState([]);
     const [folderInput, setFolderInput] = useState('');
@@ -749,8 +764,8 @@ function createArchiveManagerClient(require) {
       }
       try {
         const res = folder
-          ? await rpc('spig-archive.listSafe', { folderId: folder.id, ...(query ? { term: query, cursor } : {}) }, signal)
-          : await rpc('spig-archive.listFolders', {}, signal);
+          ? await folderRpc('spig-archive.listSafe', { folderId: folder.id, ...(query ? { term: query, cursor } : {}) }, signal)
+          : await folderRpc('spig-archive.listFolders', {}, signal);
         if (reqGen.current !== gen) return;
         if (folder) {
           setFolderItems(prev => cursor ? [...prev, ...res.items] : res.items ?? []);
@@ -1010,7 +1025,7 @@ function createArchiveManagerClient(require) {
       setChoosing(true);
       setDialogError(null);
       try {
-        const res = await rpc('spig-archive.listFolders', {}, signal);
+        const res = await folderRpc('spig-archive.listFolders', {}, signal);
         if (gen !== pickerGen.current || signal?.aborted) return;
         setFolders(res.folders ?? []);
       } catch (e) {
@@ -1025,7 +1040,7 @@ function createArchiveManagerClient(require) {
       const rows = folderDialog.rows;
       const targets = rows.map(({ sessionId, workspaceId, entryId, revision }) => entryId
         ? { sessionId, entryId, revision } : { sessionId, workspaceId: workspaceId || projectId });
-      await rpc('spig-archive.moveToFolder', { folderId: destination.id, items: targets });
+      await folderRpc('spig-archive.moveToFolder', { folderId: destination.id, items: targets });
       const moved = new Set(rows.map(row => row.sessionId));
       updateSidebarTrash?.(moved, true);
       setItems(prev => prev.filter(it => !moved.has(it.sessionId)));
@@ -1042,7 +1057,7 @@ function createArchiveManagerClient(require) {
       setBusyRow({ action });
       setDialogError(null);
       try {
-        const updated = await rpc('spig-archive.updateFolder', {
+        const updated = await folderRpc('spig-archive.updateFolder', {
           action, folderId: folder.id, previous: folder.name,
           ...(action === 'rename' ? { name: draft.trim() } : {}),
         });
@@ -1061,7 +1076,7 @@ function createArchiveManagerClient(require) {
       setDialogError(null);
       try {
         if (!destination) {
-          destination = await rpc('spig-archive.createFolder', { name: draft.trim() });
+          destination = await folderRpc('spig-archive.createFolder', { name: draft.trim() });
           setFolders(prev => [...prev, { ...destination, count: 0 }]);
           setDraft('');
           setFolderDialog(prev => ({ ...prev, creating: false }));
@@ -1078,7 +1093,7 @@ function createArchiveManagerClient(require) {
       setError(null);
       setBusyRow({ id: entry.entryId, action: method });
       try {
-        await rpc(method, { entryId: entry.entryId, revision: entry.revision });
+        await folderRpc(method, { entryId: entry.entryId, revision: entry.revision });
         updateSidebarTrash?.([entry.sessionId], method === 'spig-archive.folderToTrash');
         setFolderItems(prev => prev.filter(it => it.entryId !== entry.entryId));
         closePreview();
@@ -1092,7 +1107,7 @@ function createArchiveManagerClient(require) {
       setBusyRow({ id: entry.entryId, action: 'description' });
       setDialogError(null);
       try {
-        await rpc('spig-archive.setDescription', {
+        await folderRpc('spig-archive.setDescription', {
           sessionId: entry.sessionId, entryId: entry.entryId, revision: entry.revision,
           previous: entry.description ?? '', description: draft,
         });
@@ -1337,8 +1352,8 @@ function createArchiveManagerClient(require) {
       ),
     );
     const newFolderButton = h('button', {
-      type: 'button', 'data-spig-archive-action': 'new-folder', disabled: busy || loading || choosing,
-      style: accentButton(busy || loading || choosing),
+      type: 'button', 'data-spig-archive-action': 'new-folder', disabled: busy || loading || choosing || folderApiMissing,
+      style: accentButton(busy || loading || choosing || folderApiMissing),
       onClick: () => { setDraft(''); setDialogError(null); setFolderDialog(prev => ({ ...prev, creating: true })); },
     }, '+ ', t('newFolder'));
     const moveButton = (rows, batch = false) => h('button', {
@@ -1351,7 +1366,7 @@ function createArchiveManagerClient(require) {
         h('div', { style: { ...flow, justifyContent: 'space-between' } },
           h('strong', { style: { fontSize: '14px' } }, t('folders')), newFolderButton,
         ),
-        !loading && !error && !folders.length && h('span', { role: 'alert' }, t('folderUnavailable')),
+        !loading && !error && !folders.length && h('span', { role: 'status' }, t(folderApiMissing ? 'folderRestart' : 'folderUnavailable')),
         folderGrid(),
       );
       return h('div', { style: stack },
