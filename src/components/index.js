@@ -47,6 +47,7 @@ const loaded = [
   await loadComponent("./archive-manager.js", "archiveManagerComponent", "archive-manager"),
   await loadComponent("./compaction-selector.js", "compactionSelectorComponent", "compaction-selector"),
   await loadComponent("./mobile.js", "mobileComponent", "mobile"),
+  await loadComponent("./stt.js", "sttComponent", "stt"),
 ];
 
 export const DEFAULT_COMPONENTS = loaded.filter((component) => component !== null);

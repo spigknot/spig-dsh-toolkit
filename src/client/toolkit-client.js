@@ -27,6 +27,8 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
       archiveManagerDescription: "Search archived conversations by project, unarchive, or hide them in a simulated trash.",
       mobileTitle: "Mobile",
       mobileDescription: "Mobile-friendly web UI, response compression, session deletion, and native file transfer.",
+      sttTitle: "Spig STT",
+      sttDescription: "Dictate into the composer with this device's microphone, streamed straight to the chosen speech-to-text provider.",
       active: "Active",
       disabled: "Disabled",
       waiting: "Waiting",
@@ -61,6 +63,8 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
       archiveManagerDescription: "Busque conversas arquivadas por projeto, desarquive ou oculte na lixeira simulada.",
       mobileTitle: "Mobile",
       mobileDescription: "Mobile-friendly web UI, response compression, session deletion, and native file transfer.",
+      sttTitle: "Spig STT",
+      sttDescription: "Dite na caixa de texto com o microfone deste aparelho, enviado direto ao provedor de transcrição escolhido.",
       active: "Ativo",
       disabled: "Desativado",
       waiting: "Aguardando",
@@ -182,6 +186,7 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
     "spig-compaction-selector": "compaction",
     "spig-subagent-selection": "subagent",
     "spig-archive-manager": "archive",
+    "spig-stt": "stt",
   };
 
   function openSettingsSection(sectionId) {
@@ -235,7 +240,7 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
     }, [controller]);
 
     const textFor = (component, field) => {
-      const prefix = { "session-search": "sessionSearch", "subagent-selection": "subagentSelection", "general-configs": "generalConfigs", "archive-manager": "archiveManager", "compaction-selector": "compactionSelector", "mobile": "mobile" }[component.id];
+      const prefix = { "session-search": "sessionSearch", "subagent-selection": "subagentSelection", "general-configs": "generalConfigs", "archive-manager": "archiveManager", "compaction-selector": "compactionSelector", "mobile": "mobile", "stt": "stt" }[component.id];
       return prefix ? t(prefix + (field === "title" ? "Title" : "Description")) : component[field];
     };
     const allDisabled = components.length > 0 && components.every((c) => !c.enabled);

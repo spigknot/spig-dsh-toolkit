@@ -1,6 +1,6 @@
 # MAPA-TOOLKIT — spig-dsh-toolkit
 
-> Mapa objetivo do plugin e dos 8 componentes: **rotas por tarefa no topo** (§ Rotas) e inventário arquivo→função por área detalhado por componente.
+> Mapa objetivo do plugin e dos 9 componentes: **rotas por tarefa no topo** (§ Rotas) e inventário arquivo→função por área detalhado por componente.
 > Fonte da verdade arquitetural: `AGENTS.md` + `docs/ARCHITECTURE.md`. Este mapa é o **operacional** (onde ir primeiro, com prova); [mapa geral](docs/MAPA-GERAL-SPIG-DSH-TOOLKIT.md) é o **histórico** de integração (`main` + ramo do seletor de compactação) — consulta arqueológica, não roteador.
 > Manutenção: `npm run check` verifica inventário, rotas e espelho. Para sincronizar apenas o bloco curado do `AGENTS.md`, use `node scripts/code-map.mjs --sync`.
 
@@ -26,6 +26,7 @@
 | recuperacao-antigravity | troca Neon → Astra, regiões, paginação, diagnóstico de pressão, limites, replay | [routing.js](src/components/compaction-selector/routing.js) | [guia](docs/ANTIGRAVITY-RECUPERABILIDADE.md) e [integração](test/agy-regional-dsh.test.mjs) |
 | resposta-antigravity | resposta perdida, cópia pública, alegação de arquivo salvo | [antigravity-answer-backup.js](components/subscriptions/lib/antigravity-answer-backup.js) | [antigravity-answer-backup.test.mjs](test/antigravity-answer-backup.test.mjs) |
 | mobile-ui | UI mobile, celular, touch, drawer, gestos, compressão nativa, apagar sessão, transferência de arquivos, download nativo | [runtime.js](src/components/mobile/runtime.js) | [mobile-host.test.mjs](test/mobile-host.test.mjs) |
+| stt-ditado | microfone, ditado, STT, transcrição ao vivo, API key de voz, Spig STT | [stt-client.js](src/client/stt-client.js) | [stt-client.test.mjs](test/stt-client.test.mjs) e [design](docs/STT-DESIGN.md) |
 | build-bundle | build, bundle browser, lib/client.js, paridade, factories | [build.mjs](scripts/build.mjs) | [bundle-parity-contract.test.mjs](test/bundle-parity-contract.test.mjs) |
 | gates-validacao | check, test, pre-commit, hook, release, strict integration | [strict-integration.mjs](scripts/strict-integration.mjs) | [check.mjs](scripts/check.mjs) |
 | worktree-limpeza | worktree, node_modules, junction, symlink, remoção segura | [safe-worktree-remove.mjs](scripts/safe-worktree-remove.mjs) | [safe-worktree-remove.test.mjs](test/safe-worktree-remove.test.mjs) |
@@ -49,7 +50,7 @@ Rotas por tarefa: [Rotas por tarefa](MAPA-TOOLKIT.md#rotas-por-tarefa).
   - Quando o módulo tem **irmão extraído** (`translate/*`, `providers/*`, `auth/*`, `client/*`, `antigravity-*.js`, `lifecycle-journal.js`), o irmão é a fonte e a cópia inline precisa manter **paridade**: `test/bundle-parity-contract.test.mjs` executa o código de dentro do bundle e falha se um lado só recebeu a correção. Região marcada `TOOLKIT DIVERGENCE` existe justamente por divergir do irmão e tem contrato próprio — não "sincronize" por reflexo.
   - Host carrega `src/` + `components/*/lib/` direto (sem build); só o browser passa por `npm run build`.
 - Camadas: host (`lib/index.js` → descritores `src/components/*.js` → runtimes, cada componente num fork Cordis isolado) · browser (`lib/client.js` gerado; abas via `registerSettingsTab`, §2) · tooling (`scripts/`, gates `check` + `test` + `code-map`).
-- Rotas RPC críticas: `subscriptions-auth.*` (31 no Host) · `spig-subagent.*` (3, owner) · `spig-search.*` (2, owner) · `spig-archive.*` (29, owner) · `spig-general.*` (2) · `spig-compaction.*` (3, só `set` owner) · `spig-toolkit.*` (2 + SSE) · Mobile: `POST /api/mobile-nav.session.delete` + `/api/dsha/files/{prepare,resolve,content,release}` (§10). Cola rápida em §13.
+- Rotas RPC críticas: `subscriptions-auth.*` (31 no Host) · `spig-subagent.*` (3, owner) · `spig-search.*` (2, owner) · `spig-archive.*` (29, owner) · `spig-general.*` (2) · `spig-compaction.*` (3, só `set` owner) · `spig-toolkit.*` (2 + SSE) · Mobile: `POST /api/mobile-nav.session.delete` + `/api/dsha/files/{prepare,resolve,content,release}` (§10) · `spig-stt.*` (5, owner; §10.1). Cola rápida em §13.
 - Divergências deliberadas: `general-configs/compaction-model.js` legado sem import produtivo; `COMMANDCODE_DEFAULT_MAX_TOKENS` exportada sem consumidor; `clampPromptCacheKey` exportada com cópias locais em Muse/OpenCode; `client/UsageBadgeDisplaySetting.js` em estilo JSX compilado (`jsx-runtime`), destoando do `h()` manual dos demais clients.
 
 ## Integridade e concorrência
@@ -87,7 +88,7 @@ Rotas por tarefa: [Rotas por tarefa](MAPA-TOOLKIT.md#rotas-por-tarefa).
 | `lib/index.js` | `name`, `inject`, `Config`, `apply()` | Boot host: `registry` + `ComponentStateStore` + `ToolkitComponentManager`, registra RPC e monta só o habilitado (`mountEnabled()`); `ctx.effect` agenda `disposeAll()`. |
 | `lib/client.js` | bundle `__ModuleLoader__` | Bundle browser gerado por `scripts/build.mjs`. Nunca editar. |
 | `docs/UNIVERSAL-LAB.md` | Decisões de laboratório | Contratos de autorização, exclusividade, ciclo de vida e reversão. |
-| `src/components/index.js` | `DEFAULT_COMPONENTS` (8) | `subscriptions`, `thinking-provider`, `session-search`, `general-configs`, `subagent-selection`, `archive-manager`, `compaction-selector`, `mobile`. |
+| `src/components/index.js` | `DEFAULT_COMPONENTS` (9) | `subscriptions`, `thinking-provider`, `session-search`, `general-configs`, `subagent-selection`, `archive-manager`, `compaction-selector`, `mobile`, `stt`. |
 | `src/components/subscriptions.js` | `subscriptionsComponent` | Descritor do Subscriptions: `id`, `defaultEnabled:true`, legados, `hostPlugin.inject`, montagem por `mountWithLifecycleJournal`. |
 | `src/components/thinking-provider.js` | `thinkingProviderComponent` | Descritor do Thinking Provider: id, settingsSectionId e `installThinkingProvider` (overlay de níveis no chat). |
 | `.ignore` | contexto de busca do ripgrep | Exclui da busca textual só o que é gerado/artefato/lockfile (`lib/client.js`, `*.map`, `pnpm-lock.yaml`) e mantém, com negação explícita, os três bundles **grandes editados à mão** (`components/subscriptions/lib/index.js`, `components/subscriptions/lib/client.js`, `components/thinking-provider/lib/client.js`). Fonte grande nunca é escondida por tamanho sozinho. |
@@ -108,7 +109,7 @@ Ciclo: `apply()` → `components.json` dita o que monta → toggle `POST /api/sp
 | `src/client/toolkit-client.js` | `createToolkitClient(require, factories, identity)` → `{name,inject,apply}`; internas `createSettingsTabs()`, `ToolkitSettingsPage`, `createToolkitClientController()` | Dono da entrada `settings.section#spig-toolkit` (order 85) e do painel `plugins.bundle.config#spig-dsh-toolkit`; as abas são registradas pelos componentes via `host.registerSettingsTab`. |
 | `src/client/settings-picker.js` | `createSettingsPicker(require, Slider, ModelSelect)` → `{SettingsPicker}` | Renderer só-de-settings: usa `Slider` (Thinking ligado) ou `ModelSelect` nativo; não escreve composer nem ocupa slot. |
 
-Abas e ordens: `subscriptions` (10) · `compaction` (20) · `subagent` (30) · `archive` (40). `SECTION_TABS` remapeia `spig-compaction-selector|spig-subagent-selection|spig-archive-manager` para `spig-toolkit` + aba, e cada client ainda tem fallback para `settings.section` próprio quando montado sem host.
+Abas e ordens: `subscriptions` (10) · `compaction` (20) · `subagent` (30) · `stt` (35) · `archive` (40). `SECTION_TABS` remapeia `spig-compaction-selector|spig-subagent-selection|spig-archive-manager` para `spig-toolkit` + aba, e cada client ainda tem fallback para `settings.section` próprio quando montado sem host.
 
 Seleção do renderer: `thinkingActive = enabled && active && !conflict`; `loadComponent` passa `Slider` + `ModelSelect` + `{...nativePicker, ...settingsPicker}` apenas para `subagent-selection`/`compaction-selector`; alternar o Thinking descarta fork e módulo em cache para trocar o picker. Locale único `spig-toolkit.subagent-native-model` vive em fork `selector-locale` enquanto qualquer um dos dois estiver ativo.
 
@@ -397,6 +398,27 @@ Provas: `test/subagent-addressed.test.mjs`, `test/subagent-addressed-dsh.test.mj
 
 Ordem de inlineação da factory (`scripts/build.mjs`, `scoped-factory`): `locales` → `styles-base` → `styles-layout` → `styles-compat` → `styles-misc` → `platform` → `core` → `components` → `effects-shell` → `effects-gestures` → `effects-composer` → `effects-compat` → `mobile-client.js`. Sem sintaxe de módulo nos artefatos inlineados: declarações top-level no escopo compartilhado da IIFE.
 
+### 10.1 Spig STT — `src/components/stt/` + `src/client/stt*`
+
+Ditado ao vivo: o navegador captura e fala direto com o provedor; o host só guarda chaves e emite tickets. Decisões em `docs/STT-DESIGN.md`.
+
+| Arquivo | Exports | Função |
+|---|---|---|
+| `src/components/stt.js` | `sttComponent` | Descritor: id `stt`, `defaultEnabled:true`, `settingsSectionId:spig-stt`; registra store e RPC. |
+| `src/components/stt/providers.js` | `STT_PROVIDERS`, `isSttProvider`, `issueSttCredential`, `SttError` | Sete provedores por chave e o Nemotron local, nome da chave no cofre (`SPIG_STT_*_API_KEY`) e emissão de token temporário por conexão (chave direta em Muse/Gemini). |
+| `src/components/stt/store.js` | `STT_LANGUAGES`, `SttSettingsStore` | Provedor, idioma e endereço do Nemotron em `stt.json` (persist-then-publish); arquivo ilegível fica somente leitura. |
+| `src/components/stt/rpc.js` | `STT_RPC_PREFIX` (`spig-stt.`), `STT_RPC_ENDPOINTS` (`get`,`setKey`,`update`,`ticket`), `dispatchSttRpc`, `registerSttRpc` | Rotas só do dono, `no-store`; seleção restrita a provedores configurados; `transcribe` recebe WAV cru para o Nemotron. |
+| `src/client/stt-client.js` | `createSttClient(require)` → `{name,inject,apply}` | Botão `conversation.input.left#spig-stt-mic` (order 11, após o clipe) e aba `stt`. |
+| `src/client/stt/protocols.js` | `STT_PROTOCOLS`, `createSttTurns` | URL, handshake, áudio, fim e eventos de cada provedor; ordena turnos sobrepostos. |
+| `src/components/stt/nemotron.js` | `normalizeNemotronAddress`, `transcribeWithNemotron`, `NEMOTRON_MAX_WAV_BYTES` | Repassa uma janela WAV ao servidor local (HTTP sem CORS) e devolve só o texto. |
+| `src/client/stt/nemotron.js` | `createSttWindowSocket` | Janelas de 30 s com rascunhos e final refinado, na forma de um WebSocket. |
+| `src/client/stt/session.js` | `createSttSession` | Fila, reconexão, renovação e encerramento de um ditado. |
+| `src/client/stt/capture.js` | `createSttCapture`, `createSttResampler` | Microfone → AudioWorklet → PCM16 16 kHz em blocos de 100 ms. |
+| `src/client/stt/draft.js` | `createSttDraft` | Substitui só o próprio texto provisório no composer e respeita edições do usuário. |
+| `docs/STT-DESIGN.md` | decisões do componente | Caminho dos dados, autenticação sem headers, HTTPS e limites. |
+
+Provas: `test/stt-host.test.mjs`, `test/stt-client.test.mjs`.
+
 ## 11. Core — `src/core/`
 
 | Arquivo | Exports | Função |
@@ -421,7 +443,7 @@ Ordem de inlineação da factory (`scripts/build.mjs`, `scoped-factory`): `local
 
 | Arquivo | Função |
 |---|---|
-| `scripts/build.mjs` (`buildClientBundle`) | Gera `lib/client.js` de 10 entradas (`subscriptions`, `thinking-provider`, `native-model-picker`, `settings-picker`, `subagent-selection`, `session-search`+4 partes, `compaction-selector`, `general-configs`, `archive-manager`, `mobile` scoped-factory com 12 partes em `mobile/`); normaliza LF; `--check` compara byte a byte. |
+| `scripts/build.mjs` (`buildClientBundle`) | Gera `lib/client.js` de 11 entradas (`subscriptions`, `thinking-provider`, `native-model-picker`, `settings-picker`, `subagent-selection`, `session-search`+4 partes, `compaction-selector`, `general-configs`, `archive-manager`, `mobile` scoped-factory com 12 partes em `mobile/`, `stt` scoped-factory com 5 partes em `stt/`); normaliza LF; `--check` compara byte a byte. |
 | `scripts/check.mjs` | `node --check` em `lib/src/scripts/components` + `translate/responses.js` + `translate/chat-completions.js` + import dos módulos de rota + paridade `lib/client.js` × build + os dois gates do mapa, ambos importados estaticamente (checker apagado quebra a resolução ESM antes de qualquer trabalho, sem mecanismo extra de presença). |
 | `scripts/check-map.mjs` (`listFiles`, `inScope`, `citedPaths`, `checkMapCoverage`) | Gate de **inventário**: compara o conjunto exato de fontes rastreadas no escopo com o conjunto de paths canônicos citados na 1ª coluna das tabelas; acusa órfão, ausente (path citado que não existe) e duplicata. `git ls-files -z --cached --others --exclude-standard`, falha fechado sem Git; sem inferência de basename. |
 | `scripts/code-map.mjs` | Gate de **rotas e espelho**: `## Rotas por tarefa` (ids kebab-case únicos, ≥1 link por coluna de arquivo e de prova, destinos relativos vivos, sem âncoras/espaços) e bloco curado (`<!-- code-map:begin/end -->`, ≤900 chars, sem data/hash/bytes) espelhado verbatim em `AGENTS.md`. `--check` compara; `--sync` regrava só o bloco. |
@@ -453,6 +475,7 @@ Ordem de inlineação da factory (`scripts/build.mjs`, `scoped-factory`): `local
 | Busca | `spig-search.scanSession`, `spig-search.scanGlobal` (owner; lote global ≤200 ids) | nada (cursores stateless, `GLOBAL_CURSOR_VERSION:3` no global); elegibilidade = `workspaceRegistry.archivedSessionIds` lido em tempo de chamada |
 | Archive | 29 métodos `spig-archive.*` (owner) | `archive-trash.json`, `archive-safe.json`, `archive-favorites.json`, `archive-settings.json` (purge executa deleção física quando suportado) |
 | General | `POST /api/spig-general.get/update` | `general-configs.json` |
+| STT | `POST /api/spig-stt.get/setKey/update/ticket/transcribe` (owner) | `stt.json`; chaves no cofre `credentials` do DSH |
 | Compaction | `POST /api/spig-compaction.get/set/notices` (só `set` owner) | `compaction-selector.json` (legados migrados 1×) |
 | Mobile | `POST /api/mobile-nav.session.delete` (Fetch autenticado, streaming até 1 MiB); `/api/dsha/files/{prepare,resolve,release}` (POST) e `/content` (GET/HEAD) | Manifestos em `.dsha-file-transfers/` sob a raiz do `sessionPersistence`; deleção move logs para `.sessions-trash` (`*.trash`) |
 

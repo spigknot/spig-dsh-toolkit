@@ -109,6 +109,13 @@ const CLIENT_COMPONENTS = [
     kind: "scoped-factory",
     factoryFn: "createMobileClient",
   },
+  {
+    id: "stt",
+    path: join(root, "src", "client", "stt-client.js"),
+    parts: ["stt/protocols.js", "stt/nemotron.js", "stt/session.js", "stt/capture.js", "stt/draft.js"],
+    kind: "scoped-factory",
+    factoryFn: "createSttClient",
+  },
 ];
 
 // A removed client is optional. An existing entry requires all its parts.

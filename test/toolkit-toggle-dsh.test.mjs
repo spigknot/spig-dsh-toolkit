@@ -140,7 +140,7 @@ if (executable) {
 
     // Exercise all real host wrappers with offline business services and no legacy Mobile.
     const allIds = ['subscriptions', 'thinking-provider', 'session-search', 'general-configs',
-      'subagent-selection', 'archive-manager', 'compaction-selector', 'mobile'];
+      'subagent-selection', 'archive-manager', 'compaction-selector', 'mobile', 'stt'];
     assert.deepEqual([...ids].sort(), [...allIds].sort());
     await mount(requireDsh('@deepseek-ai/dsh-llm').default);
     const adapters = ctx.get('llm').adapters;
@@ -215,7 +215,7 @@ if (executable) {
     for (const id of allIds) {
       assert.equal((await toggle(id, false)).state, 'disabled');
       const siblings = (await rpc('status')).components.filter(c => c.id !== id);
-      assert.equal(siblings.filter(c => c.active).length, 7, `lost a sibling turning off ${id}`);
+      assert.equal(siblings.filter(c => c.active).length, allIds.length - 1, `lost a sibling turning off ${id}`);
       if (id === 'subscriptions') assert.equal(adapters.size, 0);
       await toggle(id, true);
       await t.waitFor(assertTogether, { timeout: 3000, interval: 10 });

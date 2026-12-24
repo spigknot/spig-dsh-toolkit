@@ -1,6 +1,6 @@
 # spig-dsh-toolkit
 
-Plugin modular para o DeepSeek Harness (DSH), com oito componentes independentes em **Plugins → Installed → Spig Toolkit**.
+Plugin modular para o DeepSeek Harness (DSH), com nove componentes independentes em **Plugins → Installed → Spig Toolkit**.
 
 > **Candidato de laboratório 2.4.0-rc.1** para DSH **0.2.2-rc.5**. Não instalar no SIG-DSHA build357 com DSH rc.1. Os patches de presets são aplicados antes dos toggles. O contrato do Loader, a composição efetiva e os testes no Android são verificações distintas. Consulte [decisões de compatibilidade](docs/UNIVERSAL-LAB.md).
 
@@ -13,6 +13,7 @@ Plugin modular para o DeepSeek Harness (DSH), com oito componentes independentes
 - **Seletor de compactação** (`compaction-selector`): em **Configurações → Compactação**, escolha diretamente o modelo principal e, se desejar, a reserva para resumir o histórico. O modelo da sessão continua sendo a última alternativa. Os dois painéis usam o slider do Thinking Provider quando ligado e o seletor padrão do composer quando desligado, sem escrever na escolha do chat.
 - **Archive Manager** (`archive-manager`): catálogo e operações sobre sessões arquivadas, lixeira e cofre. Desligado por padrão. A proteção do cofre continua valendo para a exclusão pelo Mobile mesmo com esse painel desativado.
 - **Mobile** (`mobile`): interface adaptativa em inglês, exclusão com retenção física em `.sessions-trash` (recuperação manual no Host, não pelo Archive) e transferência de arquivos. Habilitado por preferência inicial. Aguarda inventário confiável e não deve operar junto com `dsh-web-mobile`. A integração nativa é opcional; abrir a página no celular não implica que o servidor rode no Android.
+- **Spig STT** (`stt`): microfone no composer que transcreve ao vivo. O áudio sai do aparelho em uso direto para o provedor (Deepgram, AssemblyAI, ElevenLabs, xAI, Muse, Alibaba ou Gemini); o host só guarda as API keys. Um servidor Nemotron local também serve, com rascunhos e texto final refinado; nesse caso o áudio passa pelo host. Fora do localhost, exige abrir o DSH por HTTPS. Detalhes em [STT-DESIGN.md](docs/STT-DESIGN.md).
 - **General Configs** (`general-configs`, engrenagem desativada por padrão): utilidades gerais no PC — **Sidebar Bottom** (engrenagem de configurações substituindo `... More`). A compactação é configurada no componente **Seletor de compactação**.
 
 > **Nota:** a inicialização supervisionada do Windows (porta 3080 sem login) e o botão de Restart da barra lateral foram movidos para o plugin `spig-dsh-supervisor`. Instale-o separadamente para essas funções.

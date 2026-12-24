@@ -94,7 +94,7 @@ spig-dsh-toolkit/
 
 ### Lista única em Plugins → Installed
 
-O registro contém oito IDs: `subscriptions`, `thinking-provider`, `session-search`, `general-configs`, `subagent-selection`, `archive-manager`, `compaction-selector` e `mobile`. O host principal conserva apenas persistência, estado e RPC de controle. Com todos desligados, a ponte de presets só encaminha ao DSH; nenhum seletor, índice de busca, engrenagem ou adaptador do Toolkit precisa ficar ativo.
+O registro contém nove IDs: `subscriptions`, `thinking-provider`, `session-search`, `general-configs`, `subagent-selection`, `archive-manager`, `compaction-selector`, `mobile` e `stt`. O host principal conserva apenas persistência, estado e RPC de controle. Com todos desligados, a ponte de presets só encaminha ao DSH; nenhum seletor, índice de busca, engrenagem ou adaptador do Toolkit precisa ficar ativo.
 
 O DSH também desenha as entradas do Loader na página Installed. Há apenas uma entrada do Toolkit, a do orquestrador; o provedor de busca não é mais uma entrada do pacote. Na página saudável, com a lista de controles disponível, uma regra local oculta apenas a linha redundante. Mudanças no formato do DSH, estados de falha ou diagnósticos deixam a seção nativa visível para recuperação. Nenhuma regra é aplicada a outro pacote.
 
@@ -134,6 +134,10 @@ Detalhes de design em [docs/SUBAGENT-MODEL-DESIGN.md](SUBAGENT-MODEL-DESIGN.md).
 - **RPC restrita ao owner (`rpc.js`)**: registra as rotas Fetch exatas `POST /api/spig-subagent.get` e `POST /api/spig-subagent.set`, re-admitindo a requisição para exigir `peer === connection.browserPeer` e `principal.kind === "owner"` (sem ferramenta model-facing e sem interceptar `/api`).
 - **Overlay de presets (`subagent-presets.patch.yml` + `scripts/subagent-presets.mjs`)**: como o DSH aplica overrides apenas em declarações completas de preset, `scripts/subagent-presets.mjs` gera o patch dos presets `standard`, `ptc` e `cordis` a partir do `@deepseek-ai/dsh-web-app` instalado (nunca editar manualmente), isolando `subagents` apenas no subgrupo `spig-subagent-routing` com `spig-dsh-toolkit/subagent-routing` (`bridge.js`), `tool-subagent`, `tool-subagent-fork` e `workflow-ptc`. A ponte delega ao serviço nativo quando o seletor não está montado.
 - **Client (`src/client/toolkit-client.js` + `src/client/subagent-selection-client.js`)**: o orquestrador instancia a factory do `thinking-provider` uma única vez, compartilha o componente `Slider` (`placement: "in-flow"`) e `mountSelectorLocale(ctx)` na aba **Settings → Seleção de subagentes**, evita registro duplicado de locale com `sharedLocale` quando o componente opcional `thinking-provider` monta o slider no composer, e lê o catálogo vivo do chat em modo somente-leitura (`directoryFor(sessionId)` / fallback `remote.session.modelCatalog()`).
+
+## Spig STT — ditado ao vivo (9º componente)
+
+O componente `stt` põe um microfone no composer e uma aba **Spig STT** nas configurações. O navegador captura o áudio e fala direto com o provedor; o host guarda as chaves no cofre do DSH e emite a credencial de cada conexão. Decisões e limites em [STT-DESIGN.md](STT-DESIGN.md).
 
 ## Mobile — UI mobile, compressão, deleção e transferência (8º componente)
 

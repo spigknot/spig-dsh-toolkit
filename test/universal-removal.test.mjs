@@ -1,4 +1,4 @@
-// A7/A9 · T6 — physical removal of each of the 8 components must not require
+// A7/A9 · T6 — physical removal of each of the 9 components must not require
 // changes in its siblings. Revised proof (no production changes):
 //  - disposable base tree under TEMP with its OWN dependencies installed
 //    once (`pnpm install --offline --frozen-lockfile --ignore-scripts`);
@@ -27,7 +27,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ORDER = [
   'subscriptions', 'thinking-provider', 'session-search', 'general-configs',
-  'subagent-selection', 'archive-manager', 'compaction-selector', 'mobile',
+  'subagent-selection', 'archive-manager', 'compaction-selector', 'mobile', 'stt',
 ];
 
 // Physical unit of each component: host wrapper + subtree + owned client
@@ -66,6 +66,10 @@ const UNITS = {
   mobile: [
     'src/components/mobile.js', 'src/components/mobile',
     'src/client/mobile-client.js', 'src/client/mobile',
+  ],
+  stt: [
+    'src/components/stt.js', 'src/components/stt',
+    'src/client/stt-client.js', 'src/client/stt',
   ],
 };
 const CORE_CLIENT_FILES = new Set([

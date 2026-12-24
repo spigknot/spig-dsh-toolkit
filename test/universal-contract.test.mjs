@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 
 test('a cold component registry exposes each real descriptor, including Thinking', async () => {
   const { DEFAULT_COMPONENTS } = await import('../src/components/index.js');
-  assert.equal(DEFAULT_COMPONENTS.length, 8);
+  assert.equal(DEFAULT_COMPONENTS.length, 9);
   for (const component of DEFAULT_COMPONENTS) {
     const mod = await import(`../src/components/${component.id}.js`);
     assert.ok(Object.values(mod).includes(component), `${component.id} did not load its own descriptor`);
