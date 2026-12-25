@@ -13,6 +13,7 @@
  */
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -105,7 +106,9 @@ async function applyWith(t, providers, failRoutes, options) {
   const fake = fakeCtx(failRoutes, options);
   t.after(async () => {
     await fake.dispose();
-    rmSync(home, { recursive: true, force: true });
+    // The lifecycle journal appends in the background. Retry asynchronously so a
+    // late write can finish: a synchronous removal would block it (Windows).
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
   });
   apply(fake.ctx, { providers });
   return fake;
