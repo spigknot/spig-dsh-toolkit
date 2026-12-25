@@ -2,7 +2,7 @@
 
 Plugin modular para o DeepSeek Harness (DSH), com nove componentes independentes em **Plugins → Installed → Spig Toolkit**.
 
-> **Candidato de laboratório 2.4.0-rc.1** para DSH **0.2.2-rc.5**. Não instalar no SIG-DSHA build357 com DSH rc.1. Os patches de presets são aplicados antes dos toggles. O contrato do Loader, a composição efetiva e os testes no Android são verificações distintas. Consulte [decisões de compatibilidade](docs/UNIVERSAL-LAB.md).
+> **Candidato de laboratório 2.4.0-rc.2** para DSH **0.2.2-rc.5**. Não instalar no SIG-DSHA build357 com DSH rc.1. Os patches de presets são aplicados antes dos toggles. O contrato do Loader, a composição efetiva e os testes no Android são verificações distintas. Consulte [decisões de compatibilidade](docs/UNIVERSAL-LAB.md).
 
 ## Componentes incluídos
 
