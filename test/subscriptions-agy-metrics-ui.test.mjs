@@ -229,6 +229,27 @@ test('AgyMetricsPanel isolates Antigravity from Codex/Claude/Muse and renders ca
 	assert.ok(museText.includes('333'));
 });
 
+test('HTTP provider cards show cache lost by cause with tokens and times; Antigravity does not', () => {
+	const today = new Date().toISOString().slice(0, 10);
+	const row = (provider, extra) => ({ date: today, provider, fast: false, transport: provider === 'antigravity' ? 'acp' : 'http', requests: 2, measured: 2, inputTokens: 1, outputTokens: 1, ...extra });
+	const snapshot = { paused: false, storageError: false, days: [
+		row('claude', { cacheLostPause: 3, cacheLostPauseTokens: 7654, cacheLostEffort: 1, cacheLostEffortTokens: 321 }),
+		row('codex', {}),
+		row('antigravity', {}),
+	] };
+	const nodesFor = (provider) => nodesOf(loadMetricsComponent({ states: [true, snapshot, false, false, '', 'today', 'all', false] }).Comp({ provider, rpc: {}, t: (k) => k }));
+	const cell = (nodes, label) => { const tr = nodes.find((n) => n.tag === 'tr' && textOf(n).startsWith(label)); return tr && textOf(tr).slice(label.length); };
+	const claude = nodesFor('claude');
+	assert.match(cell(claude, 'providerMetricsLostPause'), /^7[.,]?654 \(3×\)$/u);
+	assert.equal(cell(claude, 'providerMetricsLostEffort'), '321 (1×)');
+	assert.equal(cell(claude, 'providerMetricsLostModel'), '0');
+	assert.equal(cell(claude, 'providerMetricsLostOther'), '0');
+	assert.ok(claude.some((n) => textOf(n) === 'providerMetricsLostHint'));
+	assert.equal(cell(nodesFor('codex'), 'providerMetricsLostPause'), '0');
+	assert.equal(nodesFor('antigravity').some((n) => textOf(n).startsWith('providerMetricsLost')), false);
+	for (const key of ['Pause', 'Model', 'Effort', 'Other', 'Hint']) assert.equal([...client.matchAll(new RegExp(`providerMetricsLost${key}: "`, 'gu'))].length, 2, key);
+});
+
 test('SubscriptionsSection renders AgyMetricsPanel inside antigravity, codex, claude, and muse', () => {
 	assert.match(client, /id === "antigravity" &&[^;]*\(AgyMetricsPanel,/u);
 	assert.match(client, /id === "codex" \|\| id === "claude" \|\| id === "muse"[^;]*\(AgyMetricsPanel,/u);

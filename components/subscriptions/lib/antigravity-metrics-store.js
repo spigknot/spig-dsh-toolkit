@@ -14,6 +14,44 @@ const PROVIDER_TRANSPORTS = {
   muse: new Set(['http']),
 };
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** Cause of a lost prompt cache -> its daily counter; tokens add the `Tokens` suffix. */
+const CACHE_LOSS_FIELDS = new Map([
+  ['pause', 'cacheLostPause'],
+  ['model', 'cacheLostModel'],
+  ['effort', 'cacheLostEffort'],
+  ['other', 'cacheLostOther'],
+]);
+const CACHE_LOSS_COUNTERS = [...CACHE_LOSS_FIELDS.values()].flatMap((field) => [field, `${field}Tokens`]);
+/** Providers drop an idle prompt cache after about five minutes by default. */
+const CACHE_IDLE_MS = 5 * 60_000;
+/** Smaller prompts are cheap to resend and often below the provider's cache minimum. */
+const CACHE_LOSS_MIN_TOKENS = 20_000;
+const CACHE_STATE_LIMIT = 256;
+/** Last request per provider and session. In memory only: it holds session ids. */
+const sharedCacheState = new Map();
+
+/**
+ * Compares a request with the previous one of the same session. A loss means
+ * the prompt did not shrink (a shorter one is a compaction or rewind) and less
+ * than half of the previous prompt came from the cache.
+ */
+function noteCacheUse(state, { provider, options, usage, at }) {
+  if (options?.sessionId === undefined) return undefined;
+  const total = usage.inputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
+  const next = { at, total, model: String(options.model ?? ''), effort: String(options.reasoningEffort ?? '') };
+  const key = `${provider}|${options.sessionId}`;
+  const last = state.get(key);
+  state.delete(key); // Re-insert, so the map stays ordered by last use.
+  state.set(key, next);
+  if (state.size > CACHE_STATE_LIMIT) state.delete(state.keys().next().value);
+  if (!last || usage.cacheReadTokens === undefined || last.total < CACHE_LOSS_MIN_TOKENS
+    || total < last.total || usage.cacheReadTokens >= last.total / 2) return undefined;
+  // After a long wait the cache is gone whatever else changed.
+  const cause = at - last.at > CACHE_IDLE_MS ? 'pause'
+    : next.model !== last.model ? 'model'
+      : next.effort !== last.effort ? 'effort' : 'other';
+  return { cause, tokens: last.total - usage.cacheReadTokens };
+}
 
 function resolveProviderAndTransport(rawProvider, rawTransport) {
   const provider = rawProvider === undefined ? 'antigravity' : rawProvider;
@@ -73,6 +111,7 @@ function sanitizeDay(raw) {
     rereads: toNonNegInt(r.rereads),
     durationMs: toNonNegInt(r.durationMs),
     delegated: toNonNegInt(r.delegated),
+    ...Object.fromEntries(CACHE_LOSS_COUNTERS.map((field) => [field, toNonNegInt(r[field])])),
   };
 }
 
@@ -251,6 +290,7 @@ export function createAgyMetricsStore({ file, now = Date.now }) {
           rereads: 0,
           durationMs: 0,
           delegated: 0,
+          ...Object.fromEntries(CACHE_LOSS_COUNTERS.map((field) => [field, 0])),
         };
         buckets.set(key, day);
       }
@@ -270,6 +310,13 @@ export function createAgyMetricsStore({ file, now = Date.now }) {
       day.durationMs += toNonNegInt(s.durationMs);
       if (s.delegated === true) {
         day.delegated += 1;
+      }
+      const loss = /** @type {Record<string, unknown> | undefined} */ (s.cacheLoss);
+      const lossField = CACHE_LOSS_FIELDS.get(loss?.cause);
+      const lostTokens = toNonNegInt(loss?.tokens);
+      if (lossField && lostTokens > 0) {
+        day[lossField] += 1;
+        day[`${lossField}Tokens`] += lostTokens;
       }
 
       pruneDays();
@@ -323,11 +370,12 @@ export function createAgyMetricsStore({ file, now = Date.now }) {
  * @param {import('./antigravity-metrics-store.d.ts').ObserveProviderMetricsOptions} config
  * @returns {AsyncGenerator<T>}
  */
-export async function* observeProviderMetrics(stream, { sink, provider, options, delegated = false, startedAt = performance.now() }) {
+export async function* observeProviderMetrics(stream, { sink, provider, options, delegated = false, startedAt = performance.now(), cacheState = sharedCacheState, now = Date.now }) {
   if (typeof sink !== 'function' || options?.purpose !== undefined) {
     yield* stream;
     return;
   }
+  const requestedAt = now() - (performance.now() - startedAt);
   let usage;
   let succeeded = false;
   let recorded = false;
@@ -369,6 +417,14 @@ export async function* observeProviderMetrics(stream, { sink, provider, options,
           if (provider === 'claude' || count(usage.cacheWriteTokens)) {
             sample.cacheWriteTokens = count(usage.cacheWriteTokens) ? /** @type {number} */ (usage.cacheWriteTokens) : 0;
           }
+          const known = (n) => count(n) ? n : undefined;
+          const cacheLoss = noteCacheUse(cacheState, {
+            provider,
+            options,
+            at: requestedAt,
+            usage: { inputTokens: usage.inputTokens, cacheReadTokens: known(usage.cacheReadTokens), cacheWriteTokens: known(usage.cacheWriteTokens) },
+          });
+          if (cacheLoss) sample.cacheLoss = cacheLoss;
         }
         void Promise.resolve(sink(sample)).catch(() => {});
       } catch {

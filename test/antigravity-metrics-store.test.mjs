@@ -5,6 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { createAgyMetricsStore, observeProviderMetrics } from '../components/subscriptions/lib/antigravity-metrics-store.js';
 
+const NO_CACHE_LOSS = {
+  cacheLostPause: 0, cacheLostPauseTokens: 0, cacheLostModel: 0, cacheLostModelTokens: 0,
+  cacheLostEffort: 0, cacheLostEffortTokens: 0, cacheLostOther: 0, cacheLostOtherTokens: 0,
+};
+
 describe('antigravity-metrics-store', () => {
   let tempDir;
 
@@ -102,6 +107,7 @@ describe('antigravity-metrics-store', () => {
       rereads: 1,
       durationMs: 1000,
       delegated: 1,
+      ...NO_CACHE_LOSS,
     });
 
     const cliBucket = snap.days.find((d) => d.transport === 'cli' && d.fast === true);
@@ -122,6 +128,7 @@ describe('antigravity-metrics-store', () => {
       rereads: 0,
       durationMs: 120,
       delegated: 0,
+      ...NO_CACHE_LOSS,
     });
 
     const reloaded = createAgyMetricsStore({ file, now: () => nowMs });
@@ -388,6 +395,7 @@ describe('antigravity-metrics-store', () => {
       rereads: 0,
       durationMs: 620,
       delegated: 1,
+      ...NO_CACHE_LOSS,
     });
     const codex = reloaded.days.find((d) => d.provider === 'codex');
     assert.equal(codex.fast, false);
@@ -468,5 +476,85 @@ describe('antigravity-metrics-store', () => {
       seen.push(chunk);
     }
     assert.equal(seen.length, 2);
+  });
+
+  it('detects cache lost between two requests of a session and names one cause, keeping the session in memory only', async () => {
+    const MIN = 60_000;
+    let clock = Date.UTC(2026, 11, 24, 12, 0, 0);
+    const cacheState = new Map();
+    const run = async (request, usage, after = MIN) => {
+      clock += after;
+      const samples = [];
+      async function* stream() {
+        if (usage) yield { type: 'usage', usage: { outputTokens: 1, ...usage } };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+      }
+      const { provider = 'claude', ...options } = request;
+      for await (const _ of observeProviderMetrics(stream(), { sink: (x) => samples.push(x), provider, options, cacheState, now: () => clock })) {}
+      return samples[0]?.cacheLoss;
+    };
+    const base = { sessionId: 'secret-session', model: 'opus', reasoningEffort: 'high' };
+    const warm = { inputTokens: 10, cacheReadTokens: 99_990, cacheWriteTokens: 0 };
+    const cold = { inputTokens: 10, cacheReadTokens: 17_000, cacheWriteTokens: 90_000 };
+
+    assert.equal(await run(base, cold), undefined, 'the first request has nothing to lose');
+    assert.equal(await run(base, { inputTokens: 5, cacheReadTokens: 107_000, cacheWriteTokens: 500 }), undefined, 'a cache hit is not a loss');
+    const total = 107_505;
+    const lossOf = async (request, after) => {
+      await run(base, { inputTokens: 5, cacheReadTokens: 107_000, cacheWriteTokens: 500 }, 1);
+      return run(request, { inputTokens: 5, cacheReadTokens: 17_000, cacheWriteTokens: 91_000 }, after);
+    };
+    const tokens = total - 17_000;
+    assert.deepEqual(await lossOf(base, 6 * MIN), { cause: 'pause', tokens });
+    cacheState.clear();
+    assert.deepEqual(await lossOf({ ...base, reasoningEffort: 'low' }), { cause: 'effort', tokens });
+    cacheState.clear();
+    assert.deepEqual(await lossOf({ ...base, model: 'sonnet' }), { cause: 'model', tokens });
+    cacheState.clear();
+    assert.deepEqual(await lossOf(base), { cause: 'other', tokens });
+    cacheState.clear();
+    // The cache would be gone after the wait anyway, so the wait is the cause.
+    assert.deepEqual(await lossOf({ ...base, reasoningEffort: 'low' }, 6 * MIN), { cause: 'pause', tokens });
+
+    cacheState.clear();
+    await run(base, warm);
+    assert.equal(await run(base, { inputTokens: 30_000, cacheReadTokens: 0 }), undefined, 'a shorter prompt is a compaction, not a loss');
+    cacheState.clear();
+    await run(base, { inputTokens: 9_000 });
+    assert.equal(await run(base, { inputTokens: 9_500, cacheReadTokens: 0 }), undefined, 'small prompts are ignored');
+    cacheState.clear();
+    await run(base, warm);
+    assert.equal(await run(base, { inputTokens: 100_100 }), undefined, 'an unreported cache count is unknown, not zero');
+    cacheState.clear();
+    await run(base, warm);
+    assert.equal(await run({ ...base, sessionId: 'another' }, cold), undefined, 'sessions are independent');
+    assert.equal(await run({ ...base, provider: 'codex' }, cold), undefined, 'providers are independent');
+    assert.equal(await run({ ...base, purpose: 'title' }, cold), undefined);
+    assert.equal(cacheState.size, 3, 'auxiliary requests leave no state');
+    assert.equal(await run({ model: 'opus' }, cold), undefined, 'no session, no comparison');
+    assert.equal(cacheState.size, 3);
+    for (let i = 0; i < 600; i += 1) await run({ ...base, sessionId: `s${i}` }, warm, 1);
+    assert.ok(cacheState.size <= 256, 'memory is bounded');
+  });
+
+  it('aggregates cache losses by cause, ignores invalid ones and stores no session data', async () => {
+    const file = makeTempFile('cache-loss');
+    const nowMs = Date.UTC(2026, 11, 24, 12, 0, 0);
+    const store = createAgyMetricsStore({ file, now: () => nowMs });
+    const sample = (cacheLoss, provider = 'claude') => store.record({ provider, transport: 'http', inputTokens: 1, outputTokens: 1, cacheLoss });
+    sample({ cause: 'pause', tokens: 400_000 });
+    sample({ cause: 'pause', tokens: 100_000 });
+    sample({ cause: 'effort', tokens: 7, sessionId: 'secret' });
+    sample({ cause: 'secret-cause', tokens: 9 });
+    sample({ cause: '__proto__', tokens: 9 });
+    sample({ cause: 'model', tokens: Number.NaN });
+    sample('pause');
+    await store.flush();
+    const [day] = createAgyMetricsStore({ file, now: () => nowMs }).snapshot().days;
+    assert.equal(day.requests, 7);
+    assert.deepEqual(Object.fromEntries(Object.keys(NO_CACHE_LOSS).map((k) => [k, day[k]])), {
+      ...NO_CACHE_LOSS, cacheLostPause: 2, cacheLostPauseTokens: 500_000, cacheLostEffort: 1, cacheLostEffortTokens: 7,
+    });
+    assert.equal(fs.readFileSync(file, 'utf8').includes('secret'), false);
   });
 });

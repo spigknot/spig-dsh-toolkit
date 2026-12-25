@@ -1,6 +1,8 @@
 export type MetricsProviderId = 'antigravity' | 'codex' | 'claude' | 'muse';
 export type MetricsTransport = 'acp' | 'cli' | 'http';
 
+export type CacheLossCause = 'pause' | 'model' | 'effort' | 'other';
+
 export interface AgyMetricsSample {
   /** Defaults to `'antigravity'` when omitted. */
   provider?: MetricsProviderId;
@@ -16,6 +18,8 @@ export interface AgyMetricsSample {
   rereads?: number;
   durationMs?: number;
   delegated?: boolean;
+  /** Previously cached prompt tokens this request had to process again. */
+  cacheLoss?: { cause: CacheLossCause; tokens: number };
 }
 
 export interface AgyMetricsDay {
@@ -35,6 +39,14 @@ export interface AgyMetricsDay {
   rereads: number;
   durationMs: number;
   delegated: number;
+  cacheLostPause: number;
+  cacheLostPauseTokens: number;
+  cacheLostModel: number;
+  cacheLostModelTokens: number;
+  cacheLostEffort: number;
+  cacheLostEffortTokens: number;
+  cacheLostOther: number;
+  cacheLostOtherTokens: number;
 }
 
 export interface AgyMetricsSnapshot {
@@ -59,9 +71,12 @@ export interface CreateAgyMetricsStoreOptions {
 export interface ObserveProviderMetricsOptions {
   sink?: (sample: AgyMetricsSample) => void;
   provider: Exclude<MetricsProviderId, 'antigravity'>;
-  options?: { purpose?: unknown; signal?: AbortSignal };
+  options?: { purpose?: unknown; signal?: AbortSignal; sessionId?: unknown; model?: unknown; reasoningEffort?: unknown };
   delegated?: boolean;
   startedAt?: number;
+  /** Test seam; the default is shared by the process and never persisted. */
+  cacheState?: Map<string, unknown>;
+  now?: () => number;
 }
 
 export function createAgyMetricsStore(options: CreateAgyMetricsStoreOptions): AgyMetricsStore;
