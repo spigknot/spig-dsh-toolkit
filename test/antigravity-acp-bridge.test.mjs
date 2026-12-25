@@ -509,44 +509,86 @@ async function refusing(t, extra = {}) {
 }
 const stuck = [ask('review the diff'), call('c1'), result('c1', 'clean output'), call('c2'), result('c2', 'diff with BLOCKED text')];
 
-test('after a content refusal the same session continues without its earlier tool outputs, also after a restart', async t => {
+const blocksOf = (chunks) => chunks.filter((c) => c.type === 'block-end').map((c) => c.block);
+const textOf = (chunks) => blocksOf(chunks).filter((x) => x.type === 'text').map((x) => x.text).join('');
+const MIN = 60_000;
+
+test('a content refusal resumes by itself in the same answer without the earlier tool outputs, and says so', async t => {
 	const f = await refusing(t);
 	let transport = f.make();
-	await assert.rejects(f.run(transport, stuck), (error) => {
-		assert.equal(error.code, 'ANTIGRAVITY_CLI', 'not retried by DSH: agy already did');
-		assert.equal(error.status, 429);
-		assert.match(error.message, /RESOURCE_EXHAUSTED/u);
-		assert.match(error.message, /[Ss]end another message/u);
-		return true;
-	});
-	const next = [...stuck, ask('continue')];
-	await f.run(transport, next);
-	const prompt = f.prompts.at(-1);
+	const chunks = await f.run(transport, stuck);
+	assert.equal(f.prompts.length, 2, 'one refused prompt, one automatic resend');
+	const prompt = f.prompts[1];
 	assert.ok(!prompt.includes('BLOCKED') && !prompt.includes('clean output'));
 	assert.equal(prompt.split('Output withheld').length - 1, 2);
-	for (const kept of ['review the diff', 'c1.txt', 'c2.txt', 'continue']) assert.ok(prompt.includes(kept), kept);
+	for (const kept of ['review the diff', 'c1.txt', 'c2.txt']) assert.ok(prompt.includes(kept), kept);
+	assert.match(textOf(chunks), /^\[Antigravity: [^\]]*tool outputs[^\]]*\]\n\ndone$/u);
+	assert.equal(chunks.filter((c) => c.type === 'finish').length, 1);
+	const starts = chunks.filter((c) => c.type === 'block-start').map((c) => c.index);
+	assert.deepEqual(starts, starts.map((_, i) => i), 'block indexes stay consecutive');
+
+	// DSH stores the notice as part of the answer; the live session must still match it.
+	const next = [...stuck, { role: 'assistant', content: blocksOf(chunks) }, ask('thanks')];
+	const plain = await f.run(transport, next);
+	assert.equal(textOf(plain), 'done', 'the notice appears only once');
+	assert.ok(!f.prompts[2].includes('review the diff'), 'the resumed session continues incrementally');
 
 	// The history in DSH still holds the text, so a rebuild must keep it out.
 	await transport.disposeAll();
 	transport = f.make();
 	const later = [...next, said('done'), ask('read again'), call('c3'), result('c3', 'fresh output')];
-	await f.run(transport, later);
+	assert.equal(textOf(await f.run(transport, later)), 'done');
 	assert.ok(!f.prompts.at(-1).includes('BLOCKED'));
 	assert.ok(f.prompts.at(-1).includes('fresh output'), 'results after the refusal are delivered');
-	assert.equal(f.prompts.length, 3);
+	assert.equal(f.prompts.length, 4);
 	assert.ok(f.warnings.every((m) => !m.includes('BLOCKED') && !m.includes('diff with')));
 });
 
-test('a second refusal moves the cut forward; with nothing left to withhold it asks for a new session', async t => {
+test('a second refusal in a row stops, while one that comes later resumes again', async t => {
 	const f = await refusing(t);
 	const transport = f.make();
-	await assert.rejects(f.run(transport, stuck), /[Ss]end another message/u);
-	const again = [...stuck, ask('continue'), call('c3'), result('c3', 'BLOCKED again')];
-	await assert.rejects(f.run(transport, again), /[Ss]end another message/u);
-	await f.run(transport, [...again, ask('continue')]);
-	assert.ok(!f.prompts.at(-1).includes('BLOCKED'));
-	await assert.rejects(f.run(transport, [...again, ask('explain BLOCKED')]), /already left out[\s\S]*new session/u);
-	await assert.rejects(f.run(f.make(), [ask('BLOCKED')], { sessionId: 'no-tools' }), /new session/u);
+	// The resend is refused too: the text is not in a tool output.
+	await assert.rejects(f.run(transport, [ask('explain BLOCKED'), ...stuck.slice(1)]), (error) => {
+		assert.equal(error.code, 'ANTIGRAVITY_CLI', 'not retried by DSH: agy already did');
+		assert.equal(error.status, 429);
+		assert.match(error.message, /RESOURCE_EXHAUSTED[\s\S]*already left out[\s\S]*new session/u);
+		return true;
+	});
+	assert.equal(f.prompts.length, 2, 'no third attempt');
+	await assert.rejects(f.run(transport, [ask('BLOCKED')], { sessionId: 'no-tools' }), /new session/u);
+	assert.equal(f.prompts.length, 3, 'nothing to leave out, nothing to resend');
+
+	const g = await refusing(t);
+	const other = g.make();
+	await g.run(other, stuck);
+	const again = [...stuck, said('ok'), ask('go on'), call('c3'), result('c3', 'BLOCKED again')];
+	assert.match(textOf(await g.run(other, again)), /done$/u, 'the session worked in between, so it resumes again');
+	assert.equal(g.prompts.length, 4);
+});
+
+test('a refusal loop stops after three automatic resumes in 30 minutes; an hour later it resumes again', async t => {
+	let clock = Date.UTC(2026, 11, 25, 12);
+	const f = await refusing(t, { now: () => clock });
+	const transport = f.make();
+	const history = [ask('review')];
+	const step = (n) => { history.push(call(`x${n}`), result(`x${n}`, 'BLOCKED')); return f.run(transport, [...history]); };
+	for (let n = 0; n < 3; n += 1) { await step(n); clock += 3 * MIN; }
+	const sent = f.prompts.length;
+	await assert.rejects(step(3), /3 times[\s\S]*[Ss]end another message/u);
+	assert.equal(f.prompts.length, sent + 1, 'no automatic resend at the limit');
+	history.push(ask('continue'));
+	assert.equal(textOf(await f.run(transport, [...history])), 'done', 'a manual message still recovers');
+	clock += 60 * MIN;
+	assert.match(textOf(await step(4)), /^\[Antigravity: [\s\S]*done$/u);
+	// Another session has its own count.
+	assert.match(textOf(await f.run(transport, stuck, { sessionId: 'other' })), /done$/u);
+});
+
+test('cancelling during the refusal check does not resend', async t => {
+	const abort = new AbortController();
+	const f = await refusing(t, { quotaExhausted: async () => { abort.abort(); return false; } });
+	await assert.rejects(f.run(f.make(), stuck, { signal: abort.signal }), { code: 'ABORTED' });
+	assert.equal(f.prompts.length, 1);
 });
 
 test('a refusal with the quota used up keeps the tool outputs', async t => {
@@ -556,14 +598,14 @@ test('a refusal with the quota used up keeps the tool outputs', async t => {
 	await assert.rejects(f.run(transport, stuck), /quota is used up/u);
 	await assert.rejects(f.run(transport, [...stuck, ask('continue')]), /quota is used up/u);
 	assert.ok(f.prompts.at(-1).includes('clean output'));
+	assert.equal(f.prompts.length, 2, 'no automatic resend without quota');
 	assert.deepEqual(models, ['gemini-4-neon', 'gemini-4-neon']);
 });
 
 test('a failed quota check still recovers, and other failures never withhold anything', async t => {
 	const f = await refusing(t, { quotaExhausted: async () => { throw new Error('offline'); } });
 	const transport = f.make();
-	await assert.rejects(f.run(transport, stuck));
-	await f.run(transport, [...stuck, ask('continue')]);
+	await f.run(transport, stuck);
 	assert.ok(!f.prompts.at(-1).includes('BLOCKED'));
 
 	const g = await fixture(t);
@@ -579,8 +621,9 @@ test('compacting the refused span lifts the cut, and archives never hold withhel
 	const f = await refusing(t, { limitBytes: 9_000 });
 	const transport = f.make();
 	const long = [ask('old'), call('c0'), result('c0', 'filler '.repeat(300)), said('older answer '.repeat(900)), ...stuck];
-	await assert.rejects(f.run(transport, long));
+	await f.run(transport, long);
 	const before = new Set(await fs.readdir(f.root, { recursive: true }));
+	await transport.closeLive();
 	await f.run(transport, [...long, ask('continue')]);
 	const archives = (await fs.readdir(f.root, { recursive: true })).filter((name) => /agy-(?:context|tool-results)-/u.test(name) && !before.has(name));
 	assert.ok(archives.length > 0, 'the fixture must page');

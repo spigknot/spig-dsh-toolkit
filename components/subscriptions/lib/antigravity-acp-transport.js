@@ -196,6 +196,11 @@ const digest = value => createHash('sha256').update(JSON.stringify(value)).diges
 // and DSH history keeps it, so every rebuild would be refused again.
 const WITHHELD_OUTPUT = '[Output withheld: Google refused a request that contained it. Run the tool again only if you still need it, with a narrower target.]';
 const WITHHELD_LIMIT = 256;
+// A refusal normally resumes within the same answer. The model can fetch the
+// refused text again and each round takes minutes, so a loop has to end.
+const AUTO_RESUME_LIMIT = 3;
+const AUTO_RESUME_WINDOW_MS = 30 * 60_000;
+const RESUMED_NOTICE = '[Antigravity: Google refused this request, so earlier tool outputs were left out and it was sent again.]\n\n';
 function lastResultId(message) {
   if (message?.role === 'tool') return message.toolCallId ?? message.source?.callId;
   return Array.isArray(message?.content) ? message.content.findLast(b => b?.type === 'tool-result')?.toolCallId : undefined;
@@ -331,7 +336,7 @@ export function createAcpTransport({
   onBudget = noopBudget, onMetrics, fallback, idleTimeoutMs = 10 * 60_000,
   startupTimeoutMs, turnTimeoutMs, maxProcesses = 8, limitBytes = AGY_TEXT_LIMITS.acp,
   resolveAttachments, resolveHostPathMapper, resolveImages, hostSupportsImageOffload, requiredImageOffloadCount,
-  imageLimit = ACP_IMAGE_LIMIT, imageBudgetBytes = ACP_REQUEST_IMAGE_BUDGET, quotaExhausted,
+  imageLimit = ACP_IMAGE_LIMIT, imageBudgetBytes = ACP_REQUEST_IMAGE_BUDGET, quotaExhausted, now = Date.now,
 }) {
   measureAgyText('', 'acp', limitBytes);
   if (!path.isAbsolute(root)) throw new TypeError('ACP storage path must be absolute');
@@ -339,6 +344,7 @@ export function createAcpTransport({
   const live = new Map(), active = new Set(), cliRetries = new Map();
   // Session key -> id of the last tool result kept out after a content refusal.
   const withheld = new Map();
+  const autoResumes = new Map(); // Session key -> times of its recent automatic resumes.
   const requestKey = options => { try { return digest(splitPrompt(options).requests); } catch { return undefined; } };
   // Share the default transport only when no sink is configured. Never put a
   // caller-owned observer in the process-wide runAgy singleton.
@@ -386,10 +392,11 @@ export function createAcpTransport({
   }
   /**
    * After a content refusal, leave this session's tool outputs out from now on.
-   * @returns the error to surface, saying what the next message will do.
+   * @returns `resume: true` to send the request again now, or the error to
+   * surface, saying what the next message will do.
    */
-  async function refusalError(error, key, options) {
-    const fail = advice => new AgyCliError(`Antigravity refused this request after its own retries: ${error.refused} ${advice}`, error.code, { status: error.status });
+  async function handleRefusal(error, key, options, canResume) {
+    const fail = advice => ({ resume: false, error: new AgyCliError(`Antigravity refused this request after its own retries: ${error.refused} ${advice}`, error.code, { status: error.status }) });
     let exhausted;
     try { exhausted = await quotaExhausted?.(options.model); } catch { /* Unknown: recovery is still worth trying. */ }
     if (exhausted === true) return fail('Your Antigravity quota is used up. Wait for it to reset or use another model.');
@@ -401,8 +408,17 @@ export function createAcpTransport({
     withheld.set(key, id);
     if (withheld.size > WITHHELD_LIMIT) withheld.delete(withheld.keys().next().value);
     await save();
-    warn('Antigravity refused the conversation content; earlier tool outputs of this session will be left out from its next message.');
-    return fail(`${reason} Send another message to continue here: this session's earlier tool outputs will be left out, and the model can run tools again.`);
+    warn('Antigravity refused the conversation content; earlier tool outputs of this session are left out from now on.');
+    const recent = (autoResumes.get(key) ?? []).filter(at => now() - at < AUTO_RESUME_WINDOW_MS);
+    const looping = recent.length >= AUTO_RESUME_LIMIT;
+    if (canResume && !looping) {
+      autoResumes.delete(key);
+      autoResumes.set(key, [...recent, now()]);
+      if (autoResumes.size > WITHHELD_LIMIT) autoResumes.delete(autoResumes.keys().next().value);
+      return { resume: true };
+    }
+    const loop = looping ? ` This session already resumed by itself ${recent.length} times in the last 30 minutes, so it stopped.` : '';
+    return fail(`${reason}${loop} Send another message to continue here: this session's earlier tool outputs will be left out, and the model can run tools again.`);
   }
   function close(key) {
     const rec = live.get(key);
@@ -476,8 +492,9 @@ export function createAcpTransport({
     let emitted = false, committed = false, fallbackDecision, rec, broken, entry;
     let stage = 'binding-store';
     let visible = options.messages ?? [];
+    let attempts = 2, notice = '';
     try {
-      for (let attempt = 0; attempt < 2; attempt += 1) {
+      for (let attempt = 0; attempt < attempts; attempt += 1) {
         const forceRebuild = attempt > 0;
         const startedAt = Date.now();
         let retryAttempt = operation.retryAttempt;
@@ -636,7 +653,7 @@ export function createAcpTransport({
               if (generation === epoch && !stopped) {
                 const priorTurns = incremental && Number.isInteger(entry?.committedTurns) ? entry.committedTurns : 0;
                 map.set(key, {agySessionId:rec.agySessionId,model:options.model,workspaceDir,effort:options.reasoningEffort ?? null,bridgeKey,bridgeTag:bridge?.tag ?? null,
-                  syncedCount:(options.messages ?? []).length,lastFingerprint:fingerprint(options.messages ?? [],options.system),answerFingerprint:digest(text.join('') + calls),
+                  syncedCount:(options.messages ?? []).length,lastFingerprint:fingerprint(options.messages ?? [],options.system),answerFingerprint:digest(notice + text.join('') + calls),
                   committedTurns: priorTurns + acpTurnsSent, lastReplayAnswerDigest: createHash('sha256').update(lastRawAnswer.trim()).digest('hex')});
                 await save();
                 committed = true;
@@ -663,15 +680,28 @@ export function createAcpTransport({
                 }
               }
             }
+            if (notice && !emitted) {
+              yield { type: 'block-start', index: 0, blockType: 'text' };
+              yield { type: 'text-delta', index: 0, text: notice };
+              yield { type: 'block-end', index: 0, block: { type: 'text', text: notice } };
+            }
             emitted = true;
-            yield chunk;
+            yield notice && Number.isInteger(chunk.index) ? { ...chunk, index: chunk.index + 1 } : chunk;
           }
           if (!committed && !emitted) throw new AgyCliError('Antigravity ACP ended without output', 'ACP_TRANSPORT');
           break;
         } catch (error) {
           broken = error;
           if (options.signal?.aborted) throw new AgyCliError('Antigravity ACP request cancelled', 'ABORTED');
-          if (typeof error?.refused === 'string') throw await refusalError(error, key, options);
+          if (typeof error?.refused === 'string') {
+            const refusal = await handleRefusal(error, key, options, !emitted);
+            if (options.signal?.aborted) throw new AgyCliError('Antigravity ACP request cancelled', 'ABORTED');
+            if (!refusal.resume) throw refusal.error;
+            await close(key);
+            notice = RESUMED_NOTICE;
+            attempts += 1; // An earlier transport retry must not use up this resend.
+            continue;
+          }
           if (emitted || !FALLBACK_CODES.has(error?.code)) throw error;
           await close(key);
           const hasImages = messagesHaveRetainedImage(visible);
