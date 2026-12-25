@@ -21,7 +21,7 @@ const STUB_LLM_URL = 'data:text/javascript,' + encodeURIComponent([
 	'export const ReasoningEffortId = (id) => id;',
 	'export const isContextWindowExceededError = () => false;',
 	'export const isQuotaExceededError = () => false;',
-	'export const resolveRetryPolicy = (policy) => ({ ...policy });',
+	'export const resolveRetryPolicy = (policy) => ({ retryableCodes: ["SERVER"], ...policy });',
 	'export class LlmAdapter {}',
 	'export class LlmError extends Error { constructor(msg, code) { super(msg); this.code = code; } }',
 ].join('\n'));
@@ -141,8 +141,9 @@ test('bundled src/providers/rate-limit.ts matches standalone fail-fast quota wai
 	const bundled = new Function(
 		'resolveRetryPolicy', 'QUOTA_EXCEEDED_CODE', 'LlmError',
 		`${region}\nreturn { DEFAULT_RATE_LIMIT_MAX_WAIT_MS, DEFAULT_RATE_LIMIT_WAIT, DEFAULT_RETRY, resolveRateLimitWait, subscriptionRetryPolicy };`,
-	)((policy) => ({ ...policy }), 'QUOTA_EXCEEDED', Error);
+	)((policy) => ({ retryableCodes: ['SERVER'], ...policy }), 'QUOTA_EXCEEDED', Error);
 
+	assert.deepEqual(bundled.subscriptionRetryPolicy(bundled.DEFAULT_RETRY, bundled.DEFAULT_RATE_LIMIT_WAIT, 'contract').retryableCodes, ['SERVER', 'STREAM_CLOSED']);
 	assert.equal(bundled.DEFAULT_RATE_LIMIT_MAX_WAIT_MS, standaloneRateLimit.DEFAULT_RATE_LIMIT_MAX_WAIT_MS);
 	assert.equal(bundled.DEFAULT_RATE_LIMIT_MAX_WAIT_MS, 120_000);
 	assert.deepEqual({ ...bundled.DEFAULT_RATE_LIMIT_WAIT }, { ...standaloneRateLimit.DEFAULT_RATE_LIMIT_WAIT });

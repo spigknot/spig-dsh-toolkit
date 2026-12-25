@@ -677,6 +677,19 @@ test("quota waits fail fast by default: disclosed resets past 2 min end the turn
   assert.equal(patient.maxDelayMs, 21_600_000);
 });
 
+test("a response cut off mid-stream is retried like the other transient failures", async () => {
+  const { resolveRetryPolicy } = await import("@deepseek-ai/dsh-llm");
+  const policy = subscriptionRetryPolicy(DEFAULT_RETRY, DEFAULT_RATE_LIMIT_WAIT, "test");
+  const defaults = resolveRetryPolicy({ mode: "normal" }, "test").retryableCodes;
+  // DSH's own defaults stay, whatever they become; only the cut stream is added.
+  assert.deepEqual([...policy.retryableCodes].sort(), [...new Set([...defaults, "STREAM_CLOSED"])].sort());
+  assert.equal(new Set(policy.retryableCodes).size, policy.retryableCodes.length);
+  assert.equal(policy.maxRetries, 10, "a provider that always cuts the answer still ends the turn");
+  for (const code of ["QUOTA", "AUTH", "INVALID_REQUEST", "ABORTED", "CONTEXT_WINDOW_EXCEEDED"]) {
+    assert.ok(!policy.retryableCodes.includes(code), code);
+  }
+});
+
 test("generalApiVersion marker exposes the cleaned generation to the supervisor", async () => {
   const { generalConfigsComponent } = await import("../src/components/general-configs.js");
   assert.equal(generalConfigsComponent.hostPlugin.generalApiVersion, 2);

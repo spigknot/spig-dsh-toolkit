@@ -14,7 +14,7 @@ const STUB_LLM_URL = 'data:text/javascript,' + encodeURIComponent([
 	'export const QUOTA_EXCEEDED_CODE = "QUOTA_EXCEEDED";',
 	'export const ToolCallId = (id) => id;',
 	'export const ReasoningEffortId = (id) => id;',
-	'export const resolveRetryPolicy = (policy) => ({ ...policy });',
+	'export const resolveRetryPolicy = (policy) => ({ retryableCodes: ["SERVER"], ...policy });',
 	'export const isContextWindowExceededError = () => false;',
 	'export const isQuotaExceededError = () => false;',
 	'export class LlmAdapter {}',

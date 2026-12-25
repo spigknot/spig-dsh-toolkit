@@ -318,6 +318,16 @@ export function resolveRateLimitWait(config, path) {
     return Object.freeze({ wait, maxWaitMs });
 }
 /**
+ * Failures worth repeating: DSH's own defaults plus a response the provider cut
+ * off before its end. DSH offers that code but leaves it off, which ended the
+ * turn until someone typed "continue". Repeating is safe: a cut response is
+ * discarded and none of its tool calls ran.
+ */
+const RETRYABLE_CODES = Object.freeze([...new Set([
+    ...resolveRetryPolicy({ mode: 'normal' }, 'subscriptions retryPolicy').retryableCodes,
+    'STREAM_CLOSED',
+])]);
+/**
  * Resolve one route's retry policy, widening the delay ceiling to the
  * configured wait so a disclosed reset within it is accepted rather than
  * refused. A disclosed reset past the ceiling fails the turn immediately
@@ -341,6 +351,7 @@ export function subscriptionRetryPolicy(defaults, rateLimit, path) {
     return resolveRetryPolicy({
         mode: 'normal',
         maxRetries: defaults.maxRetries,
+        retryableCodes: [...RETRYABLE_CODES],
         backoff: {
             initialDelayMs: defaults.initialDelayMs,
             maxDelayMs,

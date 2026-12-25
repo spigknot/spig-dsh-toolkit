@@ -181,6 +181,12 @@ Divergências intencionais mantidas com comentário `TOOLKIT DIVERGENCE`:
   turno na hora com o horário de recuperação na mensagem, e o usuário troca de
   modelo/conta ou aguarda manualmente. Quem quiser o comportamento antigo
   define `rateLimit.maxWaitMs: 21600000` explícito no config do provider.
+- Resposta cortada (`STREAM_CLOSED`) repetida: a mesma `subscriptionRetryPolicy`
+  soma esse código aos padrões do DSH, que o oferece mas não o liga. Vale para
+  todas as rotas HTTP do componente (não para o Antigravity). Até 10 tentativas
+  seguidas por passo, com espera de 1 s a 2 min; a contagem zera a cada passo
+  concluído. A resposta parcial é descartada e nenhuma ferramenta dela roda, mas
+  a geração perdida pode consumir cota.
 
 ## Política de versão do `agy` CLI (transporte ACP)
 
