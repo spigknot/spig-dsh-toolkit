@@ -189,6 +189,26 @@ test('stray trailing closing braces after a complete JSON object are tolerated w
 	assert.deepEqual(JSON.parse(unclosedExtra.calls[0].arguments), { file_path: 'big.md' });
 });
 
+test('a missing close tag between complete calls still separates them, and only there', () => {
+	const tag = bridgeTag('p9');
+	const open = `<${tag}>`, close = `</${tag}>`;
+	const call = (file_path) => JSON.stringify({ name: 'read', arguments: { file_path } });
+	const paths = (raw) => {
+		const parsed = parseToolBridgeOutput(raw, tag, allowed);
+		return { files: parsed.calls.map((c) => JSON.parse(c.arguments).file_path), invalid: parsed.invalid.length, text: parsed.text };
+	};
+	// Seen live on Neon XHigh: two valid calls, neither of them closed.
+	assert.deepEqual(paths(`Checking.\n${open}${call('a')}\n${open}${call('b')}\n`), { files: ['a', 'b'], invalid: 0, text: 'Checking.' });
+	assert.deepEqual(paths(`${open}${call('a')}${open}${call('b')}${close}\n${open}${call('c')}${close}`), { files: ['a', 'b', 'c'], invalid: 0, text: '' });
+	assert.deepEqual(paths(`${open}${call('a')}}\n${open}${call('b')}`).files, ['a', 'b'], 'stray brace before the next call');
+	// The tag inside an argument is data, not a boundary.
+	const quoted = `docs ${open}{} here`;
+	assert.deepEqual(paths(`${open}${call(quoted)}\n${open}${call('b')}`), { files: [quoted, 'b'], invalid: 0, text: '' });
+	// Prose between unclosed calls is ambiguous, and a truncated call never runs.
+	assert.deepEqual(paths(`${open}${call('a')} and then ${open}${call('b')}`).files, []);
+	assert.deepEqual(paths(`${open}{"name":"read","arguments":{"file_path":\n${open}${call('b')}`).files, []);
+});
+
 test('non-brace trailing content or a second glued object is still rejected', () => {
 	const tag = bridgeTag('p8');
 	const glued = parseToolBridgeOutput(

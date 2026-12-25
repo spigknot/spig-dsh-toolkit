@@ -206,6 +206,19 @@ function extractPositionSnippet(text, message) {
 	return JSON.stringify(text.slice(start, end));
 }
 
+/**
+ * Length of a block whose close tag is missing: a complete JSON object followed
+ * directly by the next open tag. Models omit it between parallel calls. Tags
+ * inside JSON strings are data, and any other text in between stays ambiguous.
+ */
+function unclosedLength(body, open) {
+	const lead = body.length - body.trimStart().length;
+	const end = findBalancedObjectEnd(body.slice(lead));
+	if (end < 0) return undefined;
+	const gap = /^[\s}]*/u.exec(body.slice(lead + end))[0].length;
+	return body.startsWith(open, lead + end + gap) ? lead + end + gap : undefined;
+}
+
 const callId = () => randomUUID().replace(/-/gu, '').slice(0, 12);
 
 function parseBlock(body, allowedTools, fast, remaining) {
@@ -267,8 +280,13 @@ export function parseToolBridgeOutput(raw, tag, allowedTools, fast) {
 		before.push(text.slice(cursor, start));
 		const bodyStart = start + open.length;
 		const end = text.indexOf(close, bodyStart);
-		const body = end < 0 ? text.slice(bodyStart) : text.slice(bodyStart, end);
+		let body = end < 0 ? text.slice(bodyStart) : text.slice(bodyStart, end);
 		cursor = end < 0 ? text.length : end + close.length;
+		const unclosed = body.includes(open) ? unclosedLength(body, open) : undefined;
+		if (unclosed !== undefined) {
+			body = body.slice(0, unclosed);
+			cursor = bodyStart + unclosed;
+		}
 		if (body.trim().length === 0) continue;
 		blocks += 1;
 		const { call, expanded, reason, snippet } = parseBlock(body, allowed, fast, remaining);
