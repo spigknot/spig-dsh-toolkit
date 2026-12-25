@@ -14,6 +14,24 @@ import { withToolResultImages } from './resolved.js';
 function toolResultText(block) {
     return block.content.map(part => (part.type === 'text' ? part.text : '')).join('');
 }
+/**
+ * Ensure a replayed tool-call `arguments` payload is valid JSON without
+ * re-serializing already-valid strings (which would perturb cached prompt
+ * prefixes). Falls back to `'{}'` for empty, whitespace, non-string, or
+ * malformed payloads.
+ */
+function normalizeChatToolArguments(raw) {
+    if (typeof raw === 'string' && raw.trim().length > 0) {
+        try {
+            JSON.parse(raw);
+            return raw;
+        }
+        catch {
+            // Malformed JSON from an earlier turn; fall back to an empty object.
+        }
+    }
+    return '{}';
+}
 export const CHAT_CALL_ID_MAX_LENGTH = 64;
 const CHAT_CALL_ID_PATTERN = /^[A-Za-z0-9_-]+$/u;
 /**
@@ -202,7 +220,7 @@ export function toChatMessages(messages, system, options) {
                     toolCalls.push({
                         id: String(block.id),
                         type: 'function',
-                        function: { name: block.name, arguments: block.arguments },
+                        function: { name: block.name, arguments: normalizeChatToolArguments(block.arguments) },
                     });
                     break;
                 default:

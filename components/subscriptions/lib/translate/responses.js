@@ -14,6 +14,24 @@ function toolResultText(block) {
     return block.content.map(part => (part.type === 'text' ? part.text : '')).join('');
 }
 /**
+ * Ensure a replayed tool-call `arguments` payload is valid JSON without
+ * re-serializing already-valid strings (which would perturb cached prompt
+ * prefixes). Falls back to `'{}'` for empty, whitespace, non-string, or
+ * malformed payloads so strict Responses gateways accept them.
+ */
+function normalizeResponsesToolArguments(raw) {
+    if (typeof raw === 'string' && raw.trim().length > 0) {
+        try {
+            JSON.parse(raw);
+            return raw;
+        }
+        catch {
+            // Malformed JSON from an earlier turn; fall back to an empty object.
+        }
+    }
+    return '{}';
+}
+/**
  * The gateway rejects `input[N].call_id` longer than this with
  * `invalid_request_error: The length of the value must be <= 64`. Providers
  * that emit longer ids (Muse uses ~100 characters) would otherwise poison any
@@ -289,7 +307,7 @@ export function toResponsesInput(messages, system, reasoningFor, replay) {
                         type: 'function_call',
                         call_id: String(block.id),
                         name: block.name,
-                        arguments: block.arguments,
+                        arguments: normalizeResponsesToolArguments(block.arguments),
                     });
                     break;
                 }

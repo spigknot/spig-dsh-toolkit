@@ -705,7 +705,7 @@ function closeBlock(block) {
                 type: 'tool-call',
                 id: ToolCallId(block.callId),
                 name: block.name ?? '',
-                arguments: block.text,
+                arguments: block.text.trim().length > 0 ? block.text : (block.initialInput ?? '{}'),
             };
     }
 }
@@ -882,6 +882,9 @@ export class AnthropicStreamTranslator {
                     }
                     case 'tool_use': {
                         const opened = this.open(wireIndex, 'tool-call', chunks, block.id ?? '', block.name);
+                        if (typeof block.input === 'object' && block.input !== null && !Array.isArray(block.input) && Object.keys(block.input).length > 0) {
+                            opened.initialInput = JSON.stringify(block.input);
+                        }
                         chunks.push({
                             type: 'tool-call-delta',
                             index: opened.index,

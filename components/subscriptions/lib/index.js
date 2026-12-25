@@ -4289,7 +4289,7 @@ function closeBlock$2(block) {
 			type: "tool-call",
 			id: ToolCallId(block.callId),
 			name: block.name ?? "",
-			arguments: block.text
+			arguments: block.text.trim().length > 0 ? block.text : (block.initialInput ?? "{}")
 		};
 	}
 }
@@ -4461,6 +4461,7 @@ var AnthropicStreamTranslator = class {
 					}
 					case "tool_use": {
 						const opened = this.open(wireIndex, "tool-call", chunks, block.id ?? "", block.name);
+						if (typeof block.input === "object" && block.input !== null && !Array.isArray(block.input) && Object.keys(block.input).length > 0) opened.initialInput = JSON.stringify(block.input);
 						chunks.push({
 							type: "tool-call-delta",
 							index: opened.index,
@@ -5979,6 +5980,15 @@ function readResponsesReplay$1(message, replay) {
 	}
 	return void 0;
 }
+function normalizeResponsesToolArguments(raw) {
+	if (typeof raw === "string" && raw.trim().length > 0) {
+		try {
+			JSON.parse(raw);
+			return raw;
+		} catch {}
+	}
+	return "{}";
+}
 function toResponsesInput(messages, system, reasoningFor, replay) {
 	const input = [];
 	const systemTexts = [];
@@ -6067,7 +6077,7 @@ function toResponsesInput(messages, system, reasoningFor, replay) {
 						type: "function_call",
 						call_id: String(block.id),
 						name: block.name,
-						arguments: block.arguments
+						arguments: normalizeResponsesToolArguments(block.arguments)
 					});
 					break;
 				}
@@ -9758,6 +9768,15 @@ function normalizeChatCallIds$1(messages) {
 	});
 	return changed ? next : messages;
 }
+function normalizeChatToolArguments(raw) {
+	if (typeof raw === "string" && raw.trim().length > 0) {
+		try {
+			JSON.parse(raw);
+			return raw;
+		} catch {}
+	}
+	return "{}";
+}
 function toChatMessages(messages, system, options) {
 	const replayReasoningField = options?.reasoningField === "reasoning_content" ? "reasoning_content" : void 0;
 	const out = [];
@@ -9848,7 +9867,7 @@ function toChatMessages(messages, system, options) {
 					type: "function",
 					function: {
 						name: block.name,
-						arguments: block.arguments
+						arguments: normalizeChatToolArguments(block.arguments)
 					}
 				});
 				break;

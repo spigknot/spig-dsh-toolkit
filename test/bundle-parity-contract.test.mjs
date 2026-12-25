@@ -84,7 +84,7 @@ test('bundled src/translate/anthropic.ts matches standalone sanitizeAnthropicToo
 	const bundled = new Function(
 		'createHash', 'CONTEXT_WINDOW_EXCEEDED_CODE', 'EMPTY_RESPONSE_CODE', 'ToolCallId', 'LlmError',
 		'parseJsonText', 'isQuotaExceededError', 'isContextWindowExceededError',
-		`${region}\nreturn { sanitizeAnthropicToolId, assembleAnthropicMessages, toAnthropicTools, toAnthropicToolsDeferred };`,
+		`${region}\nreturn { sanitizeAnthropicToolId, assembleAnthropicMessages, toAnthropicTools, toAnthropicToolsDeferred, AnthropicStreamTranslator };`,
 	)(createHash, 'CONTEXT_WINDOW_EXCEEDED', 'EMPTY_RESPONSE', (id) => id, LlmError, JSON.parse, () => false, () => false);
 
 	const sampleIds = [
@@ -134,6 +134,23 @@ test('bundled src/translate/anthropic.ts matches standalone sanitizeAnthropicToo
 	assert.equal(deferredBundled[0].name, 'tool_search_tool_regex');
 	assert.equal(deferredBundled.find((t) => t.name === 'mcp__gh__list').defer_loading, true);
 	assert.equal(deferredBundled.find((t) => t.name === 'read').defer_loading, undefined);
+
+	const toolUseEvents = [
+		{ type: 'message_start', message: { usage: { input_tokens: 1, output_tokens: 0 } } },
+		{ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_empty', name: 'list_agents', input: {} } },
+		{ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '' } },
+		{ type: 'content_block_stop', index: 0 },
+		{ type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 2 } },
+		{ type: 'message_stop' },
+	];
+	const runAnthropic = (Ctor) => {
+		const tr = new Ctor();
+		return toolUseEvents.flatMap((ev) => tr.push(ev));
+	};
+	const sAnthropicChunks = runAnthropic(standaloneAnthropic.AnthropicStreamTranslator);
+	const bAnthropicChunks = runAnthropic(bundled.AnthropicStreamTranslator);
+	assert.deepEqual(bAnthropicChunks, sAnthropicChunks);
+	assert.equal(bAnthropicChunks.find((c) => c.type === 'block-end').block.arguments, '{}');
 });
 
 test('bundled src/providers/rate-limit.ts matches standalone fail-fast quota wait defaults and policy', () => {
@@ -230,6 +247,25 @@ return { toResponsesInput, toResponsesTools, normalizeResponsesCallIds: normaliz
 	assert.deepEqual(bTools.map((t) => t.name), ['Alpha', 'alpha', 'beta', 'zebra']);
 	assert.deepEqual(rawTools.map((t) => t.name), rawOrder, 'toResponsesTools must not mutate caller tools');
 	assert.deepEqual(bundled.toResponsesTools(rawTools), standaloneResponses.toResponsesTools(rawTools));
+
+	const argMessages = [
+		{ role: 'user', content: [{ type: 'text', text: 'check' }] },
+		{
+			role: 'assistant',
+			content: [
+				{ type: 'tool-call', id: 'toolu_1', name: 'list_agents', arguments: '' },
+				{ type: 'tool-call', id: 'toolu_2', name: 'read', arguments: '{"z": 1,  "a": 2}' },
+			],
+		},
+		{ role: 'tool', toolCallId: 'toolu_1', content: [{ type: 'text', text: 'ok' }] },
+		{ role: 'tool', toolCallId: 'toolu_2', content: [{ type: 'text', text: 'ok' }] },
+	];
+	const sArgsOut = standaloneResponses.toResponsesInput(argMessages);
+	const bArgsOut = bundled.toResponsesInput(argMessages);
+	assert.deepEqual(bArgsOut, sArgsOut);
+	const fnCalls = bArgsOut.input.filter((item) => item.type === 'function_call');
+	assert.equal(fnCalls[0].arguments, '{}');
+	assert.equal(fnCalls[1].arguments, '{"z": 1,  "a": 2}');
 });
 
 test('bundled src/translate/chat-completions.ts matches standalone call_id normalization and reasoning_content replay', () => {
@@ -265,6 +301,24 @@ return { toChatMessages, normalizeChatCallIds: normalizeChatCallIds$1 };`,
 	for (const tc of bOut[2].tool_calls) assert.match(tc.id, /^[A-Za-z0-9_-]{1,64}$/u);
 	assert.equal(bOut[2].tool_calls[0].id, bOut[3].tool_call_id);
 	assert.equal(bOut[2].tool_calls[1].id, bOut[4].tool_call_id);
+
+	const argMessages = [
+		{ role: 'user', content: [{ type: 'text', text: 'check' }] },
+		{
+			role: 'assistant',
+			content: [
+				{ type: 'tool-call', id: 'toolu_1', name: 'list_agents', arguments: '' },
+				{ type: 'tool-call', id: 'toolu_2', name: 'read', arguments: '{"z": 1,  "a": 2}' },
+			],
+		},
+		{ role: 'tool', toolCallId: 'toolu_1', content: [{ type: 'text', text: 'ok' }] },
+		{ role: 'tool', toolCallId: 'toolu_2', content: [{ type: 'text', text: 'ok' }] },
+	];
+	const sChatArgs = standaloneChat.toChatMessages(argMessages);
+	const bChatArgs = bundled.toChatMessages(argMessages);
+	assert.deepEqual(bChatArgs, sChatArgs);
+	assert.equal(bChatArgs[1].tool_calls[0].function.arguments, '{}');
+	assert.equal(bChatArgs[1].tool_calls[1].function.arguments, '{"z": 1,  "a": 2}');
 });
 
 test('every TOOLKIT DIVERGENCE region inside index.js is explicitly covered by a bundle contract test', () => {
