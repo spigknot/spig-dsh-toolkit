@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createAgyMetricsStore } from '../components/subscriptions/lib/antigravity-metrics-store.js';
+import { createAgyMetricsStore, observeProviderMetrics } from '../components/subscriptions/lib/antigravity-metrics-store.js';
 
 describe('antigravity-metrics-store', () => {
   let tempDir;
@@ -87,12 +87,14 @@ describe('antigravity-metrics-store', () => {
     const acpBucket = snap.days.find((d) => d.transport === 'acp' && d.fast === false);
     assert.deepEqual(acpBucket, {
       date: '2026-12-24',
+      provider: 'antigravity',
       fast: false,
       transport: 'acp',
       requests: 2,
       measured: 2,
       inputTokens: 300,
       cacheReadTokens: 40,
+      cacheWriteTokens: 0,
       outputTokens: 130,
       promptBytes: 3600,
       savedBytes: 900,
@@ -105,12 +107,14 @@ describe('antigravity-metrics-store', () => {
     const cliBucket = snap.days.find((d) => d.transport === 'cli' && d.fast === true);
     assert.deepEqual(cliBucket, {
       date: '2026-12-24',
+      provider: 'antigravity',
       fast: true,
       transport: 'cli',
       requests: 1,
       measured: 0,
       inputTokens: 0,
       cacheReadTokens: 0,
+      cacheWriteTokens: 0,
       outputTokens: 0,
       promptBytes: 500,
       savedBytes: 0,
@@ -307,5 +311,162 @@ describe('antigravity-metrics-store', () => {
     const reloaded = createAgyMetricsStore({ file, now: () => nowMs });
     const totalRequests = reloaded.snapshot().days.reduce((sum, d) => sum + d.requests, 0);
     assert.equal(totalRequests, 25);
+  });
+
+  it('records codex, claude (with cacheWriteTokens), and muse separately with strict allowlist and legacy disk compatibility', async () => {
+    const file = makeTempFile('multi-provider');
+    const nowMs = Date.UTC(2026, 11, 24, 18, 0, 0);
+    // Seed a legacy Antigravity disk row without provider or cacheWriteTokens.
+    fs.writeFileSync(file, JSON.stringify({
+      paused: false,
+      days: [{ date: '2026-12-24', fast: false, transport: 'acp', requests: 1, measured: 1, inputTokens: 10, cacheReadTokens: 5, outputTokens: 2 }],
+    }), 'utf8');
+
+    const store = createAgyMetricsStore({ file, now: () => nowMs });
+    store.record({
+      provider: 'codex',
+      transport: 'http',
+      fast: true, // coerced to false for stateless HTTP providers
+      inputTokens: 120,
+      cacheReadTokens: 800,
+      outputTokens: 45,
+      durationMs: 310,
+      delegated: false,
+      sessionId: 'sess_codex_secret',
+      model: 'gpt-6-codex',
+      promptText: 'secret codex prompt',
+    });
+    store.record({
+      provider: 'claude',
+      transport: 'http',
+      inputTokens: 50,
+      cacheReadTokens: 1500,
+      cacheWriteTokens: 420,
+      outputTokens: 90,
+      durationMs: 620,
+      delegated: true,
+      account: 'acc_claude_secret',
+      requestId: 'req_123',
+    });
+    store.record({
+      provider: 'muse',
+      transport: 'http',
+      inputTokens: 70,
+      cacheReadTokens: 300,
+      outputTokens: 30,
+      durationMs: 250,
+      delegated: false,
+    });
+    // Invalid providers and mismatched provider/transport pairs must be ignored.
+    store.record({ provider: 'grok', transport: 'http', inputTokens: 1, outputTokens: 1 });
+    store.record({ provider: 'codex', transport: 'acp', inputTokens: 1, outputTokens: 1 });
+    store.record({ provider: 'antigravity', transport: 'http', inputTokens: 1, outputTokens: 1 });
+    await store.flush();
+
+    const raw = fs.readFileSync(file, 'utf8');
+    for (const secret of ['sess_codex_secret', 'gpt-6-codex', 'secret codex prompt', 'acc_claude_secret', 'req_123', 'grok']) {
+      assert.equal(raw.includes(secret), false, `must never persist ${secret}`);
+    }
+
+    const reloaded = createAgyMetricsStore({ file, now: () => nowMs }).snapshot();
+    assert.deepEqual(reloaded.days.map((d) => d.provider), ['antigravity', 'claude', 'codex', 'muse']);
+    const claude = reloaded.days.find((d) => d.provider === 'claude');
+    assert.deepEqual(claude, {
+      date: '2026-12-24',
+      provider: 'claude',
+      fast: false,
+      transport: 'http',
+      requests: 1,
+      measured: 1,
+      inputTokens: 50,
+      cacheReadTokens: 1500,
+      cacheWriteTokens: 420,
+      outputTokens: 90,
+      promptBytes: 0,
+      savedBytes: 0,
+      optimizations: 0,
+      rereads: 0,
+      durationMs: 620,
+      delegated: 1,
+    });
+    const codex = reloaded.days.find((d) => d.provider === 'codex');
+    assert.equal(codex.fast, false);
+    assert.equal(codex.cacheReadTokens, 800);
+    assert.equal(codex.cacheWriteTokens, 0);
+    const muse = reloaded.days.find((d) => d.provider === 'muse');
+    assert.equal(muse.inputTokens, 70);
+    assert.equal(muse.cacheReadTokens, 300);
+    const agy = reloaded.days.find((d) => d.provider === 'antigravity');
+    assert.equal(agy.cacheWriteTokens, 0);
+    assert.equal(agy.requests, 1);
+  });
+
+  it('observeProviderMetrics records counts on success (even on break-on-finish), skips errors/auxiliary/aborts, and never leaks IDs', async () => {
+    const samples = [];
+    const sink = (sample) => samples.push(sample);
+    async function* fakeStream(chunks) {
+      for (const chunk of chunks) yield chunk;
+    }
+
+    // 1. Claude success with cacheWriteTokens and break right on finish
+    const out = [];
+    for await (const chunk of observeProviderMetrics(fakeStream([
+      { type: 'text-delta', text: 'hi' },
+      { type: 'usage', usage: { inputTokens: 11, outputTokens: 22, cacheReadTokens: 330, cacheWriteTokens: 440 } },
+      { type: 'finish', reason: { kind: 'stop' } },
+    ]), {
+      sink,
+      provider: 'claude',
+      options: { sessionId: 'secret-id', model: 'claude-opus', messages: [{ role: 'user', content: 'secret' }] },
+      delegated: true,
+    })) {
+      out.push(chunk);
+      if (chunk.type === 'finish') break;
+    }
+    assert.equal(out.length, 3);
+    assert.equal(samples.length, 1);
+    assert.equal(samples[0].provider, 'claude');
+    assert.equal(samples[0].transport, 'http');
+    assert.equal(samples[0].inputTokens, 11);
+    assert.equal(samples[0].outputTokens, 22);
+    assert.equal(samples[0].cacheReadTokens, 330);
+    assert.equal(samples[0].cacheWriteTokens, 440);
+    assert.equal(samples[0].delegated, true);
+    assert.equal(JSON.stringify(samples[0]).includes('secret'), false);
+    assert.equal('sessionId' in samples[0], false);
+    assert.equal('model' in samples[0], false);
+
+    // 2. Auxiliary request (purpose set) -> skipped
+    for await (const _ of observeProviderMetrics(fakeStream([
+      { type: 'usage', usage: { inputTokens: 1, outputTokens: 1 } },
+      { type: 'finish', reason: { kind: 'stop' } },
+    ]), { sink, provider: 'codex', options: { purpose: 'compaction' } })) {}
+    assert.equal(samples.length, 1);
+
+    // 3. Error finish -> skipped
+    for await (const _ of observeProviderMetrics(fakeStream([
+      { type: 'usage', usage: { inputTokens: 1, outputTokens: 1 } },
+      { type: 'finish', reason: { kind: 'error', failure: { code: 'EMPTY_RESPONSE' } } },
+    ]), { sink, provider: 'muse', options: {} })) {}
+    assert.equal(samples.length, 1);
+
+    // 4. Aborted signal -> skipped
+    const ac = new AbortController();
+    ac.abort();
+    for await (const _ of observeProviderMetrics(fakeStream([
+      { type: 'usage', usage: { inputTokens: 1, outputTokens: 1 } },
+      { type: 'finish', reason: { kind: 'stop' } },
+    ]), { sink, provider: 'codex', options: { signal: ac.signal } })) {}
+    assert.equal(samples.length, 1);
+
+    // 5. Throwing sink must not break stream
+    const seen = [];
+    for await (const chunk of observeProviderMetrics(fakeStream([
+      { type: 'text-delta', text: 'ok' },
+      { type: 'finish', reason: { kind: 'stop' } },
+    ]), { sink: () => { throw new Error('boom'); }, provider: 'codex', options: {} })) {
+      seen.push(chunk);
+    }
+    assert.equal(seen.length, 2);
   });
 });

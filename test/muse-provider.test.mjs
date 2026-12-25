@@ -557,3 +557,76 @@ it('Muse persists only numeric quota data, isolated by account, and drops expire
   assert.deepEqual((await cache.read(account, start + 60000)).windows.map(w => w.usedPercent), [70]);
   assert.equal(await cache.read(account, start + 120000), undefined);
 });
+
+it('MuseAdapter records local numeric metrics on success without persisting content or IDs', async (t) => {
+  const { mkdtempSync, rmSync, readFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { createAgyMetricsStore } = await import('../components/subscriptions/lib/antigravity-metrics-store.js');
+  const dir = mkdtempSync(join(tmpdir(), 'muse-metrics-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'metrics.json');
+  const store = createAgyMetricsStore({ file });
+  class LocalAdapter {}
+  class LocalError extends Error { constructor(m, code, extra) { super(m); this.code = code; if (extra) Object.assign(this, extra); } }
+  class LocalCatalog { async get(fn) { return fn(); } lastKnown() { return undefined; } invalidate() {} }
+  const MuseAdapter = createMuseAdapterClass({
+    LlmAdapter: LocalAdapter,
+    LlmError: LocalError,
+    EMPTY_RESPONSE_CODE: 'EMPTY_RESPONSE',
+    ModelCatalogCache: LocalCatalog,
+    ReasoningEffortId: (v) => v,
+    attributionHeaders: () => ({}),
+    discoverAcrossAccounts: async () => undefined,
+    discoverOrRetryAuth: async () => [],
+    errorChain: (e) => String(e?.message ?? e),
+    httpLlmError: async (res) => new LocalError(`HTTP ${res.status}`, 'REQUEST', { status: res.status }),
+    idleWatchdog: (signal) => ({ signal, pulse() {}, stop() {} }),
+    isDiscoveryAborted: () => false,
+    isMissingOrInvalidCredential: () => false,
+    jsonBody: () => undefined,
+    mapFetchFailure: (_label, err) => err,
+    mergeReasoning: (_pref, base) => base,
+    proxiedFetch: async () => new Response('data: {}\n\n', { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+    resetFromFields: () => undefined,
+    resolveImages: async (msgs) => msgs,
+    streamResponses: async function* () {
+      yield { type: 'text-delta', text: 'secret answer' };
+      yield { type: 'usage', usage: { inputTokens: 88, outputTokens: 21, cacheReadTokens: 512 } };
+      yield { type: 'finish', reason: { kind: 'stop' } };
+    },
+    subscriptionRetryPolicy: () => ({}),
+    toResponsesInput: (msgs) => ({ input: msgs }),
+    toResponsesTools: (tools) => tools.map((tool) => ({ type: 'function', name: tool.name })),
+    unionAccountCatalogs: async () => [],
+    DEFAULT_RETRY: {},
+    DEFAULT_RATE_LIMIT_WAIT: {},
+    DISCOVERY_TIMEOUT_MS: 5000,
+  });
+  const adapter = new MuseAdapter({
+    models: [],
+    streamIdleTimeoutMs: 10000,
+    tokens: { session: async () => ({ accessToken: 'LLM|sub-key', authMode: 'oauth' }) },
+    onMetrics: store.record,
+    isDelegated: (sessionId) => sessionId === 'subagent-session-secret',
+  });
+  for await (const _ of adapter.stream({
+    provider: 'muse',
+    model: 'muse-spark-1.3',
+    sessionId: 'subagent-session-secret',
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'secret muse prompt' }] }],
+  })) {}
+  await store.flush();
+  const raw = readFileSync(file, 'utf8');
+  assert.doesNotMatch(raw, /subagent-session-secret|secret muse prompt|secret answer|muse-spark-1\.3/u);
+  const day = store.snapshot().days.find((d) => d.provider === 'muse');
+  assert.ok(day);
+  assert.equal(day.transport, 'http');
+  assert.equal(day.requests, 1);
+  assert.equal(day.measured, 1);
+  assert.equal(day.inputTokens, 88);
+  assert.equal(day.cacheReadTokens, 512);
+  assert.equal(day.cacheWriteTokens, 0);
+  assert.equal(day.outputTokens, 21);
+  assert.equal(day.delegated, 1);
+});

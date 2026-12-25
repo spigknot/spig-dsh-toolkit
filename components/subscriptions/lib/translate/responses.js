@@ -323,16 +323,23 @@ export function toResponsesInput(messages, system, reasoningFor, replay) {
 /**
  * Map harness tool schemas to Responses function tools.
  *
+ * `tools` sits in the cached prompt prefix, so any reordering invalidates
+ * every cache entry behind it. Registration order belongs to the caller and
+ * plugin load order can differ between processes, so the wire order is fixed
+ * by tool name here (matching `toAnthropicTools`).
+ *
  * OpenAI Responses may normalize schemas into strict mode when `strict` is
  * omitted. Codex and Copilot opt out to preserve harness optional parameters;
  * this does not prevent a model from voluntarily supplying optional fields.
  * Other providers keep their existing defaults unless explicitly opted out.
  * @param tools - tool schemas from the request.
  * @param options - provider-specific opt-out from strict schema normalization.
- * @returns Responses `tools` array entries.
+ * @returns Responses `tools` array entries, ordered by tool name.
  */
 export function toResponsesTools(tools, options = {}) {
-    return tools.map(tool => ({
+    return [...tools]
+        .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0))
+        .map(tool => ({
         type: 'function',
         name: tool.name,
         description: tool.description,

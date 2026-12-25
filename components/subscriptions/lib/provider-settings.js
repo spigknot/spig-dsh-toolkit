@@ -117,6 +117,14 @@ export function validatePreferences(provider, input) {
         }
         result.promptCacheTtl = raw.promptCacheTtl;
     }
+    if (raw.claudeDeferTools !== undefined) {
+        if (provider !== 'claude')
+            throw new Error('claudeDeferTools is currently supported only for Claude');
+        if (!Array.isArray(raw.claudeDeferTools) || raw.claudeDeferTools.some(pattern => typeof pattern !== 'string' || pattern.length === 0 || pattern !== pattern.trim() || /[\u0000-\u001f\u007f]/.test(pattern))) {
+            throw new Error('claudeDeferTools must be an array of non-empty strings without surrounding whitespace');
+        }
+        result.claudeDeferTools = [...new Set(raw.claudeDeferTools)];
+    }
     if (raw.agyTransport !== undefined) {
         if (provider !== 'antigravity')
             throw new Error('agyTransport is supported only for Antigravity');
@@ -261,6 +269,10 @@ export class ProviderSettingsStore {
     /** The Settings-page Claude cache TTL; undefined follows the plugin config. Read per request, so no clone. */
     promptCacheTtl() {
         return this.current.providers.claude?.promptCacheTtl;
+    }
+    /** The Settings-page Claude deferred tool patterns; undefined follows the plugin config. Read per request, so no clone. */
+    claudeDeferTools() {
+        return this.current.providers.claude?.claudeDeferTools;
     }
     /** Opt-in to persistent ACP; existing profiles keep the compaction route. */
     agyTransport() {

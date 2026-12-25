@@ -174,12 +174,62 @@ test('metrics show an actionable error, labelled filters and paused status even 
 	assert.ok(textOf(render([false,{paused:true,days:[]}])).includes('agyMetricsPausedBadge'));
 });
 
+test('every metrics card says that pause and clear reach all providers', () => {
+	for (const key of ['agyMetricsDisclaimer', 'providerMetricsDisclaimer']) {
+		const texts = [...client.matchAll(new RegExp(`${key}: "([^"]+)"`, 'gu'))].map((m) => m[1]);
+		assert.equal(texts.length, 2);
+		assert.match(texts[0], /Pause or clear applies to (?:every provider|all local metrics)/u);
+		assert.match(texts[1], /暂停或清除适用于/u);
+	}
+	assert.match(client, /agyMetricsClearConfirm: "Clear all providers/u);
+});
+
 test('EN and ZH translations exist and do not claim guaranteed savings', () => {
 	assert.match(client, /agyMetricsTitle:\s*"/);
 	assert.match(client, /agyMetricsDisclaimer:\s*"/);
 	assert.doesNotMatch(client, /agyMetrics[^\n]*guaranteed savings/i);
 });
 
-test('SubscriptionsSection renders AgyMetricsPanel inside antigravity', () => {
+test('AgyMetricsPanel isolates Antigravity from Codex/Claude/Muse and renders cacheWriteTokens for Claude', () => {
+	const today = new Date().toISOString().slice(0, 10);
+	const snapshot = {
+		paused: false,
+		storageError: false,
+		days: [
+			{ date: today, provider: 'antigravity', fast: false, transport: 'acp', requests: 2, measured: 2, inputTokens: 100, cacheReadTokens: 50, cacheWriteTokens: 0, outputTokens: 20, promptBytes: 500, savedBytes: 0, optimizations: 0, rereads: 0, durationMs: 400, delegated: 0 },
+			{ date: today, provider: 'claude', fast: false, transport: 'http', requests: 3, measured: 3, inputTokens: 250, cacheReadTokens: 4000, cacheWriteTokens: 1234, outputTokens: 180, promptBytes: 0, savedBytes: 0, optimizations: 0, rereads: 0, durationMs: 900, delegated: 1 },
+			{ date: today, provider: 'codex', fast: false, transport: 'http', requests: 4, measured: 4, inputTokens: 500, cacheReadTokens: 2000, cacheWriteTokens: 0, outputTokens: 90, promptBytes: 0, savedBytes: 0, optimizations: 0, rereads: 0, durationMs: 800, delegated: 0 },
+			{ date: today, provider: 'muse', fast: false, transport: 'http', requests: 1, measured: 1, inputTokens: 77, cacheReadTokens: 333, cacheWriteTokens: 0, outputTokens: 44, promptBytes: 0, savedBytes: 0, optimizations: 0, rereads: 0, durationMs: 200, delegated: 0 },
+		],
+	};
+	const renderFor = (provider) => loadMetricsComponent({ states: [true, snapshot, false, false, '', 'today', 'all', false] }).Comp({ provider, rpc: {}, t: (k) => k });
+
+	// Antigravity must NOT absorb Claude/Codex/Muse counts.
+	const agyTree = renderFor('antigravity');
+	const agyText = textOf(agyTree);
+	assert.equal(agyText.includes('agyMetricsCacheWriteTokens'), false);
+	assert.equal(/1[.,]?234/.test(agyText), false);
+
+	// Claude shows cacheWriteTokens and single Period filter (no ACP/CLI transport filter).
+	const claudeTree = renderFor('claude');
+	const claudeText = textOf(claudeTree);
+	assert.ok(claudeText.includes('providerMetricsTitle'));
+	assert.ok(claudeText.includes('providerMetricsDisclaimer'));
+	assert.ok(claudeText.includes('agyMetricsCacheWriteTokens'));
+	assert.ok(/1[.,]?234/.test(claudeText), 'Claude must render cacheWriteTokens');
+	assert.equal(claudeText.includes('agyMetricsPromptBytes'), false);
+	assert.equal(nodesOf(claudeTree).filter((n) => n.props.role === 'group' && n.props['aria-label']).length, 1);
+
+	// Codex and Muse omit cacheWriteTokens and show only their own counts.
+	const codexText = textOf(renderFor('codex'));
+	assert.equal(codexText.includes('agyMetricsCacheWriteTokens'), false);
+	assert.ok(/2[.,]?000/.test(codexText));
+	const museText = textOf(renderFor('muse'));
+	assert.equal(museText.includes('agyMetricsCacheWriteTokens'), false);
+	assert.ok(museText.includes('333'));
+});
+
+test('SubscriptionsSection renders AgyMetricsPanel inside antigravity, codex, claude, and muse', () => {
 	assert.match(client, /id === "antigravity" &&[^;]*\(AgyMetricsPanel,/u);
+	assert.match(client, /id === "codex" \|\| id === "claude" \|\| id === "muse"[^;]*\(AgyMetricsPanel,/u);
 });

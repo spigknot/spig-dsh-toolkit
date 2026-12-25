@@ -2,7 +2,7 @@ import { orderedAccounts, rotationCandidates, rotationQueue } from "./providers/
 import { createCliAdapter } from "./antigravity-cli-adapter.js";
 import { createAcpTransport } from "./antigravity-acp-transport.js";
 import { installAdapterRecovery } from "./antigravity-cli-recovery.js";
-import { createAgyMetricsStore } from "./antigravity-metrics-store.js";
+import { createAgyMetricsStore, observeProviderMetrics } from "./antigravity-metrics-store.js";
 import { agyBudgetLog, registerAdapterWithJournal } from "./lifecycle-journal.js";
 import { agyFastMode, agyPromptGuard, agyRouteFix, agyToolBridge, setAgyFastMode, setAgyToolBridge, agyTransport, debugLog, listAgyModels, readAgyUsage, readAgyVersion, onAgyTransportChange, setAgyPromptGuard, setAgyRouteFix, setAgyTransport } from "./antigravity-cli-local.js";
 import { MUSE_DEFAULT_MODELS, MUSE_PREEMPT_MS, completeMuseLogin, createMuseUsageCache, createMuseAdapterClass, createMuseApiKeySession, fetchMuseUsage, isMusePermanentRefreshError, museDeviceFlow, refreshMuse } from "./muse-provider.js";
@@ -5777,6 +5777,7 @@ var ClaudeAdapter = class extends LlmAdapter {
 		return this.streamCore(options, account);
 	}
 	async *streamCore(options, account) {
+		const startedAt = performance.now();
 		const watchdog = idleWatchdog(options.signal, this.options.streamIdleTimeoutMs);
 		try {
 			let session = await this.options.tokens.session(account);
@@ -5793,9 +5794,15 @@ var ClaudeAdapter = class extends LlmAdapter {
 			}
 			if (failure$1 !== void 0) throw failure$1;
 			if (sent.response.body === null) throw new LlmError("claude API returned no response body", EMPTY_RESPONSE_CODE);
-			yield* streamAnthropic(sent.response.body, () => {
+			yield* observeProviderMetrics(streamAnthropic(sent.response.body, () => {
 				watchdog.pulse();
-			}, sent.binding);
+			}, sent.binding), {
+				sink: this.options.onMetrics,
+				provider: "claude",
+				options,
+				delegated: this.options.isDelegated?.(options.sessionId) === true,
+				startedAt
+			});
 		} catch (error) {
 			throw mapFetchFailure("claude API", error, watchdog, options.signal);
 		} finally {
@@ -6140,16 +6147,21 @@ function reconcileResponsesInputToolCalls(input) {
 /**
 * Map harness tool schemas to Responses function tools.
 *
+* `tools` sits in the cached prompt prefix, so any reordering invalidates
+* every cache entry behind it. Registration order belongs to the caller and
+* plugin load order can differ between processes, so the wire order is fixed
+* by tool name here (matching `toAnthropicTools`).
+*
 * OpenAI Responses may normalize schemas into strict mode when `strict` is
 * omitted. Codex and Copilot opt out to preserve harness optional parameters;
 * this does not prevent a model from voluntarily supplying optional fields.
 * Other providers keep their existing defaults unless explicitly opted out.
 * @param tools - tool schemas from the request.
 * @param options - provider-specific opt-out from strict schema normalization.
-* @returns Responses `tools` array entries.
+* @returns Responses `tools` array entries, ordered by tool name.
 */
 function toResponsesTools(tools, options = {}) {
-	return tools.map((tool) => ({
+	return [...tools].sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0).map((tool) => ({
 		type: "function",
 		name: tool.name,
 		description: tool.description,
@@ -7385,6 +7397,7 @@ var CodexAdapter = class extends LlmAdapter {
 		return this.streamCore(options, account);
 	}
 	async *streamCore(options, account) {
+		const startedAt = performance.now();
 		const watchdog = idleWatchdog(options.signal, this.options.streamIdleTimeoutMs);
 		try {
 			// Bind credentials and tier entitlement to the same local account, including the 401 retry.
@@ -7402,8 +7415,14 @@ var CodexAdapter = class extends LlmAdapter {
 				...this.options.onWarn === void 0 ? {} : { onWarn: this.options.onWarn }
 			});
 			if (response.body === null) throw new LlmError("codex API returned no response body", EMPTY_RESPONSE_CODE);
-			yield* streamResponses(response.body, () => {
+			yield* observeProviderMetrics(streamResponses(response.body, () => {
 				watchdog.pulse();
+			}), {
+				sink: this.options.onMetrics,
+				provider: "codex",
+				options,
+				delegated: this.options.isDelegated?.(options.sessionId) === true,
+				startedAt
 			});
 		} catch (error) {
 			throw mapFetchFailure("codex API", error, watchdog, options.signal);
@@ -13321,6 +13340,11 @@ function validatePreferences(provider, input) {
 		if (!PROMPT_CACHE_TTLS.includes(raw.promptCacheTtl)) throw new Error(`promptCacheTtl must be one of ${PROMPT_CACHE_TTLS.join(", ")}`);
 		result.promptCacheTtl = raw.promptCacheTtl;
 	}
+	if (raw.claudeDeferTools !== void 0) {
+		if (provider !== "claude") throw new Error("claudeDeferTools is currently supported only for Claude");
+		if (!Array.isArray(raw.claudeDeferTools) || raw.claudeDeferTools.some((pattern) => typeof pattern !== "string" || pattern.length === 0 || pattern !== pattern.trim() || /[\u0000-\u001f\u007f]/.test(pattern))) throw new Error("claudeDeferTools must be an array of non-empty strings without surrounding whitespace");
+		result.claudeDeferTools = [...new Set(raw.claudeDeferTools)];
+	}
 	if (raw.subagentSpeeds !== void 0) {
 		if (provider !== "codex") throw new Error("subagent speeds are currently supported only for Codex");
 		if (!raw.subagentSpeeds || typeof raw.subagentSpeeds !== "object" || Array.isArray(raw.subagentSpeeds)) throw new Error("subagent speeds must be a model-to-speed map");
@@ -13450,6 +13474,10 @@ var ProviderSettingsStore = class {
 	/** The Settings-page Claude cache TTL; undefined follows the plugin config. Read per request, so no clone. */
 	promptCacheTtl() {
 		return this.current.providers.claude?.promptCacheTtl;
+	}
+	/** The Settings-page Claude deferred tool patterns; undefined follows the plugin config. Read per request, so no clone. */
+	claudeDeferTools() {
+		return this.current.providers.claude?.claudeDeferTools;
 	}
 	/** Creation-time policy survives restarts and never changes an existing session. */
 	toolEnabled(provider, tool, createdAt = Date.now()) {
@@ -14328,7 +14356,15 @@ function apply(ctx, config) {
 		restoreConnectAttemptTimeout(previousAttemptTimeout);
 	}, "dsh-plugin-subscriptions: connect attempt timeout");
 	const preferences = new ProviderSettingsStore();
-	let agyMetrics;
+	const agyMetrics = createAgyMetricsStore({ file: dshHomePath("plugins", "subscriptions", "agy-metrics.json") });
+	ctx.effect(() => () => agyMetrics.flush(), "dsh-plugin-subscriptions: flush local metrics");
+	const isDelegatedSession = (sessionId) => {
+		try {
+			return sessionId !== void 0 && ctx.get("agents")?.get(sessionId)?.session?.header?.origin === "subagent";
+		} catch {
+			return false;
+		}
+	};
 	// Apply the saved Antigravity switch at mount so the first request already
 	// uses the policy the user last chose.
 	setAgyRouteFix(preferences.agyFix());
@@ -14555,7 +14591,9 @@ function apply(ctx, config) {
 				pool: () => preferences.codexRotationAllowed() ? poolAdapter : void 0,
 				// The final gate: no request carries the fast tier unless Settings allows it,
 				// whatever a session, a saved model speed or a subagent preference says.
-				speedFor: (sessionId, model, account) => preferences.codexFastAllowed() && sessionId !== void 0 && selectedSpeed(sessionId, model) === "fast" && adapter.supportsFastTier(model, account)
+				speedFor: (sessionId, model, account) => preferences.codexFastAllowed() && sessionId !== void 0 && selectedSpeed(sessionId, model) === "fast" && adapter.supportsFastTier(model, account),
+				onMetrics: agyMetrics.record,
+				isDelegated: isDelegatedSession
 			});
 			codexAdapter = adapter;
 			adapters.set("codex", adapter);
@@ -14594,7 +14632,9 @@ function apply(ctx, config) {
 				resolveCliVersion: () => claudeVersion.resolve(),
 				promptCacheTtl: claudePromptCacheTtl,
 				promptCacheTtlOverride: () => preferences.promptCacheTtl(),
-				deferToolPatterns: () => claudeDeferTools,
+				deferToolPatterns: () => preferences.claudeDeferTools() ?? claudeDeferTools,
+				onMetrics: agyMetrics.record,
+				isDelegated: isDelegatedSession,
 				pool: () => poolAdapter
 			});
 			adapters.set("claude", adapter);
@@ -14680,8 +14720,6 @@ function apply(ctx, config) {
 				} catch {}
 				return scope;
 			};
-			agyMetrics = createAgyMetricsStore({ file: dshHomePath("plugins", "subscriptions", "agy-metrics.json") });
-			ctx.effect(() => () => agyMetrics.flush(), "dsh-plugin-subscriptions: flush Antigravity metrics");
 			const acpTransport = createAcpTransport({ root: dshHomePath("plugins", "subscriptions", "agy-acp"), onWarn, onBudget: agyBudgetLog, onMetrics: agyMetrics.record });
 			const adapter = Object.assign(new LlmAdapter(), createCliAdapter({
 				list: listAgyModels,
@@ -14781,6 +14819,8 @@ function apply(ctx, config) {
 				onCatalogChanged: catalogChanged,
 				accountCatalogStore: (account) => accountCatalogStore("muse", account),
 				defaultEffortOf: (model) => defaultEffortOf("muse", model),
+				onMetrics: agyMetrics.record,
+				isDelegated: isDelegatedSession,
 				pool: () => poolAdapter
 			});
 			adapters.set("muse", adapter);
@@ -15201,7 +15241,7 @@ function apply(ctx, config) {
 				settings: preferences.get(provider),
 				models: rows,
 				tools: PROVIDER_TOOLS[provider],
-				...provider === "claude" ? { promptCacheTtlDefault: claudePromptCacheTtl } : {},
+				...provider === "claude" ? { promptCacheTtlDefault: claudePromptCacheTtl, claudeDeferToolsDefault: claudeDeferTools } : {},
 				accounts: accounts.map(({ key, session }) => {
 					const catalog$1 = accountCatalogs.find((entry) => entry.account === key)?.models;
 					return {

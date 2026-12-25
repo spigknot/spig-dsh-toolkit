@@ -18,6 +18,8 @@ export function ProviderAccountManager({ provider, name, accountsVersion, rpc, t
     const title = useId();
     const description = useId();
     const cacheTtlId = useId();
+    const deferToolsId = useId();
+    const deferPatternsId = useId();
     const displayNameId = useId();
     const tabIdPrefix = useId();
     const [selectedAccount, setSelectedAccount] = useState();
@@ -41,6 +43,10 @@ export function ProviderAccountManager({ provider, name, accountsVersion, rpc, t
     /** '' follows the plugin config; otherwise an explicit TTL. */
     const [cacheTtl, setCacheTtl] = useState('');
     const [cacheTtlDirty, setCacheTtlDirty] = useState(false);
+    const [deferEnabled, setDeferEnabled] = useState(false);
+    const [deferPatternsText, setDeferPatternsText] = useState('');
+    const [deferDirty, setDeferDirty] = useState(false);
+    const [deferSubmitted, setDeferSubmitted] = useState(false);
     const [contextWindow, setContextWindow] = useState('');
     const [outputReserve, setOutputReserve] = useState('');
     const [contextDirty, setContextDirty] = useState(false);
@@ -71,6 +77,9 @@ export function ProviderAccountManager({ provider, name, accountsVersion, rpc, t
                 if (!initialized.current) {
                     setDisplayName(data.settings.displayName ?? '');
                     setCacheTtl(data.settings.promptCacheTtl ?? '');
+                    const initialDefer = data.settings.claudeDeferTools ?? data.claudeDeferToolsDefault ?? [];
+                    setDeferEnabled(initialDefer.length > 0);
+                    setDeferPatternsText(initialDefer.join(', '));
                     setContextWindow(data.settings.contextWindow?.toString() ?? '');
                     setOutputReserve(data.settings.defaultMaxTokens?.toString() ?? '');
                     initialized.current = true;
@@ -110,6 +119,13 @@ export function ProviderAccountManager({ provider, name, accountsVersion, rpc, t
         const parsed = Number(value);
         return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
     }
+    function parseDeferPatterns(value) {
+        const parts = value.split(/[,\n]/).map(item => item.trim()).filter(Boolean);
+        if (parts.length === 0 || parts.some(pattern => /[\s\u0000-\u001f\u007f]/.test(pattern)))
+            return undefined;
+        return [...new Set(parts)];
+    }
+    const deferInvalid = deferEnabled && parseDeferPatterns(deferPatternsText) === undefined;
     const contextInvalid = contextWindow !== '' && parseBudget(contextWindow) === undefined;
     const reserveInvalid = outputReserve !== '' && parseBudget(outputReserve) === undefined;
     function edit(key, next) {
@@ -125,6 +141,10 @@ export function ProviderAccountManager({ provider, name, accountsVersion, rpc, t
             return;
         if (provider === 'codex' && (contextInvalid || reserveInvalid)) {
             setBudgetSubmitted(true);
+            return;
+        }
+        if (provider === 'claude' && deferDirty && deferInvalid) {
+            setDeferSubmitted(true);
             return;
         }
         // An invalid model draft (e.g. a malformed context window) blocks the
@@ -149,15 +169,18 @@ export function ProviderAccountManager({ provider, name, accountsVersion, rpc, t
             if (!alive.current)
                 return;
             const base = models.settings === undefined ? latest.settings : mergeLatestAccounts(models.settings, latest.settings);
-            const { displayName: _staleName, promptCacheTtl: _staleTtl, contextWindow: _staleContext, defaultMaxTokens: _staleReserve, ...rest } = mergeAccountChanges(base, changes);
+            const { displayName: _staleName, promptCacheTtl: _staleTtl, claudeDeferTools: _staleDefer, contextWindow: _staleContext, defaultMaxTokens: _staleReserve, ...rest } = mergeAccountChanges(base, changes);
             const savedName = nameDirty ? displayName.trim() : latest.settings.displayName;
             const savedTtl = cacheTtlDirty ? cacheTtl : latest.settings.promptCacheTtl;
+            const configDeferDefault = latest.claudeDeferToolsDefault ?? [];
+            const savedDefer = deferDirty ? (deferEnabled ? parseDeferPatterns(deferPatternsText) : (configDeferDefault.length > 0 ? [] : undefined)) : latest.settings.claudeDeferTools;
             const savedContext = contextDirty ? parseBudget(contextWindow) : latest.settings.contextWindow;
             const savedReserve = reserveDirty ? parseBudget(outputReserve) : latest.settings.defaultMaxTokens;
             const settings = {
                 ...rest,
                 ...(savedName ? { displayName: savedName } : {}),
                 ...(savedTtl ? { promptCacheTtl: savedTtl } : {}),
+                ...(savedDefer === undefined ? {} : { claudeDeferTools: savedDefer }),
                 ...(savedContext === undefined ? {} : { contextWindow: savedContext }),
                 ...(savedReserve === undefined ? {} : { defaultMaxTokens: savedReserve }),
             };
@@ -183,7 +206,7 @@ export function ProviderAccountManager({ provider, name, accountsVersion, rpc, t
     // Encode UTF-16 units rather than using raw account identifiers in DOM ids.
     const accountId = (key) => Array.from({ length: key.length }, (_, index) => key.charCodeAt(index).toString(16).padStart(4, '0')).join('') || 'empty';
     return _jsxs("dialog", { className: "dsh-subscription-manager", ref: dialog, "aria-labelledby": title, "aria-describedby": description, onCancel: event => { if (saveLock.current)
-            event.preventDefault(); }, onClose: onClose, style: { width: 900, maxWidth: 'calc(100vw - 32px)', maxHeight: 'calc(100dvh - 32px)', overflow: 'auto' }, children: [_jsx("style", { children: providerSettingsCss }), _jsxs("div", { style: { ...stack, padding: 20 }, children: [_jsxs("header", { style: { ...actions, justifyContent: 'space-between' }, children: [_jsx("h2", { id: title, style: { margin: 0 }, children: t('accountsTitle', { provider: name }) }), _jsx("button", { type: "button", autoFocus: true, disabled: saving, onClick: onClose, children: t('imageClose') })] }), _jsx("p", { id: description, className: "dsh-subscription-hint", children: t('accountsHint') }), error && _jsx("p", { role: "alert", children: error }), loading && _jsx("p", { role: "status", className: "dsh-subscription-hint", children: t('accountsLoading') }), !loading && (!catalog || !!error) && _jsx("button", { type: "button", onClick: () => setAttempt(value => value + 1), children: t('modelDefaultsRetry') }), catalog && _jsxs("fieldset", { disabled: saving, style: { ...stack, border: 0, margin: 0, padding: 0 }, children: [_jsxs("section", { style: { ...stack, gap: 6, paddingBottom: 8 }, children: [_jsxs("div", { style: { ...actions, gap: 4 }, children: [_jsx("label", { htmlFor: displayNameId, children: _jsx("strong", { children: t('subscriptionDisplayName') }) }), _jsx(SettingHelp, { title: t('subscriptionDisplayName'), hint: t('subscriptionDisplayNameHint'), t: t, portal: false })] }), _jsxs("div", { style: actions, children: [_jsx("input", { id: displayNameId, maxLength: 80, value: displayName, placeholder: name, style: { flex: '1 1 200px' }, onChange: event => { setDisplayName(event.target.value); setNameDirty(true); } }), _jsx("button", { type: "button", disabled: !displayName, onClick: () => { setDisplayName(''); setNameDirty(true); }, children: t('displayNameReset') })] })] }), provider === 'claude' && _jsxs("section", { style: { ...stack, gap: 6, paddingBottom: 8 }, children: [_jsx("label", { htmlFor: cacheTtlId, children: _jsx("strong", { children: t('claudePromptCacheTtl') }) }), _jsxs("select", { id: cacheTtlId, value: cacheTtl, style: { justifySelf: 'start' }, onChange: event => { setCacheTtl(event.target.value); setCacheTtlDirty(true); }, children: [_jsx("option", { value: "", children: t('claudePromptCacheTtlDefault', { ttl: catalog.promptCacheTtlDefault ?? '5m' }) }), PROMPT_CACHE_TTLS.map(ttl => _jsx("option", { value: ttl, children: t(`claudePromptCacheTtl${ttl}`) }, ttl))] }), _jsx("small", { className: "dsh-subscription-hint", children: t('claudePromptCacheTtlHint') })] }), catalog.accounts.length === 0 && _jsx("p", { className: "dsh-subscription-hint", children: t('accountsEmpty') }), catalog.accounts.length > 0 && _jsx(SubscriptionTabs, { prefix: tabIdPrefix, label: t('accountsTabs'), scrollLeftLabel: t('scrollAccountsLeft'), scrollRightLabel: t('scrollAccountsRight'), active: activeAccount, onSelect: setSelectedAccount, tabRefs: tabRefs, tabs: catalog.accounts.map(account => {
+            event.preventDefault(); }, onClose: onClose, style: { width: 900, maxWidth: 'calc(100vw - 32px)', maxHeight: 'calc(100dvh - 32px)', overflow: 'auto' }, children: [_jsx("style", { children: providerSettingsCss }), _jsxs("div", { style: { ...stack, padding: 20 }, children: [_jsxs("header", { style: { ...actions, justifyContent: 'space-between' }, children: [_jsx("h2", { id: title, style: { margin: 0 }, children: t('accountsTitle', { provider: name }) }), _jsx("button", { type: "button", autoFocus: true, disabled: saving, onClick: onClose, children: t('imageClose') })] }), _jsx("p", { id: description, className: "dsh-subscription-hint", children: t('accountsHint') }), error && _jsx("p", { role: "alert", children: error }), loading && _jsx("p", { role: "status", className: "dsh-subscription-hint", children: t('accountsLoading') }), !loading && (!catalog || !!error) && _jsx("button", { type: "button", onClick: () => setAttempt(value => value + 1), children: t('modelDefaultsRetry') }), catalog && _jsxs("fieldset", { disabled: saving, style: { ...stack, border: 0, margin: 0, padding: 0 }, children: [_jsxs("section", { style: { ...stack, gap: 6, paddingBottom: 8 }, children: [_jsxs("div", { style: { ...actions, gap: 4 }, children: [_jsx("label", { htmlFor: displayNameId, children: _jsx("strong", { children: t('subscriptionDisplayName') }) }), _jsx(SettingHelp, { title: t('subscriptionDisplayName'), hint: t('subscriptionDisplayNameHint'), t: t, portal: false })] }), _jsxs("div", { style: actions, children: [_jsx("input", { id: displayNameId, maxLength: 80, value: displayName, placeholder: name, style: { flex: '1 1 200px' }, onChange: event => { setDisplayName(event.target.value); setNameDirty(true); } }), _jsx("button", { type: "button", disabled: !displayName, onClick: () => { setDisplayName(''); setNameDirty(true); }, children: t('displayNameReset') })] })] }), provider === 'claude' && _jsxs("section", { style: { ...stack, gap: 6, paddingBottom: 8 }, children: [_jsx("label", { htmlFor: cacheTtlId, children: _jsx("strong", { children: t('claudePromptCacheTtl') }) }), _jsxs("select", { id: cacheTtlId, value: cacheTtl, style: { justifySelf: 'start' }, onChange: event => { setCacheTtl(event.target.value); setCacheTtlDirty(true); }, children: [_jsx("option", { value: "", children: t('claudePromptCacheTtlDefault', { ttl: catalog.promptCacheTtlDefault ?? '5m' }) }), PROMPT_CACHE_TTLS.map(ttl => _jsx("option", { value: ttl, children: t(`claudePromptCacheTtl${ttl}`) }, ttl))] }), _jsx("small", { className: "dsh-subscription-hint", children: t('claudePromptCacheTtlHint') })] }), provider === 'claude' && _jsxs("section", { style: { ...stack, gap: 6, paddingBottom: 8 }, children: [_jsxs("label", { htmlFor: deferToolsId, style: actions, children: [_jsx("input", { id: deferToolsId, type: "checkbox", checked: deferEnabled, onChange: event => { const next = event.target.checked; setDeferEnabled(next); if (next && !deferPatternsText.trim()) setDeferPatternsText('mcp__*'); setDeferDirty(true); } }), _jsx("strong", { children: t('claudeDeferTools') })] }), deferEnabled && _jsxs("div", { style: { ...stack, gap: 6 }, children: [_jsx("label", { htmlFor: deferPatternsId, className: "dsh-subscription-label", children: t('claudeDeferToolsPatterns') }), _jsx("input", { id: deferPatternsId, type: "text", value: deferPatternsText, placeholder: t('claudeDeferToolsPlaceholder'), "aria-describedby": deferSubmitted && deferInvalid ? deferPatternsId + '-error' : undefined, "aria-invalid": deferSubmitted && deferInvalid || undefined, onChange: event => { setDeferPatternsText(event.target.value); setDeferDirty(true); } }), deferSubmitted && deferInvalid && _jsx("small", { id: deferPatternsId + '-error', role: "alert", children: t('claudeDeferToolsInvalid') })] }), (catalog.claudeDeferToolsDefault?.length ?? 0) > 0 && _jsx("small", { className: "dsh-subscription-hint", children: t('claudeDeferToolsConfigNote', { patterns: catalog.claudeDeferToolsDefault.join(', ') }) }), _jsx("small", { className: "dsh-subscription-hint", children: t('claudeDeferToolsHint') })] }), catalog.accounts.length === 0 && _jsx("p", { className: "dsh-subscription-hint", children: t('accountsEmpty') }), catalog.accounts.length > 0 && _jsx(SubscriptionTabs, { prefix: tabIdPrefix, label: t('accountsTabs'), scrollLeftLabel: t('scrollAccountsLeft'), scrollRightLabel: t('scrollAccountsRight'), active: activeAccount, onSelect: setSelectedAccount, tabRefs: tabRefs, tabs: catalog.accounts.map(account => {
                                     const alias = (changes[account.key] ?? catalog.settings.accounts?.[account.key])?.alias?.trim();
                                     return { key: account.key, id: accountId(account.key), label: alias || account.label,
                                         ariaLabel: alias ? alias + ' — ' + account.label : account.label };
@@ -215,5 +238,5 @@ export function ProviderAccountManager({ provider, name, accountsVersion, rpc, t
                                                                                     edit(account.key, { ...preferences, poolModels: [...next] });
                                                                                 } }), " ", model.name, model.unavailable && ` (${t('modelsUnavailable')})`] }, model.id)), models.length === 0 && _jsx("p", { className: "dsh-subscription-hint", children: t('accountsNoModels') })] })] })] })] }) }, account.key);
                             }), provider === 'codex' && _jsxs("section", { style: { ...stack, gap: 10, paddingBottom: 8 }, children: [_jsx("h3", { style: { margin: 0 }, children: t('codexModelDefaults') }), _jsxs("div", { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: 12, alignItems: 'start' }, children: [_jsxs("div", { style: { ...stack, gap: 6 }, children: [_jsxs("div", { style: { ...actions, gap: 4 }, children: [_jsx("label", { htmlFor: contextWindowId, children: t('codexGlobalContext') }), _jsx(SettingHelp, { title: t('codexGlobalContext'), hint: t('codexGlobalContextHint'), t: t, portal: false })] }), _jsx("input", { id: contextWindowId, type: "text", inputMode: "numeric", value: contextWindow, placeholder: t('codexContextDefault'), "aria-describedby": budgetSubmitted && contextInvalid ? contextWindowId + '-error' : undefined, "aria-invalid": budgetSubmitted && contextInvalid || undefined, onChange: event => { setContextWindow(event.target.value); setContextDirty(true); } }), budgetSubmitted && contextInvalid && _jsx("small", { id: contextWindowId + '-error', role: "alert", children: t('codexBudgetInvalid') })] }), _jsxs("div", { style: { ...stack, gap: 6 }, children: [_jsxs("div", { style: { ...actions, gap: 4 }, children: [_jsx("label", { htmlFor: outputReserveId, children: t('codexOutputReserve') }), _jsx(SettingHelp, { title: t('codexOutputReserve'), hint: t('codexOutputReserveHint'), t: t, portal: false })] }), _jsx("input", { id: outputReserveId, type: "text", inputMode: "numeric", value: outputReserve, placeholder: t('codexBudgetDefault', { value: CODEX_DEFAULT_MAX_TOKENS.toLocaleString() }), "aria-describedby": budgetSubmitted && reserveInvalid ? outputReserveId + '-error' : undefined, "aria-invalid": budgetSubmitted && reserveInvalid || undefined, onChange: event => { setOutputReserve(event.target.value); setReserveDirty(true); } }), budgetSubmitted && reserveInvalid && _jsx("small", { id: outputReserveId + '-error', role: "alert", children: t('codexBudgetInvalid') })] })] })] })] }), _jsx(ProviderModelEditor, { ref: editor, provider: provider, rpc: rpc, t: t, disabled: saving, globalContextWindow: parseBudget(contextWindow), onDirtyChange: setModelsDirty }), _jsxs("footer", { style: { ...stack, gap: 8, borderTop: border, padding: '14px 0 8px',
-                            position: 'sticky', bottom: 0, background: 'var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-layer-1))' }, children: [saveError && _jsx("p", { role: "alert", children: saveError }), _jsxs("div", { style: { ...actions, justifyContent: 'flex-end' }, children: [_jsx("button", { type: "button", disabled: saving, onClick: onClose, children: t('cancel') }), _jsx("button", { type: "button", className: "dsh-subscription-primary", disabled: loading || saving || (!Object.keys(changes).length && !modelsDirty && !nameDirty && !cacheTtlDirty && !contextDirty && !reserveDirty), onClick: () => { void save(); }, children: saving ? t('modelDefaultsSaving') : t('modelsSave') })] })] })] })] });
+                            position: 'sticky', bottom: 0, background: 'var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-layer-1))' }, children: [saveError && _jsx("p", { role: "alert", children: saveError }), _jsxs("div", { style: { ...actions, justifyContent: 'flex-end' }, children: [_jsx("button", { type: "button", disabled: saving, onClick: onClose, children: t('cancel') }), _jsx("button", { type: "button", className: "dsh-subscription-primary", disabled: loading || saving || (!Object.keys(changes).length && !modelsDirty && !nameDirty && !cacheTtlDirty && !deferDirty && !contextDirty && !reserveDirty), onClick: () => { void save(); }, children: saving ? t('modelDefaultsSaving') : t('modelsSave') })] })] })] })] });
 }

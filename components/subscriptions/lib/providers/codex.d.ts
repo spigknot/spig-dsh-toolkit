@@ -164,6 +164,10 @@ export interface CodexAdapterOptions {
      * absent means every request stays on standard routing.
      */
     speedFor?: (sessionId: string | undefined, model: string, account: string) => Promise<boolean> | boolean;
+    /** Optional local aggregate-only metrics sink (counts only, no content or IDs). */
+    onMetrics?: (sample: import('../antigravity-metrics-store.js').AgyMetricsSample) => void;
+    /** Returns true when the current turn belongs to a delegated subagent session. */
+    isDelegated?: (sessionId?: string) => boolean;
 }
 /** Text marking a repaired tool output as an unknown outcome; the model must verify before retrying. */
 export declare const CODEX_UNKNOWN_TOOL_OUTCOME = "The tool call has no recorded result. Its outcome is unknown; verify external state before retrying any operation that may have side effects.";

@@ -5,8 +5,25 @@ import path from 'node:path';
 
 const DAY_MS = 86_400_000;
 const RETENTION_DAYS = 30;
-const VALID_TRANSPORTS = new Set(['acp', 'cli']);
+const MAX_FILE_BYTES = 256 * 1024;
+const VALID_PROVIDERS = new Set(['antigravity', 'codex', 'claude', 'muse']);
+const PROVIDER_TRANSPORTS = {
+  antigravity: new Set(['acp', 'cli']),
+  codex: new Set(['http']),
+  claude: new Set(['http']),
+  muse: new Set(['http']),
+};
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function resolveProviderAndTransport(rawProvider, rawTransport) {
+  const provider = rawProvider === undefined ? 'antigravity' : rawProvider;
+  if (typeof provider !== 'string' || !VALID_PROVIDERS.has(provider)) return null;
+  if (typeof rawTransport !== 'string' || !PROVIDER_TRANSPORTS[provider].has(rawTransport)) return null;
+  return {
+    provider: /** @type {'antigravity' | 'codex' | 'claude' | 'muse'} */ (provider),
+    transport: /** @type {'acp' | 'cli' | 'http'} */ (rawTransport),
+  };
+}
 
 function toNonNegInt(value) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > Number.MAX_SAFE_INTEGER) {
@@ -36,15 +53,19 @@ function sanitizeDay(raw) {
   if (typeof r.date !== 'string' || !DATE_RE.test(r.date) || typeof r.fast !== 'boolean') return null;
   const ms = Date.parse(`${r.date}T00:00:00Z`);
   if (!Number.isFinite(ms) || toUtcDateString(ms) !== r.date) return null;
-  if (typeof r.transport !== 'string' || !VALID_TRANSPORTS.has(r.transport)) return null;
+  const identity = resolveProviderAndTransport(r.provider, r.transport);
+  if (!identity) return null;
+  if (identity.provider !== 'antigravity' && r.fast) return null;
   return {
     date: r.date,
+    provider: identity.provider,
     fast: r.fast === true,
-    transport: /** @type {'acp' | 'cli'} */ (r.transport),
+    transport: identity.transport,
     requests: toNonNegInt(r.requests),
     measured: toNonNegInt(r.measured),
     inputTokens: toNonNegInt(r.inputTokens),
     cacheReadTokens: toNonNegInt(r.cacheReadTokens),
+    cacheWriteTokens: toNonNegInt(r.cacheWriteTokens),
     outputTokens: toNonNegInt(r.outputTokens),
     promptBytes: toNonNegInt(r.promptBytes),
     savedBytes: toNonNegInt(r.savedBytes),
@@ -60,6 +81,7 @@ function cloneDays(days) {
     .map((d) => ({ ...d }))
     .sort((a, b) => {
       if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+      if (a.provider !== b.provider) return a.provider < b.provider ? -1 : 1;
       if (a.transport !== b.transport) return a.transport < b.transport ? -1 : 1;
       return Number(a.fast) - Number(b.fast);
     });
@@ -76,8 +98,8 @@ export function createAgyMetricsStore({ file, now = Date.now }) {
   /** @type {Map<string, import('./antigravity-metrics-store.d.ts').AgyMetricsDay>} */
   const buckets = new Map();
 
-  function bucketKey(date, fast, transport) {
-    return `${date}|${fast ? '1' : '0'}|${transport}`;
+  function bucketKey(date, provider, fast, transport) {
+    return `${date}|${provider}|${fast ? '1' : '0'}|${transport}`;
   }
 
   function pruneDays() {
@@ -92,7 +114,7 @@ export function createAgyMetricsStore({ file, now = Date.now }) {
   let needsPrune = false;
   try {
     const info = fs.lstatSync(file);
-    if (!info.isFile() || info.size > 128 * 1024) throw new Error('Invalid metrics file');
+    if (!info.isFile() || info.size > MAX_FILE_BYTES) throw new Error('Invalid metrics file');
     const rawText = fs.readFileSync(file, 'utf8');
     const parsed = JSON.parse(rawText);
     if (typeof parsed?.paused !== 'boolean' || !Array.isArray(parsed.days)) {
@@ -103,7 +125,7 @@ export function createAgyMetricsStore({ file, now = Date.now }) {
       for (const item of parsed.days) {
         const day = sanitizeDay(item);
         if (day) {
-          buckets.set(bucketKey(day.date, day.fast, day.transport), day);
+          buckets.set(bucketKey(day.date, day.provider, day.fast, day.transport), day);
         }
       }
     }
@@ -202,23 +224,26 @@ export function createAgyMetricsStore({ file, now = Date.now }) {
     try {
       if (paused || !sample || typeof sample !== 'object') return;
       const s = /** @type {Record<string, unknown>} */ (sample);
-      if (typeof s.transport !== 'string' || !VALID_TRANSPORTS.has(s.transport)) return;
+      const identity = resolveProviderAndTransport(s.provider, s.transport);
+      if (!identity) return;
 
       const date = toUtcDateString(now());
-      const fast = s.fast === true;
-      const transport = /** @type {'acp' | 'cli'} */ (s.transport);
-      const key = bucketKey(date, fast, transport);
+      const { provider, transport } = identity;
+      const fast = provider === 'antigravity' && s.fast === true;
+      const key = bucketKey(date, provider, fast, transport);
 
       let day = buckets.get(key);
       if (!day) {
         day = {
           date,
+          provider,
           fast,
           transport,
           requests: 0,
           measured: 0,
           inputTokens: 0,
           cacheReadTokens: 0,
+          cacheWriteTokens: 0,
           outputTokens: 0,
           promptBytes: 0,
           savedBytes: 0,
@@ -236,6 +261,7 @@ export function createAgyMetricsStore({ file, now = Date.now }) {
         day.inputTokens += toNonNegInt(s.inputTokens);
         day.outputTokens += toNonNegInt(s.outputTokens);
         day.cacheReadTokens += toNonNegInt(s.cacheReadTokens);
+        day.cacheWriteTokens += toNonNegInt(s.cacheWriteTokens);
       }
       day.promptBytes += toNonNegInt(s.promptBytes);
       day.savedBytes += toNonNegInt(s.savedBytes);
@@ -285,4 +311,69 @@ export function createAgyMetricsStore({ file, now = Date.now }) {
     clear,
     flush,
   };
+}
+
+/**
+ * Wraps a stateless HTTP provider stream and records aggregate-only local
+ * counts on successful completion. Never logs or forwards prompts, messages,
+ * tool arguments, model names, account keys, or session/request IDs, and
+ * never interrupts the stream.
+ * @template T
+ * @param {AsyncIterable<T>} stream
+ * @param {import('./antigravity-metrics-store.d.ts').ObserveProviderMetricsOptions} config
+ * @returns {AsyncGenerator<T>}
+ */
+export async function* observeProviderMetrics(stream, { sink, provider, options, delegated = false, startedAt = performance.now() }) {
+  if (typeof sink !== 'function' || options?.purpose !== undefined) {
+    yield* stream;
+    return;
+  }
+  let usage;
+  let succeeded = false;
+  let recorded = false;
+  try {
+    for await (const chunk of stream) {
+      if (chunk && typeof chunk === 'object') {
+        const entry = /** @type {Record<string, unknown>} */ (chunk);
+        if (entry.type === 'usage' && entry.usage && typeof entry.usage === 'object') {
+          usage = /** @type {Record<string, unknown>} */ (entry.usage);
+        } else if (entry.type === 'finish') {
+          const reason = /** @type {Record<string, unknown> | undefined} */ (entry.reason);
+          if (reason?.kind !== 'error' && reason?.kind !== 'aborted') {
+            succeeded = true;
+          }
+        }
+      }
+      yield chunk;
+    }
+  } finally {
+    if (succeeded && !recorded && !options?.signal?.aborted) {
+      recorded = true;
+      try {
+        const count = (n) => Number.isSafeInteger(n) && n >= 0;
+        const sample = {
+          provider,
+          transport: /** @type {'http'} */ ('http'),
+          fast: false,
+          delegated: delegated === true,
+          promptBytes: 0,
+          savedBytes: 0,
+          optimizations: 0,
+          rereads: 0,
+          durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+        };
+        if (count(usage?.inputTokens) && count(usage?.outputTokens)) {
+          sample.inputTokens = /** @type {number} */ (usage.inputTokens);
+          sample.outputTokens = /** @type {number} */ (usage.outputTokens);
+          sample.cacheReadTokens = count(usage.cacheReadTokens) ? /** @type {number} */ (usage.cacheReadTokens) : 0;
+          if (provider === 'claude' || count(usage.cacheWriteTokens)) {
+            sample.cacheWriteTokens = count(usage.cacheWriteTokens) ? /** @type {number} */ (usage.cacheWriteTokens) : 0;
+          }
+        }
+        void Promise.resolve(sink(sample)).catch(() => {});
+      } catch {
+        // Observability cannot fail the turn.
+      }
+    }
+  }
 }

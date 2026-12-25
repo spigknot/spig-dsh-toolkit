@@ -424,6 +424,44 @@ test('per-provider rotation limits and account order survive restart and reject 
 	});
 });
 
+test('claudeDeferTools defaults off, persists, validates, and wires Claude deferToolPatterns in bundle and standalone', async (t) => {
+	const Standalone = loadStore(readFileSync(new URL('provider-settings.js', root), 'utf8')
+		.replace(/^import .*;\r?$/gmu, '').replace(/^export /gmu, ''));
+	for (const [label, Store] of [['bundle', BundleStore], ['standalone', Standalone]]) await t.test(label, async (t) => {
+		const dir = mkdtempSync(join(tmpdir(), 'claude-defer-settings-'));
+		t.after(() => rmSync(dir, { recursive: true, force: true }));
+		const file = join(dir, 'settings.json');
+		const store = new Store(file);
+		assert.equal(store.claudeDeferTools(), undefined, 'absent by default (off when config is empty)');
+		await store.set('claude', { promptCacheTtl: '1h', claudeDeferTools: ['mcp__*', 'web_search', 'mcp__*'] });
+		const reloaded = new Store(file);
+		assert.deepEqual(reloaded.claudeDeferTools(), ['mcp__*', 'web_search']);
+		assert.deepEqual(reloaded.get('claude'), { promptCacheTtl: '1h', claudeDeferTools: ['mcp__*', 'web_search'] });
+		await store.set('claude', { claudeDeferTools: [] });
+		assert.deepEqual(new Store(file).claudeDeferTools(), [], 'explicit empty array overrides non-empty plugin config');
+		for (const bad of ['mcp__*', true, null, {}, [''], [' mcp__*'], ['mcp__* '], ['mcp__*\n'], [123]]) {
+			await assert.rejects(async () => store.set('claude', { claudeDeferTools: bad }), /claudeDeferTools/u);
+		}
+		await assert.rejects(async () => store.set('codex', { claudeDeferTools: ['mcp__*'] }), /Claude/u);
+	});
+	const declarations = readFileSync(new URL('provider-settings.d.ts', root), 'utf8');
+	assert.match(declarations, /claudeDeferTools\?: string\[\]/u);
+	assert.match(declarations, /claudeDeferTools\(\): string\[\] \| undefined/u);
+	assert.match(bundle, /deferToolPatterns: \(\) => preferences\.claudeDeferTools\(\) \?\? claudeDeferTools/u);
+	assert.match(bundle, /claudeDeferToolsDefault: claudeDeferTools/u);
+	const client = readFileSync(new URL('client.js', root), 'utf8');
+	const standaloneManager = readFileSync(new URL('client/ProviderAccountManager.js', root), 'utf8');
+	const locales = readFileSync(new URL('client/locales.js', root), 'utf8');
+	for (const key of ['claudeDeferTools', 'claudeDeferToolsHint', 'claudeDeferToolsPatterns', 'claudeDeferToolsPlaceholder', 'claudeDeferToolsInvalid', 'claudeDeferToolsConfigNote']) {
+		assert.ok(client.includes(`${key}:`), `client.js must include locale key ${key}`);
+		assert.ok(locales.includes(`${key}:`), `locales.js must include locale key ${key}`);
+	}
+	assert.match(client, /claudeDeferToolsDefault/u);
+	assert.match(standaloneManager, /claudeDeferToolsDefault/u);
+	assert.match(client, /t\("claudeDeferTools"\)/u);
+	assert.match(standaloneManager, /t\('claudeDeferTools'\)/u);
+});
+
 test('standalone provider-settings.js does not drift from the bundled copy', () => {
 	// Nothing imports it, so it must not pretend to own a method the bundle lacks.
 	const standalone = readFileSync(new URL('provider-settings.js', root), 'utf8');

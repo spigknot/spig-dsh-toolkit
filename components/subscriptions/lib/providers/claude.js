@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { EMPTY_RESPONSE_CODE, errorChain, LlmAdapter, LlmError, ReasoningEffortId } from '@deepseek-ai/dsh-llm';
 import { hostSupportsImageOffload, IMAGE_OFFLOAD_REQUIRED, requiredImageOffloadCount, resolveImages } from '../translate/resolved.js';
 import { assembleAnthropicMessages, isRefusedThinkingError, markMessageCache, requestBaseDigest, streamAnthropic, toAnthropicSystem, toAnthropicTools, toAnthropicToolsDeferred, } from '../translate/anthropic.js';
+import { observeProviderMetrics } from '../antigravity-metrics-store.js';
 import { httpLlmError, idleWatchdog, mapFetchFailure, mergeReasoning, ModelCatalogCache, discoverAcrossAccounts, discoverOrRetryAuth, isDiscoveryAborted, isMissingOrInvalidCredential, oauthEndpointError, OAuthEndpointError, } from './common.js';
 import { AccountTokenManager, DISCOVERY_TIMEOUT_MS, unionAccountCatalogs } from './accounts.js';
 import { proxiedFetch } from '../http.js';
@@ -707,6 +708,7 @@ export class ClaudeAdapter extends LlmAdapter {
         return this.streamCore(options, account);
     }
     async *streamCore(options, account) {
+        const startedAt = performance.now();
         const watchdog = idleWatchdog(options.signal, this.options.streamIdleTimeoutMs);
         try {
             let session = await this.options.tokens.session(account);
@@ -730,7 +732,13 @@ export class ClaudeAdapter extends LlmAdapter {
             if (sent.response.body === null) {
                 throw new LlmError('claude API returned no response body', EMPTY_RESPONSE_CODE);
             }
-            yield* streamAnthropic(sent.response.body, () => { watchdog.pulse(); }, sent.binding);
+            yield* observeProviderMetrics(streamAnthropic(sent.response.body, () => { watchdog.pulse(); }, sent.binding), {
+                sink: this.options.onMetrics,
+                provider: 'claude',
+                options,
+                delegated: this.options.isDelegated?.(options.sessionId) === true,
+                startedAt,
+            });
         }
         catch (error) {
             throw mapFetchFailure('claude API', error, watchdog, options.signal);

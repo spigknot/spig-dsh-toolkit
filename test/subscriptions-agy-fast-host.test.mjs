@@ -19,7 +19,7 @@ const bundle = readFileSync(new URL('index.js', root), 'utf8');
 test('Google adapter derives delegated status from the host session only, independently of workspace resolution', () => {
 	const start = bundle.indexOf('const resolveAgySession =');
 	assert.ok(start >= 0);
-	const scope = new Function('ctx', `${bundle.slice(start, bundle.indexOf('agyMetrics = createAgyMetricsStore(', start))}\nreturn resolveAgySession;`)({
+	const scope = new Function('ctx', `${bundle.slice(start, bundle.indexOf('const acpTransport = createAcpTransport(', start))}\nreturn resolveAgySession;`)({
 		get: name => name === 'agents' ? { get: id => ({session:{header:{origin:id}}}) } : { get: () => 'workspace' }
 	});
 	assert.deepEqual(scope('subagent'), { agySubagent:true, workspaceDir:'workspace' });
@@ -52,11 +52,22 @@ function loadBundleDispatch({ fast = () => false, setFast = () => {} } = {}) {
 	return factory(providerIds, () => 'compaction', () => {}, () => true, () => true, () => {}, fast, setFast);
 }
 
-test('the mounted Google adapter and its settings share the same local metrics store', () => {
-	assert.match(bundle,/createAgyMetricsStore\(\{ file: dshHomePath\("plugins", "subscriptions", "agy-metrics.json"\)/u);
+test('the mounted Google, Codex, Claude, and Muse adapters share the same local metrics store', () => {
+	assert.match(bundle, /createAgyMetricsStore\(\{ file: dshHomePath\("plugins", "subscriptions", "agy-metrics.json"\)/u);
 	assert.ok(bundle.includes('onMetrics: agyMetrics.record'));
 	assert.ok(bundle.includes('modelDefaults, {\n\t\tagyMetrics,'));
 	assert.ok(bundle.includes('agyMetrics.flush()'));
+	assert.equal((bundle.match(/onMetrics: agyMetrics\.record/gu) ?? []).length, 4, 'antigravity, codex, claude, and muse must share agyMetrics.record');
+	for (const [label, file, provider] of [
+		['standalone codex', 'providers/codex.js', 'codex'],
+		['standalone claude', 'providers/claude.js', 'claude'],
+		['standalone muse', 'muse-provider.js', 'muse'],
+	]) {
+		const src = readFileSync(new URL(file, root), 'utf8');
+		assert.match(src, new RegExp(`observeProviderMetrics\\([\\s\\S]*?provider:\\s*['"]${provider}['"]`, 'u'), `${label} must observe provider metrics`);
+	}
+	assert.match(bundle, /observeProviderMetrics\(streamAnthropic\([\s\S]*?provider: "claude"/u);
+	assert.match(bundle, /observeProviderMetrics\(streamResponses\([\s\S]*?provider: "codex"/u);
 });
 
 test('metrics routes are owner-only, explicit and independent of account settings', async () => {

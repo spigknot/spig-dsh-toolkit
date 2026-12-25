@@ -84,7 +84,7 @@ test('bundled src/translate/anthropic.ts matches standalone sanitizeAnthropicToo
 	const bundled = new Function(
 		'createHash', 'CONTEXT_WINDOW_EXCEEDED_CODE', 'EMPTY_RESPONSE_CODE', 'ToolCallId', 'LlmError',
 		'parseJsonText', 'isQuotaExceededError', 'isContextWindowExceededError',
-		`${region}\nreturn { sanitizeAnthropicToolId, assembleAnthropicMessages };`,
+		`${region}\nreturn { sanitizeAnthropicToolId, assembleAnthropicMessages, toAnthropicTools, toAnthropicToolsDeferred };`,
 	)(createHash, 'CONTEXT_WINDOW_EXCEEDED', 'EMPTY_RESPONSE', (id) => id, LlmError, JSON.parse, () => false, () => false);
 
 	const sampleIds = [
@@ -121,6 +121,19 @@ test('bundled src/translate/anthropic.ts matches standalone sanitizeAnthropicToo
 		{ role: 'user', content: [{ type: 'tool-result', toolCallId: id2, content: [{ type: 'text', text: 'out2' }] }] },
 	];
 	assert.deepEqual(bundled.assembleAnthropicMessages(messages).messages, standaloneAnthropic.toAnthropicMessages(messages));
+
+	const tools = [
+		{ name: 'read', description: 'r', parameters: { type: 'object', properties: {} } },
+		{ name: 'mcp__gh__list', description: 'g', parameters: { type: 'object', properties: {} } },
+		{ name: 'bash', description: 'b', parameters: { type: 'object', properties: {} } },
+	];
+	assert.deepEqual(bundled.toAnthropicToolsDeferred(tools, { deferPatterns: [] }), standaloneAnthropic.toAnthropicTools(tools));
+	const deferredBundled = bundled.toAnthropicToolsDeferred(tools, { deferPatterns: ['mcp__*'] });
+	const deferredStandalone = standaloneAnthropic.toAnthropicToolsDeferred(tools, { deferPatterns: ['mcp__*'] });
+	assert.deepEqual(deferredBundled, deferredStandalone);
+	assert.equal(deferredBundled[0].name, 'tool_search_tool_regex');
+	assert.equal(deferredBundled.find((t) => t.name === 'mcp__gh__list').defer_loading, true);
+	assert.equal(deferredBundled.find((t) => t.name === 'read').defer_loading, undefined);
 });
 
 test('bundled src/providers/rate-limit.ts matches standalone fail-fast quota wait defaults and policy', () => {
@@ -154,7 +167,7 @@ test('bundled src/translate/responses.ts matches standalone replayState, call_id
 		'createHash', 'CONTEXT_WINDOW_EXCEEDED_CODE', 'EMPTY_RESPONSE_CODE', 'QUOTA_EXCEEDED_CODE', 'ToolCallId', 'LlmError',
 		'isQuotaExceededError', 'isContextWindowExceededError', 'parseSse', 'withToolResultImages',
 		`${region}
-return { toResponsesInput, normalizeResponsesCallIds: normalizeResponsesCallIds$1, reconcileResponsesInputToolCalls, ResponsesStreamTranslator };`,
+return { toResponsesInput, toResponsesTools, normalizeResponsesCallIds: normalizeResponsesCallIds$1, reconcileResponsesInputToolCalls, ResponsesStreamTranslator };`,
 	)(createHash, 'CONTEXT_WINDOW_EXCEEDED', 'EMPTY_RESPONSE', 'QUOTA_EXCEEDED', (id) => id, LlmError, () => false, () => false, async function* () {}, (m) => m);
 
 	const sseEvents = [
@@ -202,6 +215,20 @@ return { toResponsesInput, normalizeResponsesCallIds: normalizeResponsesCallIds$
 
 	const unbalanced = [{ type: 'function_call', call_id: 'c1', name: 'x', arguments: '{}' }, { type: 'function_call_output', call_id: 'orphan', output: 'y' }];
 	assert.deepEqual(bundled.reconcileResponsesInputToolCalls(unbalanced), standaloneResponses.reconcileResponsesInputToolCalls(unbalanced));
+
+	const rawTools = [
+		{ name: 'zebra', description: 'z', parameters: { type: 'object', properties: {} } },
+		{ name: 'alpha', description: 'a', parameters: { type: 'object', properties: {} } },
+		{ name: 'Alpha', description: 'A', parameters: { type: 'object', properties: {} } },
+		{ name: 'beta', description: 'b', parameters: { type: 'object', properties: {} } },
+	];
+	const rawOrder = rawTools.map((t) => t.name);
+	const sTools = standaloneResponses.toResponsesTools(rawTools, { strict: false });
+	const bTools = bundled.toResponsesTools(rawTools, { strict: false });
+	assert.deepEqual(bTools, sTools);
+	assert.deepEqual(bTools.map((t) => t.name), ['Alpha', 'alpha', 'beta', 'zebra']);
+	assert.deepEqual(rawTools.map((t) => t.name), rawOrder, 'toResponsesTools must not mutate caller tools');
+	assert.deepEqual(bundled.toResponsesTools(rawTools), standaloneResponses.toResponsesTools(rawTools));
 });
 
 test('bundled src/translate/chat-completions.ts matches standalone call_id normalization and reasoning_content replay', () => {

@@ -143,6 +143,10 @@ export interface ClaudeAdapterOptions {
      * value; `apply` passes the configured list, which changes with a config reload.
      */
     deferToolPatterns?: () => readonly string[];
+    /** Optional local aggregate-only metrics sink (counts only, no content or IDs). */
+    onMetrics?: (sample: import('../antigravity-metrics-store.js').AgyMetricsSample) => void;
+    /** Returns true when the current turn belongs to a delegated subagent session. */
+    isDelegated?: (sessionId?: string) => boolean;
 }
 /**
  * Anthropic rejects any image edge over 2000px once a request carries many

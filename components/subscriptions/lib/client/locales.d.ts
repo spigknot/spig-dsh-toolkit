@@ -21,6 +21,12 @@ export declare const en: {
     claudePromptCacheTtlDefault: string;
     claudePromptCacheTtl5m: string;
     claudePromptCacheTtl1h: string;
+    claudeDeferTools: string;
+    claudeDeferToolsHint: string;
+    claudeDeferToolsPatterns: string;
+    claudeDeferToolsPlaceholder: string;
+    claudeDeferToolsInvalid: string;
+    claudeDeferToolsConfigNote: string;
     accountsHint: string;
     accountsTabs: string;
     scrollProvidersLeft: string;
@@ -301,6 +307,12 @@ export declare const zh: {
     claudePromptCacheTtlDefault: string;
     claudePromptCacheTtl5m: string;
     claudePromptCacheTtl1h: string;
+    claudeDeferTools: string;
+    claudeDeferToolsHint: string;
+    claudeDeferToolsPatterns: string;
+    claudeDeferToolsPlaceholder: string;
+    claudeDeferToolsInvalid: string;
+    claudeDeferToolsConfigNote: string;
     accountsHint: string;
     accountsTabs: string;
     scrollProvidersLeft: string;

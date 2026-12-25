@@ -41,6 +41,8 @@ export interface ProviderPreferences {
     tools?: Partial<Record<SubscriptionTool, boolean>>;
     /** Claude only: overrides the plugin config's `claudePromptCacheTtl`; absent follows config. */
     promptCacheTtl?: PromptCacheTtlSetting;
+    /** Claude only: overrides the plugin config's `claudeDeferTools` patterns (`[]` disables; absent follows config, default empty/off). */
+    claudeDeferTools?: string[];
     /**
      * Antigravity only: keeps the CLI shell-free so the route answers in text.
      * Absent means on — the CLI's command executor fails on this host, and with
@@ -81,6 +83,8 @@ export declare class ProviderSettingsStore {
     subagentSpeed(model: string): SubagentSpeedTier;
     /** The Settings-page Claude cache TTL; undefined follows the plugin config. Read per request, so no clone. */
     promptCacheTtl(): PromptCacheTtlSetting | undefined;
+    /** The Settings-page Claude deferred tool patterns; undefined follows the plugin config. Read per request, so no clone. */
+    claudeDeferTools(): string[] | undefined;
     /** Opt-in to persistent ACP; existing profiles keep the compaction route. */
     agyTransport(): AgyTransport;
     /** The Antigravity empty-reply fix; on unless the user turned it off. Read per request, so no clone. */

@@ -13,6 +13,7 @@
 
 import { createHash } from "node:crypto";
 import { parseSse } from "./translate/sse.js";
+import { observeProviderMetrics } from "./antigravity-metrics-store.js";
 import { mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -768,6 +769,7 @@ export function createMuseAdapterClass(deps) {
 		}
 
 		async *streamCore(options, account) {
+			const startedAt = performance.now();
 			const watchdog = idleWatchdog(options.signal, this.options.streamIdleTimeoutMs);
 			try {
 				let session = await this.options.tokens.session(account);
@@ -818,7 +820,13 @@ export function createMuseAdapterClass(deps) {
 				const body = session.authMode === 'oauth' && account && this.options.onSubscriptionUsage
 					? museUsageStream(attempt.response.body, usage => this.options.onSubscriptionUsage(account, usage), pulse)
 					: attempt.response.body;
-				yield* streamResponses(body, pulse, transform);
+				yield* observeProviderMetrics(streamResponses(body, pulse, transform), {
+					sink: this.options.onMetrics,
+					provider: "muse",
+					options,
+					delegated: this.options.isDelegated?.(options.sessionId) === true,
+					startedAt,
+				});
 			} catch (error) {
 				throw mapFetchFailure("muse API", error, watchdog, options.signal);
 			} finally {

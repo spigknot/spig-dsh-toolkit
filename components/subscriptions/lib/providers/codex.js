@@ -10,6 +10,7 @@ import { ToolCallId } from '../compat.js';
 import { decodeJwtPayload } from '../auth/jwt.js';
 import { resolveImages } from '../translate/resolved.js';
 import { streamResponses, toResponsesInput, toResponsesTools } from '../translate/responses.js';
+import { observeProviderMetrics } from '../antigravity-metrics-store.js';
 import { deterministicSessionId, effortDisplayName, httpLlmError, idleWatchdog, mapFetchFailure, mergeReasoning, ModelCatalogCache, discoverAcrossAccounts, discoverOrRetryAuth, isDiscoveryAborted, isDiscoveryAuthFailure, isMissingOrInvalidCredential, oauthEndpointError, OAuthEndpointError, } from './common.js';
 import { AccountTokenManager, DISCOVERY_TIMEOUT_MS, unionAccountCatalogs } from './accounts.js';
 import { proxiedFetch } from '../http.js';
@@ -915,6 +916,7 @@ export class CodexAdapter extends LlmAdapter {
         return this.streamCore(options, account);
     }
     async *streamCore(options, account) {
+        const startedAt = performance.now();
         const watchdog = idleWatchdog(options.signal, this.options.streamIdleTimeoutMs);
         try {
             // Bind credentials and tier entitlement to the same local account, including the 401 retry.
@@ -936,7 +938,13 @@ export class CodexAdapter extends LlmAdapter {
             if (response.body === null) {
                 throw new LlmError('codex API returned no response body', EMPTY_RESPONSE_CODE);
             }
-            yield* streamResponses(response.body, () => { watchdog.pulse(); });
+            yield* observeProviderMetrics(streamResponses(response.body, () => { watchdog.pulse(); }), {
+                sink: this.options.onMetrics,
+                provider: 'codex',
+                options,
+                delegated: this.options.isDelegated?.(options.sessionId) === true,
+                startedAt,
+            });
         }
         catch (error) {
             throw mapFetchFailure('codex API', error, watchdog, options.signal);

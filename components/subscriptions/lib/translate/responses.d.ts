@@ -63,7 +63,7 @@ export declare function toResponsesInput(messages: readonly TranslatableMessage[
  * Other providers keep their existing defaults unless explicitly opted out.
  * @param tools - tool schemas from the request.
  * @param options - provider-specific opt-out from strict schema normalization.
- * @returns Responses `tools` array entries.
+ * @returns Responses `tools` array entries, ordered by tool name.
  */
 export declare function toResponsesTools(tools: readonly ToolSchema[], options?: {
     strict?: false;

@@ -523,4 +523,60 @@ describe('Provider wire parity: OpenCode, Muse, and CommandCode', () => {
 		assert.match(sent[1].body.input[1].call_id, /^[A-Za-z0-9_-]{1,64}$/u);
 		assert.equal(sent[1].body.input[1].call_id, sent[1].body.input[2].call_id);
 	});
+
+	it('toResponsesTools sorts tools deterministically by name without mutating caller input', () => {
+		const schema = { type: 'object', properties: {} };
+		const orderA = [
+			{ name: 'zebra', description: 'z', parameters: schema },
+			{ name: 'beta', description: 'b', parameters: schema },
+			{ name: 'Alpha', description: 'A', parameters: schema },
+			{ name: 'alpha', description: 'a', parameters: schema },
+		];
+		const orderB = [orderA[3], orderA[0], orderA[2], orderA[1]];
+		const snapshotA = orderA.map((t) => t.name);
+		const wireA = toResponsesTools(orderA, { strict: false });
+		const wireB = toResponsesTools(orderB, { strict: false });
+		assert.deepEqual(orderA.map((t) => t.name), snapshotA, 'must not mutate caller tools array');
+		assert.deepEqual(wireA.map((t) => t.name), ['Alpha', 'alpha', 'beta', 'zebra']);
+		assert.deepEqual(wireA, wireB, 'wire tools must be identical regardless of registration order');
+		assert.ok(wireA.every((t) => t.type === 'function' && t.strict === false));
+		const defaultStrict = toResponsesTools(orderA);
+		assert.ok(defaultStrict.every((t) => !('strict' in t)));
+	});
+
+	it('observeProviderMetrics captures Claude cacheWriteTokens from real Anthropic SSE without storing content or IDs', async (t) => {
+		const { mkdtempSync, rmSync, readFileSync } = await import('node:fs');
+		const { tmpdir } = await import('node:os');
+		const { join } = await import('node:path');
+		const { createAgyMetricsStore, observeProviderMetrics } = await import('../components/subscriptions/lib/antigravity-metrics-store.js');
+		const dir = mkdtempSync(join(tmpdir(), 'claude-sse-metrics-'));
+		t.after(() => rmSync(dir, { recursive: true, force: true }));
+		const file = join(dir, 'metrics.json');
+		const store = createAgyMetricsStore({ file });
+		const body = sseResponse([
+			{ type: 'message_start', message: { id: 'msg_secret_1', usage: { input_tokens: 40, cache_read_input_tokens: 2000, cache_creation_input_tokens: 650 } } },
+			{ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+			{ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'secret claude reply' } },
+			{ type: 'content_block_stop', index: 0 },
+			{ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 35 } },
+			{ type: 'message_stop' },
+		]).body;
+		for await (const _ of observeProviderMetrics(streamAnthropic(body, () => {}), {
+			sink: store.record,
+			provider: 'claude',
+			options: { sessionId: 'sess_claude_secret', model: 'claude-opus-5' },
+			delegated: false,
+		})) {}
+		await store.flush();
+		const raw = readFileSync(file, 'utf8');
+		assert.doesNotMatch(raw, /msg_secret_1|sess_claude_secret|secret claude reply|claude-opus-5/u);
+		const day = store.snapshot().days.find((d) => d.provider === 'claude');
+		assert.ok(day);
+		assert.equal(day.requests, 1);
+		assert.equal(day.measured, 1);
+		assert.equal(day.inputTokens, 40);
+		assert.equal(day.cacheReadTokens, 2000);
+		assert.equal(day.cacheWriteTokens, 650);
+		assert.equal(day.outputTokens, 35);
+	});
 });
