@@ -472,3 +472,119 @@ test('ACP transport sets denyNativeTools and denies read_file(*) in settings.jso
 		}
 	}
 });
+
+// ---------------------------------------------------------------------------
+// Recovery after Google refuses the conversation content (429 with quota left)
+// ---------------------------------------------------------------------------
+
+const call = (id, args = { file_path: `${id}.txt` }) => ({ role: 'assistant', content: [{ type: 'tool-call', id, name: 'read', arguments: JSON.stringify(args) }] });
+const result = (id, text) => ({ role: 'tool', toolCallId: id, source: { kind: 'tool', callId: id }, content: [{ type: 'text', text }] });
+const said = (text) => ({ role: 'assistant', content: [{ type: 'text', text }] });
+
+/** A provider that refuses any prompt holding BLOCKED, as Google does with some text. */
+async function refusing(t, extra = {}) {
+	const root = await fs.mkdtemp(path.join(os.tmpdir(), 'spig-acp-refused-'));
+	const prompts = [], warnings = [], transports = [];
+	const make = () => {
+		const transport = createAcpTransport({
+			root, modeOf: () => 'acp', bridgeEnabledOf: () => true, onWarn: (m) => warnings.push(m),
+			fallback: async function* () { throw new Error('fallback must not run'); },
+			clientFactory: () => ({
+				alive: true, async initialize() {}, async newSession() { return 'agy'; }, async loadSession() { return false; },
+				async *prompt({ text }) {
+					prompts.push(text);
+					if (text.includes('BLOCKED')) throw Object.assign(new Error('refused'), { code: 'ANTIGRAVITY_CLI', status: 429, refused: 'RESOURCE_EXHAUSTED (code 429): x' });
+					yield* textChunks('done');
+				},
+				dispose() { this.alive = false; }
+			}),
+			...extra
+		});
+		transports.push(transport);
+		return transport;
+	};
+	t.after(async () => { for (const x of transports) await x.disposeAll(); await fs.rm(root, { recursive: true, force: true }); });
+	const run = (transport, messages, o) => collect(transport.stream({ sessionId: 'dsh-refused', model: 'gemini-4-neon', messages, tools, ...o }));
+	return { root, prompts, warnings, make, run };
+}
+const stuck = [ask('review the diff'), call('c1'), result('c1', 'clean output'), call('c2'), result('c2', 'diff with BLOCKED text')];
+
+test('after a content refusal the same session continues without its earlier tool outputs, also after a restart', async t => {
+	const f = await refusing(t);
+	let transport = f.make();
+	await assert.rejects(f.run(transport, stuck), (error) => {
+		assert.equal(error.code, 'ANTIGRAVITY_CLI', 'not retried by DSH: agy already did');
+		assert.equal(error.status, 429);
+		assert.match(error.message, /RESOURCE_EXHAUSTED/u);
+		assert.match(error.message, /[Ss]end another message/u);
+		return true;
+	});
+	const next = [...stuck, ask('continue')];
+	await f.run(transport, next);
+	const prompt = f.prompts.at(-1);
+	assert.ok(!prompt.includes('BLOCKED') && !prompt.includes('clean output'));
+	assert.equal(prompt.split('Output withheld').length - 1, 2);
+	for (const kept of ['review the diff', 'c1.txt', 'c2.txt', 'continue']) assert.ok(prompt.includes(kept), kept);
+
+	// The history in DSH still holds the text, so a rebuild must keep it out.
+	await transport.disposeAll();
+	transport = f.make();
+	const later = [...next, said('done'), ask('read again'), call('c3'), result('c3', 'fresh output')];
+	await f.run(transport, later);
+	assert.ok(!f.prompts.at(-1).includes('BLOCKED'));
+	assert.ok(f.prompts.at(-1).includes('fresh output'), 'results after the refusal are delivered');
+	assert.equal(f.prompts.length, 3);
+	assert.ok(f.warnings.every((m) => !m.includes('BLOCKED') && !m.includes('diff with')));
+});
+
+test('a second refusal moves the cut forward; with nothing left to withhold it asks for a new session', async t => {
+	const f = await refusing(t);
+	const transport = f.make();
+	await assert.rejects(f.run(transport, stuck), /[Ss]end another message/u);
+	const again = [...stuck, ask('continue'), call('c3'), result('c3', 'BLOCKED again')];
+	await assert.rejects(f.run(transport, again), /[Ss]end another message/u);
+	await f.run(transport, [...again, ask('continue')]);
+	assert.ok(!f.prompts.at(-1).includes('BLOCKED'));
+	await assert.rejects(f.run(transport, [...again, ask('explain BLOCKED')]), /already left out[\s\S]*new session/u);
+	await assert.rejects(f.run(f.make(), [ask('BLOCKED')], { sessionId: 'no-tools' }), /new session/u);
+});
+
+test('a refusal with the quota used up keeps the tool outputs', async t => {
+	const models = [];
+	const f = await refusing(t, { quotaExhausted: async (model) => { models.push(model); return true; } });
+	const transport = f.make();
+	await assert.rejects(f.run(transport, stuck), /quota is used up/u);
+	await assert.rejects(f.run(transport, [...stuck, ask('continue')]), /quota is used up/u);
+	assert.ok(f.prompts.at(-1).includes('clean output'));
+	assert.deepEqual(models, ['gemini-4-neon', 'gemini-4-neon']);
+});
+
+test('a failed quota check still recovers, and other failures never withhold anything', async t => {
+	const f = await refusing(t, { quotaExhausted: async () => { throw new Error('offline'); } });
+	const transport = f.make();
+	await assert.rejects(f.run(transport, stuck));
+	await f.run(transport, [...stuck, ask('continue')]);
+	assert.ok(!f.prompts.at(-1).includes('BLOCKED'));
+
+	const g = await fixture(t);
+	g.setReply(() => { throw Object.assign(new Error('auth'), { code: 'AUTH' }); });
+	const clean = stuck.slice(0, 3);
+	await assert.rejects(collect(g.transport.stream(g.options(clean))), { code: 'AUTH' });
+	g.setReply(() => 'ok');
+	await collect(g.transport.stream(g.options([...clean, ask('continue')])));
+	assert.ok(g.prompts.at(-1).includes('clean output'));
+});
+
+test('compacting the refused span lifts the cut, and archives never hold withheld output', async t => {
+	const f = await refusing(t, { limitBytes: 9_000 });
+	const transport = f.make();
+	const long = [ask('old'), call('c0'), result('c0', 'filler '.repeat(300)), said('older answer '.repeat(900)), ...stuck];
+	await assert.rejects(f.run(transport, long));
+	const before = new Set(await fs.readdir(f.root, { recursive: true }));
+	await f.run(transport, [...long, ask('continue')]);
+	const archives = (await fs.readdir(f.root, { recursive: true })).filter((name) => /agy-(?:context|tool-results)-/u.test(name) && !before.has(name));
+	assert.ok(archives.length > 0, 'the fixture must page');
+	for (const name of archives) assert.ok(!/BLOCKED|filler/u.test(await fs.readFile(path.join(f.root, name), 'utf8')));
+	await f.run(transport, [ask('summary of the task'), call('n1'), result('n1', 'new output'), ask('go on')]);
+	assert.ok(f.prompts.at(-1).includes('new output'));
+});

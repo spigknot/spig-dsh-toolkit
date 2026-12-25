@@ -51,6 +51,7 @@ export function createCliAdapter({
   list,
   run,
   stream,
+  supportsImages = () => stream !== undefined,
   displayName = () => undefined,
   modelName = (_id, fallback) => fallback,
   defaultEffortOf = () => undefined,
@@ -88,7 +89,7 @@ export function createCliAdapter({
     provider,
     id,
     name,
-    inputModalities: ['text'],
+    inputModalities: supportsImages(id) ? ['text', 'image'] : ['text'],
     context: { contextWindow: CLI_CONTEXT_WINDOW },
     defaultMaxTokens: CLI_DEFAULT_MAX_TOKENS
   });

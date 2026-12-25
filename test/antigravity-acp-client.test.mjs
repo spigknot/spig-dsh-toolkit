@@ -579,3 +579,60 @@ test('loadSession rejects partial replay that omits the last committed turn and 
 		'complete replay matching turn count and last answer digest must be accepted',
 	);
 });
+
+test('prompt forwards ACP image content blocks and enforces server promptCapabilities.image', async (t) => {
+	const fx = fake(t, (request, io) => {
+		if (request.method === 'initialize') {
+			return io.reply(request, { ...initResult, agentCapabilities: { promptCapabilities: { image: true } } });
+		}
+		if (request.method === 'session/new') return io.reply(request, { sessionId: 'img-s', ...defaultMode });
+		if (request.method === 'session/prompt') {
+			update(io, 'img-s', 'agent_message_chunk', { content: { type: 'text', text: 'Red' } });
+			return io.reply(request, { stopReason: 'end_turn' });
+		}
+		io.reply(request, {});
+	});
+	await fx.client.initialize();
+	const sessionId = await fx.client.newSession();
+	const images = [{ data: 'iVBORw0KGgo=', mimeType: 'image/png' }];
+	const chunks = await Array.fromAsync(fx.client.prompt({ sessionId, text: 'What color?', images }));
+	assert.equal(chunks.find((c) => c.type === 'text-delta')?.text, 'Red');
+	const sentPrompt = fx.sent.find((r) => r.method === 'session/prompt');
+	assert.deepEqual(sentPrompt.params.prompt, [
+		{ type: 'text', text: 'What color?' },
+		{ type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' },
+	]);
+	await assert.rejects(
+		Array.fromAsync(fx.client.prompt({ sessionId, text: 'bad', images: [{ data: '', mimeType: 'image/png' }] })),
+		{ code: 'INVALID_REQUEST' },
+	);
+
+	const noImage = fake(t, (request, io) => {
+		if (request.method === 'initialize') {
+			return io.reply(request, { ...initResult, agentCapabilities: { promptCapabilities: { image: false } } });
+		}
+		if (request.method === 'session/new') return io.reply(request, { sessionId: 'no-img', ...defaultMode });
+		io.reply(request, {});
+	});
+	await noImage.client.initialize();
+	const noImgId = await noImage.client.newSession();
+	await assert.rejects(
+		Array.fromAsync(noImage.client.prompt({ sessionId: noImgId, text: 'hi', images })),
+		{ code: 'UNSUPPORTED_CONTENT' },
+	);
+	assert.equal(noImage.sent.some((r) => r.method === 'session/prompt'), false);
+});
+
+test('loadSession counts image user_message_chunk updates during replay', async (t) => {
+	const fx = fake(t, withInit((request, io) => {
+		if (request.method === 'session/set_model') return io.reply(request, {});
+		if (request.method === 'session/load') {
+			update(io, 'img-replay', 'user_message_chunk', { content: { type: 'image', mimeType: 'image/png', data: 'AAAA' } });
+			update(io, 'img-replay', 'agent_message_chunk', { content: { type: 'text', text: 'saw it' } });
+			return io.reply(request, defaultMode);
+		}
+		io.reply(request, {});
+	}));
+	await fx.client.initialize();
+	assert.equal(await fx.client.loadSession({ sessionId: 'img-replay', model: 'm', expectedTurns: 1 }), true);
+});

@@ -390,3 +390,139 @@ test('restart with partial replay preserves the second committed turn, full repl
   );
   assert.equal(promptCalls.length, promptsBeforeCancel, 'cancellation must not trigger resend');
 });
+
+test('ACP resolves attached, image-only, and tool-result images, keeps incremental turns lean, and protects auxiliary/fallback routes', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'spig-acp-images-'));
+  const { createAcpTransport } = await import('../components/subscriptions/lib/antigravity-acp-transport.js');
+  const prompts = [];
+  const fallbackCalls = [];
+  const reads = [];
+  let seq = 0;
+  let promptFailCount = 0;
+  const pngBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4]);
+  const jpgBytes = Buffer.from([255, 216, 255, 224, 5, 6, 7, 8]);
+  const blobs = new Map([
+    ['sha256:img1', { data: pngBytes, ref: { attachmentId: 'sha256:img1', mediaType: 'image/png', bytes: pngBytes.length, width: 64, height: 64, name: 'screen.png' } }],
+    ['sha256:img2', { data: jpgBytes, ref: { attachmentId: 'sha256:img2', mediaType: 'image/jpeg', bytes: jpgBytes.length, width: 32, height: 32, name: 'tool.jpg' } }],
+  ]);
+  const attachments = {
+    async readImage(ref) {
+      reads.push(ref.attachmentId);
+      const entry = blobs.get(ref.attachmentId);
+      if (!entry) throw new Error(`missing ${ref.attachmentId}`);
+      return entry;
+    },
+  };
+  let nextReply = () => 'saw-image';
+  const transport = createAcpTransport({
+    root,
+    modeOf: () => 'acp',
+    resolveAttachments: () => attachments,
+    fallback: async function* (opts) { fallbackCalls.push(opts); yield* emit('fallback-summary'); },
+    clientFactory: () => {
+      let alive = true;
+      return {
+        get alive() { return alive; },
+        async initialize() {},
+        async newSession() { return `agy-img-${++seq}`; },
+        async loadSession() { return true; },
+        async *prompt({ text, images }) {
+          if (promptFailCount > 0) {
+            promptFailCount -= 1;
+            throw failure('ACP_TRANSPORT');
+          }
+          prompts.push({ text, images: images ?? [] });
+          yield* emit(nextReply(text));
+        },
+        dispose() { alive = false; },
+      };
+    },
+  });
+  t.after(async () => { await transport.disposeAll(); await fs.rm(root, { force: true, recursive: true }); });
+
+  const tools = [{ name: 'read_image', description: 'Read image', parameters: { type: 'object', properties: { file_path: { type: 'string' } } } }];
+
+  // 1) User attaches an image with no text (image-only turn) on Neon.
+  const ref1 = blobs.get('sha256:img1').ref;
+  const imgOnlyTurn = { role: 'user', source: { kind: 'user' }, content: [{ type: 'image', attachment: ref1 }] };
+  await collect(transport.stream({ sessionId: 'img-s1', model: 'gemini-4-neon-high', tools, messages: [imgOnlyTurn] }));
+  assert.equal(prompts.length, 1);
+  assert.ok(prompts[0].text.includes('[Attached image #1 (image/png)]'));
+  assert.deepEqual(prompts[0].images, [{ data: pngBytes.toString('base64'), mimeType: 'image/png' }]);
+  assert.deepEqual(reads, ['sha256:img1']);
+
+  // 2) Incremental text-only follow-up emits a bridged read_image call and must NOT re-read or re-send image #1.
+  const tag = /<(dsh_tc_[0-9a-f]{12})>/u.exec(prompts[0].text)?.[1];
+  assert.ok(tag, 'bridge tag must be present in initial prompt');
+  nextReply = () => `<${tag}>{"name":"read_image","arguments":{"file_path":"tool.jpg"}}</${tag}>`;
+  const followUp = ask('read tool.jpg');
+  const step2 = await collect(transport.stream({ sessionId: 'img-s1', model: 'gemini-4-neon-high', tools, messages: [imgOnlyTurn, answer('saw-image'), followUp] }));
+  const emittedCall = step2.find((c) => c.type === 'block-end' && c.block?.type === 'tool-call')?.block;
+  assert.equal(emittedCall?.name, 'read_image');
+  assert.equal(prompts.length, 2);
+  assert.deepEqual(prompts[1].images, []);
+  assert.deepEqual(reads, ['sha256:img1']);
+
+  // 3) Incremental tool result carrying an image (read_image) sends only the new image inline in ACP.
+  nextReply = () => 'saw-image';
+  const ref2 = blobs.get('sha256:img2').ref;
+  const toolCall = { role: 'assistant', content: [emittedCall] };
+  const toolResult = { role: 'tool', toolCallId: emittedCall.id, content: [{ type: 'text', text: 'loaded' }, { type: 'image', attachment: ref2 }] };
+  await collect(transport.stream({ sessionId: 'img-s1', model: 'gemini-4-neon-high', tools, messages: [imgOnlyTurn, answer('saw-image'), followUp, toolCall, toolResult] }));
+  assert.equal(prompts.length, 3);
+  assert.ok(prompts[2].text.includes('[Attached image #1 (image/jpeg)]'));
+  assert.deepEqual(prompts[2].images, [{ data: jpgBytes.toString('base64'), mimeType: 'image/jpeg' }]);
+  assert.deepEqual(reads, ['sha256:img1', 'sha256:img2']);
+
+  // 4) Switching model (Neon -> Carbon) rebuilds ACP session and respects offloaded:true on older images.
+  const offloadedFirst = { role: 'user', source: { kind: 'user' }, content: [{ type: 'image', attachment: ref1, offloaded: true }] };
+  const carbonAsk = ask('compare on carbon');
+  const readsBeforeCarbon = reads.length;
+  await collect(transport.stream({ sessionId: 'img-s1', model: 'gemini-4-carbon-high', tools, messages: [offloadedFirst, answer('saw-image'), followUp, toolCall, toolResult, answer('saw-image'), carbonAsk] }));
+  assert.equal(prompts.length, 4);
+  assert.ok(prompts[3].text.includes('image omitted to fit request image limits; sha256:img1'));
+  assert.deepEqual(prompts[3].images, [{ data: jpgBytes.toString('base64'), mimeType: 'image/jpeg' }]);
+  assert.deepEqual(reads.slice(readsBeforeCarbon), ['sha256:img2']);
+
+  // 5) Auxiliary compaction bypasses ACP and projects images to text so stream-json never throws UNSUPPORTED_CONTENT.
+  await collect(transport.stream({ sessionId: 'img-s1', model: 'gemini-4-hydrogen-medium', purpose: 'compaction', messages: [imgOnlyTurn, answer('saw-image'), ask('summarize')] }));
+  assert.equal(fallbackCalls.length, 1);
+  assert.equal(fallbackCalls[0].messages[0].content[0].type, 'text');
+  assert.ok(fallbackCalls[0].messages[0].content[0].text.includes('screen.png'));
+
+  // 6) Transient ACP prompt failure on an image request retries ACP once and never falls back to text-only stream-json.
+  promptFailCount = 1;
+  const fallbacksBefore = fallbackCalls.length;
+  await collect(transport.stream({ sessionId: 'img-retry', model: 'gemini-4-hydrogen-low', messages: [imgOnlyTurn] }));
+  assert.equal(fallbackCalls.length, fallbacksBefore, 'image request must retry ACP, never fall back to stream-json');
+  assert.deepEqual(prompts.at(-1).images, [{ data: pngBytes.toString('base64'), mimeType: 'image/png' }]);
+
+  // 7) Repeated ACP prompt failure rejects with ACP_TRANSPORT and still never falls back to stream-json.
+  promptFailCount = 5;
+  await assert.rejects(
+    collect(transport.stream({ sessionId: 'img-fail', model: 'gemini-4-carbon-medium', messages: [imgOnlyTurn] })),
+    { code: 'ACP_TRANSPORT' },
+  );
+  assert.equal(fallbackCalls.length, fallbacksBefore);
+});
+
+test('ACP throws IMAGE_OFFLOAD_REQUIRED with offloadImages when inline images exceed imageBudgetBytes', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'spig-acp-img-offload-'));
+  const { createAcpTransport } = await import('../components/subscriptions/lib/antigravity-acp-transport.js');
+  const big = Buffer.alloc(120, 7);
+  const ref = { attachmentId: 'sha256:big', mediaType: 'image/png', bytes: big.length, width: 100, height: 100 };
+  const transport = createAcpTransport({
+    root,
+    modeOf: () => 'acp',
+    imageBudgetBytes: 200,
+    hostSupportsImageOffload: () => true,
+    resolveAttachments: () => ({ async readImage() { return { data: big, ref }; } }),
+    clientFactory: () => ({ alive: true, async initialize() {}, async newSession() { return 's'; }, async loadSession() { return false; }, async *prompt() { yield* emit('ok'); }, dispose() {} }),
+  });
+  t.after(async () => { await transport.disposeAll(); await fs.rm(root, { force: true, recursive: true }); });
+  const msg = { role: 'user', source: { kind: 'user' }, content: [{ type: 'image', attachment: ref }, { type: 'image', attachment: ref }] };
+  await assert.rejects(
+    collect(transport.stream({ sessionId: 'offload-s', model: 'gemini-4-neon-high', messages: [msg] })),
+    (err) => err.code === 'IMAGE_OFFLOAD_REQUIRED' && err.offloadImages === 1,
+  );
+});

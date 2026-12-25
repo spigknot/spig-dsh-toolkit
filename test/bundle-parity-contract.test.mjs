@@ -295,6 +295,8 @@ test('index.js imports external Antigravity and lifecycle modules directly', () 
 		assert.ok(head.includes(spec), `index.js must import ${spec} from its external single-source module`);
 	}
 	assert.match(bundle, /createAcpTransport\(\{[^\n]+onBudget: agyBudgetLog/u, 'the mounted route must use the structured journal sink');
+	assert.match(bundle, /createAcpTransport\(\{[^\n]+resolveAttachments[^\n]+resolveImages/u, 'the mounted ACP route must wire DSH attachment resolution');
+	assert.match(bundle, /supportsImages:\s*\(\)\s*=>\s*agyTransport\(\)\s*===\s*"acp"/u, 'Antigravity CLI adapter must advertise vision whenever ACP transport is active');
 });
 
 test('bundled src/providers/account-preferences.ts matches standalone direct default routing when rotation is off', async () => {

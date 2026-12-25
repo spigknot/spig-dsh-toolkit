@@ -34,7 +34,7 @@ function* chunks(text) {
 	yield { type: 'finish', reason: { kind: 'stop' } };
 }
 
-async function fixture(t, { recovery = false, initial = { provider: 'antigravity', model }, compaction = { auto: false } } = {}) {
+async function fixture(t, { recovery = false, initial = { provider: 'antigravity', model }, compaction = { auto: false }, catalog, resolveAttachments } = {}) {
 	const { Context } = requireDsh('@deepseek-ai/cordis');
 	const { LlmAdapter, LlmError, createUserMessage } = dsh('llm');
 	const ctx = new Context();
@@ -69,6 +69,7 @@ async function fixture(t, { recovery = false, initial = { provider: 'antigravity
 	});
 	const transport = createAcpTransport({
 		root, modeOf: () => mode, onWarn: message => warnings.push(message),
+		resolveAttachments,
 		fallback: async function* (options) {
 			fallback.push(options);
 			yield* streamCliResult(run, options);
@@ -81,9 +82,9 @@ async function fixture(t, { recovery = false, initial = { provider: 'antigravity
 				async initialize() {},
 				async newSession({ model }) { setup.push({ rpc: 'new', model, sessionId }); return sessionId; },
 				async loadSession({ sessionId, model }) { setup.push({ rpc: 'load', model, sessionId }); return false; },
-				async *prompt({ sessionId, text }) {
+				async *prompt({ sessionId, text, images }) {
 					assert.ok(alive, 'cannot prompt a closed client');
-					const prompt = { sessionId, text, contextDir, denyNativeTools };
+					const prompt = { sessionId, text, images: images ?? [], contextDir, denyNativeTools };
 					acp.push(prompt);
 					yield* chunks(await answerAcp(prompt));
 				},
@@ -105,7 +106,8 @@ async function fixture(t, { recovery = false, initial = { provider: 'antigravity
 		await fiber;
 	}
 	ctx.llm.registerAdapter(['antigravity'], Object.assign(new LlmAdapter(), createCliAdapter({
-		list: async () => [{ id: model, name: 'Fixture (Low)' }],
+		list: async () => catalog ?? [{ id: model, name: 'Fixture (Low)' }],
+		supportsImages: () => mode === 'acp',
 		stream: async function* (options) {
 			// Seed via the real agent loop without creating an ACP session first.
 			if (seeding) { yield* chunks('Seed recorded.'); return; }
@@ -124,7 +126,7 @@ async function fixture(t, { recovery = false, initial = { provider: 'antigravity
 	const stopModelNotice = dsh('agent').installModelSelection(agent.ctx);
 	t.after(stopModelNotice);
 	const messages = () => agent.session.deriveMessages();
-	async function turn(text) {
+	async function turnContent(content) {
 		let unlisten;
 		const ended = new Promise(resolve => {
 			unlisten = ctx.on('agent/status', ({ agent: owner, status }) => {
@@ -133,11 +135,12 @@ async function fixture(t, { recovery = false, initial = { provider: 'antigravity
 		});
 		const timer = setTimeout(() => agent.cancel({ kind: 'disposed' }), 20_000);
 		try {
-			agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] }));
+			agent.followup(createUserMessage({ source: { kind: 'user' }, content }));
 			await ended;
 		} finally { clearTimeout(timer); unlisten(); }
 		return agent.session.snapshotEvents(0).findLast(event => event.type === 'turn/end')?.data.reason;
 	}
+	const turn = text => turnContent([{ type: 'text', text }]);
 	async function completed(text) {
 		const reason = await turn(text);
 		assert.equal(reason?.kind, 'completed', `${JSON.stringify(reason)}; warnings=${warnings.join(' | ')}`);
@@ -146,7 +149,7 @@ async function fixture(t, { recovery = false, initial = { provider: 'antigravity
 		return messageText(reply);
 	}
 	return {
-		ctx, agent, messages, acp, cli, fallback, clients, warnings, calls, failures, turn, completed, setup,
+		ctx, agent, messages, acp, cli, fallback, clients, warnings, calls, failures, turn, turnContent, completed, setup,
 		closeLive: transport.closeLive,
 		async bindings() {
 			try { return Object.values(JSON.parse(await readFile(join(root, 'agy-acp-sessions.json'), 'utf8')).entries); }

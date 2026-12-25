@@ -14720,15 +14720,23 @@ function apply(ctx, config) {
 				} catch {}
 				return scope;
 			};
-			const acpTransport = createAcpTransport({ root: dshHomePath("plugins", "subscriptions", "agy-acp"), onWarn, onBudget: agyBudgetLog, onMetrics: agyMetrics.record });
+			const acpTransport = createAcpTransport({ root: dshHomePath("plugins", "subscriptions", "agy-acp"), onWarn, onBudget: agyBudgetLog, onMetrics: agyMetrics.record, resolveAttachments, resolveHostPathMapper, resolveImages, hostSupportsImageOffload, requiredImageOffloadCount, quotaExhausted: async (model) => {
+				const family = /^gemini/iu.test(model);
+				const windows = await readAgyUsage({ signal: AbortSignal.timeout(POOL_USAGE_TIMEOUT_MS) });
+				return windows.some((entry) => /gemini/iu.test(entry.scope) === family && entry.usedPercent >= 99.5);
+			} });
 			const adapter = Object.assign(new LlmAdapter(), createCliAdapter({
 				list: listAgyModels,
+				supportsImages: () => agyTransport() === "acp",
 				stream: async function* (options) {
 					try {
 						yield* acpTransport.stream({ ...options, ...resolveAgySession(options.sessionId) });
 					} catch (cause) {
 						options.signal?.throwIfAborted();
-						throw new LlmError(cause.message, cause.code ?? "ANTIGRAVITY_CLI", cause.code === "RATE_LIMIT" ? { status: 429 } : {});
+						throw new LlmError(cause.message, cause.code ?? "ANTIGRAVITY_CLI", {
+							...cause.code === "RATE_LIMIT" ? { status: 429 } : {},
+							...Number.isSafeInteger(cause.offloadImages) ? { offloadImages: cause.offloadImages } : {}
+						});
 					}
 				},
 				displayName: () => preferences.get("antigravity").displayName,
@@ -14747,7 +14755,10 @@ function apply(ctx, config) {
 			installAdapterRecovery(ctx, onWarn);
 			// Only a fully registered provider may subscribe to transport changes.
 			ctx.effect(() => {
-				const unlisten = onAgyTransportChange(mode => { if (mode === "compaction") void acpTransport.closeLive(); });
+				const unlisten = onAgyTransportChange(mode => {
+					if (mode === "compaction") void acpTransport.closeLive();
+					catalogChanged();
+				});
 				return () => { unlisten(); return acpTransport.disposeAll(); };
 			}, "dsh-plugin-subscriptions: Antigravity ACP lifecycle");
 			break;

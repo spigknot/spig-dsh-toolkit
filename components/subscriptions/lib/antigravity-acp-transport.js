@@ -15,6 +15,169 @@ const STATE_VERSION = 1;
 const FALLBACK_CODES = new Set(['ACP_TRANSPORT', 'TIMEOUT']);
 // Stages where recreating a fresh ACP session can recover from a broken/timed-out process.
 const SESSION_RETRY_STAGES = new Set(['session/load', 'session/new', 'session/prompt']);
+// Match agy CLI's multimodal per-image cap (2000px per side, 3.75 MiB raw) and
+// bound total inline base64 bytes per ACP request so multi-image histories trigger
+// DSH image offload before overflowing memory or JSON-RPC stdin framing.
+const ACP_IMAGE_LIMIT = { maxEdge: 2_000, maxBytes: 3_750_000, softBytes: 1_000_000 };
+const ACP_REQUEST_IMAGE_BUDGET = 20 * 1024 * 1024;
+const IMAGE_OFFLOAD_REQUIRED = 'IMAGE_OFFLOAD_REQUIRED';
+
+const blockHasImage = (block) => block?.type === 'image'
+  || (block?.type === 'tool-result' && Array.isArray(block.content) && block.content.some(blockHasImage));
+const blockHasRetainedImage = (block) => block?.type === 'image'
+  ? block.offloaded !== true
+  : block?.type === 'tool-result' && Array.isArray(block.content) && block.content.some(blockHasRetainedImage);
+const messagesHaveImage = (messages) => Array.isArray(messages) && messages.some((m) => Array.isArray(m?.content) && m.content.some(blockHasImage));
+const messagesHaveRetainedImage = (messages) => Array.isArray(messages) && messages.some((m) => Array.isArray(m?.content) && m.content.some(blockHasRetainedImage));
+
+function auxiliaryImagePlaceholder(block) {
+  const ref = block?.attachment;
+  const name = typeof ref?.name === 'string' && ref.name.length > 0 ? JSON.stringify(ref.name) : undefined;
+  const id = typeof ref?.attachmentId === 'string' && ref.attachmentId.length > 0 ? ref.attachmentId.slice(0, 15) : undefined;
+  const label = name && id ? `${name} (${id})` : name ?? id ?? 'attached image';
+  return { type: 'text', text: `[image omitted on text-only Antigravity auxiliary route: ${label}]` };
+}
+
+function projectAuxiliaryImages(messages) {
+  if (!messagesHaveImage(messages)) return messages;
+  const replaceBlocks = (blocks) => blocks.map((block) => {
+    if (block?.type === 'image') return auxiliaryImagePlaceholder(block);
+    if (block?.type === 'tool-result' && Array.isArray(block.content)) {
+      return { ...block, content: replaceBlocks(block.content) };
+    }
+    return block;
+  });
+  return messages.map((message) => (Array.isArray(message?.content) && message.content.some(blockHasImage)
+    ? { ...message, content: replaceBlocks(message.content) }
+    : message));
+}
+
+function defaultImageTarget(ref, limit) {
+  if (!ref || !Number.isFinite(ref.width) || !Number.isFinite(ref.height) || ref.width <= 0 || ref.height <= 0) return undefined;
+  const maxBytes = limit.softBytes === undefined ? limit.maxBytes : Math.min(limit.maxBytes, limit.softBytes);
+  const longEdge = Math.max(ref.width, ref.height);
+  if (!(longEdge > limit.maxEdge)) {
+    if (limit.softBytes === undefined || !(ref.bytes !== undefined && ref.bytes > maxBytes)) return undefined;
+    return { width: ref.width, height: ref.height, maxPixels: ref.width * ref.height, maxBytes };
+  }
+  const short = (edge) => Math.max(1, Math.floor(edge * limit.maxEdge / longEdge));
+  const width = ref.width >= ref.height ? limit.maxEdge : short(ref.width);
+  const height = ref.width >= ref.height ? short(ref.height) : limit.maxEdge;
+  return { width, height, maxPixels: width * height, maxBytes };
+}
+
+async function fallbackResolveImages(messages, attachments, signal, limit) {
+  const readForRequest = async (ref) => {
+    if (attachments === undefined) {
+      throw new AgyCliError('Antigravity ACP image input requires the harness attachment store', 'UNSUPPORTED');
+    }
+    const target = limit === undefined ? undefined : defaultImageTarget(ref, limit);
+    if (target !== undefined && typeof attachments.readImageRequest === 'function') {
+      try {
+        const version = await attachments.readImageRequest(ref, target, signal);
+        return { data: version.data, mediaType: version.mediaType };
+      } catch (error) {
+        if (signal?.aborted) throw error;
+      }
+    }
+    const stored = await attachments.readImage(ref, signal);
+    return { data: stored.data, mediaType: stored.ref?.mediaType ?? ref?.mediaType };
+  };
+  const resolveBlock = async (block) => {
+    if (block?.type === 'tool-result' && Array.isArray(block.content)) {
+      return [{ ...block, content: (await Promise.all(block.content.map(resolveBlock))).flat() }];
+    }
+    if (block?.type !== 'image') return [block];
+    if (block.offloaded === true) {
+      const id = block.attachment?.attachmentId ?? 'unknown';
+      return [{ type: 'text', text: `[image omitted to fit request image limits; ${id}]` }];
+    }
+    if (typeof block.dataBase64 === 'string' && block.dataBase64.length > 0 && typeof block.mediaType === 'string' && block.mediaType.length > 0) {
+      return [block];
+    }
+    if (block.attachment === undefined) return [block];
+    const { data, mediaType } = await readForRequest(block.attachment);
+    return [{ type: 'image', mediaType, dataBase64: Buffer.from(data).toString('base64') }];
+  };
+  return Promise.all(messages.map(async (message) => (Array.isArray(message?.content) && message.content.some(blockHasImage)
+    ? { ...message, content: (await Promise.all(message.content.map(resolveBlock))).flat() }
+    : message)));
+}
+
+function countImageOffload(messages, maxBase64Bytes) {
+  const lengths = [];
+  const visit = (blocks) => {
+    for (const block of blocks) {
+      if (block?.type === 'image' && typeof block.dataBase64 === 'string') lengths.push(block.dataBase64.length);
+      else if (block?.type === 'tool-result' && Array.isArray(block.content)) visit(block.content);
+    }
+  };
+  for (const message of messages) {
+    if (message?.role !== 'assistant' && Array.isArray(message?.content)) visit(message.content);
+  }
+  let excess = lengths.reduce((sum, bytes) => sum + bytes, 0) - maxBase64Bytes;
+  let count = 0;
+  while (excess > 0 && count < lengths.length) {
+    excess -= lengths[count];
+    count += 1;
+  }
+  return count;
+}
+
+function blockNeedsAttachmentResolve(block) {
+  if (block?.type === 'image') {
+    return block.offloaded === true || (block.attachment !== undefined && !(typeof block.dataBase64 === 'string' && block.dataBase64.length > 0));
+  }
+  return block?.type === 'tool-result' && Array.isArray(block.content) && block.content.some(blockNeedsAttachmentResolve);
+}
+
+async function prepareAcpImages(messages, {
+  attachments, mapHostPath, resolveImages, hostSupportsImageOffload, requiredImageOffloadCount, signal,
+  imageLimit = ACP_IMAGE_LIMIT, imageBudgetBytes = ACP_REQUEST_IMAGE_BUDGET,
+}) {
+  if (!messagesHaveImage(messages)) return { messages, images: [] };
+  let resolved = messages;
+  const indexed = [];
+  for (let i = 0; i < messages.length; i += 1) {
+    if (Array.isArray(messages[i]?.content) && messages[i].content.some(blockNeedsAttachmentResolve)) indexed.push(i);
+  }
+  if (indexed.length > 0) {
+    const resolver = typeof resolveImages === 'function'
+      ? (subset) => resolveImages(subset, attachments, signal, imageLimit, mapHostPath)
+      : (subset) => fallbackResolveImages(subset, attachments, signal, imageLimit);
+    const resolvedSubset = await resolver(indexed.map((i) => messages[i]));
+    resolved = messages.slice();
+    indexed.forEach((msgIndex, pos) => { resolved[msgIndex] = resolvedSubset[pos]; });
+  }
+  if (hostSupportsImageOffload?.()) {
+    const counter = typeof requiredImageOffloadCount === 'function' ? requiredImageOffloadCount : countImageOffload;
+    const arrayMessages = resolved.filter((m) => Array.isArray(m?.content));
+    const offloadImages = counter(arrayMessages, imageBudgetBytes);
+    if (offloadImages > 0) {
+      throw new AgyCliError(
+        `Antigravity ACP request images exceed the ${imageBudgetBytes}-byte base64 budget; ${offloadImages} more oldest image(s) must be offloaded`,
+        IMAGE_OFFLOAD_REQUIRED,
+        { offloadImages },
+      );
+    }
+  }
+  const images = [];
+  const extractBlocks = (blocks) => blocks.map((block) => {
+    if (block?.type === 'tool-result' && Array.isArray(block.content)) {
+      return { ...block, content: extractBlocks(block.content) };
+    }
+    if (block?.type !== 'image') return block;
+    if (typeof block.dataBase64 === 'string' && block.dataBase64.length > 0 && typeof block.mediaType === 'string' && block.mediaType.length > 0) {
+      images.push({ data: block.dataBase64, mimeType: block.mediaType });
+      return { type: 'text', text: `[Attached image #${images.length} (${block.mediaType})]` };
+    }
+    throw new AgyCliError('Antigravity ACP image block could not be resolved to inline base64 data', 'UNSUPPORTED_CONTENT');
+  });
+  const textMessages = resolved.map((message) => (Array.isArray(message?.content) && message.content.some(blockHasImage)
+    ? { ...message, content: extractBlocks(message.content) }
+    : message));
+  return { messages: textMessages, images };
+}
 
 function measureCliPromptBytes(options) {
   try {
@@ -27,6 +190,26 @@ function measureCliPromptBytes(options) {
   }
 }
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+// Google can refuse a whole conversation because of some text in it, with a 429
+// that looks like exhausted quota. That text usually arrived in a tool output,
+// and DSH history keeps it, so every rebuild would be refused again.
+const WITHHELD_OUTPUT = '[Output withheld: Google refused a request that contained it. Run the tool again only if you still need it, with a narrower target.]';
+const WITHHELD_LIMIT = 256;
+function lastResultId(message) {
+  if (message?.role === 'tool') return message.toolCallId ?? message.source?.callId;
+  return Array.isArray(message?.content) ? message.content.findLast(b => b?.type === 'tool-result')?.toolCallId : undefined;
+}
+/** Messages with every tool output up to `throughId` replaced; undefined when that result is gone (compacted). */
+function withholdToolOutputs(messages, throughId) {
+  const end = messages.findLastIndex(m => lastResultId(m) === throughId);
+  if (end < 0) return undefined;
+  const content = [{ type: 'text', text: WITHHELD_OUTPUT }];
+  return messages.map((m, i) => {
+    if (i > end || lastResultId(m) === undefined) return m;
+    return { ...m, content: m.role === 'tool' ? content : m.content.map(b => b?.type === 'tool-result' ? { ...b, content } : b) };
+  });
+}
 
 // Compare request content and provenance, not transient IDs assigned when the
 // request becomes part of the durable session. Keep exact order and role.
@@ -146,12 +329,16 @@ async function preparePolicy(root, key, { denyNativeTools = false } = {}) {
 export function createAcpTransport({
   root, modeOf = agyTransport, bridgeEnabledOf = agyToolBridge, onWarn, clientFactory = createAcpClient,
   onBudget = noopBudget, onMetrics, fallback, idleTimeoutMs = 10 * 60_000,
-  startupTimeoutMs, turnTimeoutMs, maxProcesses = 8, limitBytes = AGY_TEXT_LIMITS.acp
+  startupTimeoutMs, turnTimeoutMs, maxProcesses = 8, limitBytes = AGY_TEXT_LIMITS.acp,
+  resolveAttachments, resolveHostPathMapper, resolveImages, hostSupportsImageOffload, requiredImageOffloadCount,
+  imageLimit = ACP_IMAGE_LIMIT, imageBudgetBytes = ACP_REQUEST_IMAGE_BUDGET, quotaExhausted,
 }) {
   measureAgyText('', 'acp', limitBytes);
   if (!path.isAbsolute(root)) throw new TypeError('ACP storage path must be absolute');
   const bindingsFile = path.join(root, 'agy-acp-sessions.json');
   const live = new Map(), active = new Set(), cliRetries = new Map();
+  // Session key -> id of the last tool result kept out after a content refusal.
+  const withheld = new Map();
   const requestKey = options => { try { return digest(splitPrompt(options).requests); } catch { return undefined; } };
   // Share the default transport only when no sink is configured. Never put a
   // caller-owned observer in the process-wide runAgy singleton.
@@ -181,6 +368,9 @@ export function createAcpTransport({
           for (const [key, entry] of Object.entries(data.entries)) {
             if (/^[a-f\d]{64}$/u.test(key) && typeof entry?.agySessionId === 'string' && typeof entry?.lastFingerprint === 'string') bindings.set(key, entry);
           }
+          for (const [key, id] of Object.entries(data.withheld ?? {})) {
+            if (/^[a-f\d]{64}$/u.test(key) && typeof id === 'string') withheld.set(key, id);
+          }
         }
       } catch (err) { if (err.code !== 'ENOENT') warn('Antigravity ACP binding could not be read; rebuilding from DSH history'); }
     })();
@@ -189,10 +379,30 @@ export function createAcpTransport({
   }
   async function save() {
     writes = writes.then(async () => {
-      try { await atomicWrite(bindingsFile, {version:STATE_VERSION,entries:Object.fromEntries(bindings)}); }
+      try { await atomicWrite(bindingsFile, {version:STATE_VERSION,entries:Object.fromEntries(bindings),withheld:Object.fromEntries(withheld)}); }
       catch { warn('Antigravity ACP binding could not be saved'); }
     });
     await writes;
+  }
+  /**
+   * After a content refusal, leave this session's tool outputs out from now on.
+   * @returns the error to surface, saying what the next message will do.
+   */
+  async function refusalError(error, key, options) {
+    const fail = advice => new AgyCliError(`Antigravity refused this request after its own retries: ${error.refused} ${advice}`, error.code, { status: error.status });
+    let exhausted;
+    try { exhausted = await quotaExhausted?.(options.model); } catch { /* Unknown: recovery is still worth trying. */ }
+    if (exhausted === true) return fail('Your Antigravity quota is used up. Wait for it to reset or use another model.');
+    const reason = exhausted === false ? 'Your quota is not used up, so text in this conversation probably caused the refusal.' : 'If /usage still shows quota, text in this conversation probably caused the refusal.';
+    const id = (options.messages ?? []).map(lastResultId).findLast(value => typeof value === 'string');
+    if (id === undefined) return fail(`${reason} Start a new session or use another model.`);
+    if (withheld.get(key) === id) return fail(`${reason} Earlier tool outputs were already left out. Start a new session or use another model.`);
+    withheld.delete(key);
+    withheld.set(key, id);
+    if (withheld.size > WITHHELD_LIMIT) withheld.delete(withheld.keys().next().value);
+    await save();
+    warn('Antigravity refused the conversation content; earlier tool outputs of this session will be left out from its next message.');
+    return fail(`${reason} Send another message to continue here: this session's earlier tool outputs will be left out, and the model can run tools again.`);
   }
   function close(key) {
     const rec = live.get(key);
@@ -228,9 +438,19 @@ export function createAcpTransport({
       stage: 'routing', outcome, reasonCode, limitBytes: MAX_AGY_PROMPT_BYTES, startedAt, retryAttempt, requestCorrelation });
     // DSH conversation turns have no purpose tag. Auxiliary calls (including
     // explicit/native compaction) must never enter a user's ACP trajectory.
-    if (options.purpose !== undefined || !options.sessionId) {
+    if (options.purpose !== undefined) {
       routeBudget('bypass', 'auxiliary');
-      yield* streamCli(options);
+      const messages = projectAuxiliaryImages(options.messages);
+      yield* streamCli(messages === options.messages ? options : { ...options, messages });
+      return;
+    }
+    if (!options.sessionId) {
+      if (messagesHaveRetainedImage(options.messages)) {
+        throw new AgyCliError('Antigravity image input requires an ACP session', 'UNSUPPORTED_CONTENT');
+      }
+      routeBudget('bypass', 'auxiliary');
+      const messages = projectAuxiliaryImages(options.messages);
+      yield* streamCli(messages === options.messages ? options : { ...options, messages });
       return;
     }
     const key = digest(String(options.sessionId));
@@ -255,6 +475,7 @@ export function createAcpTransport({
     const epoch = generation;
     let emitted = false, committed = false, fallbackDecision, rec, broken, entry;
     let stage = 'binding-store';
+    let visible = options.messages ?? [];
     try {
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const forceRebuild = attempt > 0;
@@ -266,6 +487,11 @@ export function createAcpTransport({
         stage = 'binding-store';
         try {
           const map = await store();
+          if (withheld.has(key)) {
+            const cut = withholdToolOutputs(options.messages ?? [], withheld.get(key));
+            if (cut) visible = cut;
+            else { withheld.delete(key); await save(); }
+          }
           stage = 'session-setup';
           const workspaceDir = await streamWorkspace(options.workspaceDir);
           const assertCurrent = () => {
@@ -325,12 +551,23 @@ export function createAcpTransport({
             }
           }
           clearTimeout(rec.timer);
-          const projected = projectFastAcpDelta(options.messages ?? [], bridge,
+          const projected = projectFastAcpDelta(visible, bridge,
             incremental ? entry.syncedCount + 1 : 0, incremental ? rec.readReceipt : undefined);
-          const { messages, fastSavedBytes, receipt } = projected;
+          const { messages: rawMessages, fastSavedBytes, receipt } = projected;
           rec.readReceipt = undefined;
-          const request = incremental ? { messages } : { ...options, messages };
           stage = 'context-delivery';
+          const { messages, images: promptImages } = await prepareAcpImages(rawMessages, {
+            attachments: resolveAttachments?.(),
+            mapHostPath: resolveHostPathMapper?.(),
+            resolveImages,
+            hostSupportsImageOffload,
+            requiredImageOffloadCount,
+            signal: options.signal,
+            imageLimit,
+            imageBudgetBytes,
+          });
+          assertCurrent();
+          const request = incremental ? { messages } : { ...options, messages };
           // The archive pointer must name a reader this process allows: the DSH
           // read tool on a bridged route, the CLI's read_file only when native
           // tools are not denied. Cancellation stops before any archive write.
@@ -349,7 +586,7 @@ export function createAcpTransport({
           let textAfterLastCall = [];
           let acpTurnsSent = 0;
           let lastRawAnswer = '';
-          const promptAcp = (promptText) => {
+          const promptAcp = (promptText, images) => {
             assertCurrent();
             const budget = measureAgyText(promptText, 'acp', limitBytes);
             if (!budget.fits) {
@@ -362,7 +599,7 @@ export function createAcpTransport({
             acpTurnsSent += 1;
             lastRawAnswer = '';
             const started = performance.now();
-            const raw = rec.client.prompt({sessionId:rec.agySessionId,text:promptText,signal:options.signal});
+            const raw = rec.client.prompt({sessionId:rec.agySessionId,text:promptText,...(images?.length?{images}:{}),signal:options.signal});
             return (async function* () {
               let usage, finished = false;
               for await (const chunk of raw) {
@@ -379,7 +616,7 @@ export function createAcpTransport({
             })();
           };
           stage = 'session/prompt';
-          const source = promptAcp(payload.text);
+          const source = promptAcp(payload.text, promptImages);
           const onCorrection = () => {
             retryAttempt = ++operation.retryAttempt;
             emitAgyBudget(onBudget, { transport: 'acp', stage, outcome: 'retry', reasonCode: 'bridge-correction',
@@ -434,13 +671,27 @@ export function createAcpTransport({
         } catch (error) {
           broken = error;
           if (options.signal?.aborted) throw new AgyCliError('Antigravity ACP request cancelled', 'ABORTED');
+          if (typeof error?.refused === 'string') throw await refusalError(error, key, options);
           if (emitted || !FALLBACK_CODES.has(error?.code)) throw error;
           await close(key);
-          const promptBytes = measureCliPromptBytes(options);
+          const hasImages = messagesHaveRetainedImage(visible);
+          const promptBytes = hasImages ? undefined : measureCliPromptBytes({ ...options, messages: visible });
           const detail = broken.acpDiagnostic ?? (broken.code === 'TIMEOUT' ? 'ACP request timed out' : 'no safe detail available');
           const reasonCode = broken.code === 'TIMEOUT' ? 'acp-timeout' : 'acp-transport';
           const decision = { transport: 'stream-json', stage, limitBytes: MAX_AGY_PROMPT_BYTES, fullTextBytes: promptBytes,
             incremental, retryAttempt, startedAt, requestCorrelation };
+          if (hasImages) {
+            if (attempt === 0 && SESSION_RETRY_STAGES.has(stage) && !stopped && generation === epoch && modeOf() === 'acp') {
+              warn(`Antigravity ACP failed on an image request (${broken.code}, stage=${stage}, ${detail}, operation=${requestCorrelation}); retrying ACP on a fresh session instead of falling back to text-only stream-json`);
+              emitAgyBudget(onBudget, { transport: 'acp', stage, outcome: 'retry', reasonCode, limitBytes,
+                incremental, retryAttempt: ++operation.retryAttempt, startedAt, requestCorrelation });
+              continue;
+            }
+            emitAgyBudget(onBudget, { ...decision, outcome: 'rejected', reasonCode: 'fallback-unmeasurable', deliveredTextBytes: 0 });
+            const message = `Antigravity ACP unavailable (${broken.code}, stage=${stage}, ${detail}, operation=${requestCorrelation}); skipped stream-json fallback because stream-json is text-only and cannot carry images.`;
+            warn(message);
+            throw new AgyCliError(message, broken.code, { acpDiagnostic: detail, stage });
+          }
           if (promptBytes === undefined) {
             emitAgyBudget(onBudget, { ...decision, outcome: 'rejected', reasonCode: 'fallback-unmeasurable', deliveredTextBytes: 0 });
             const message = `Antigravity ACP unavailable (${broken.code}, stage=${stage}, ${detail}, operation=${requestCorrelation}); skipped stream-json fallback because its prompt could not be measured.`;
@@ -472,7 +723,7 @@ export function createAcpTransport({
       const detail = broken.acpDiagnostic ?? (broken.code === 'TIMEOUT' ? 'ACP request timed out' : 'no safe detail available');
       warn(`Antigravity ACP unavailable before streaming (${broken.code}, stage=${stage}, ${detail}, operation=${requestCorrelation}); using stream-json for this turn`);
       emitAgyBudget(onBudget, fallbackDecision);
-      yield* streamFallback(options,key);
+      yield* streamFallback({ ...options, messages: visible },key);
     }
   }
   return {stream,disposeAll,closeLive};

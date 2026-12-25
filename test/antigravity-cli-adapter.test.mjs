@@ -95,3 +95,41 @@ test('cold list failure with no cached catalog still propagates error', async ()
   });
   await assert.rejects(adapter.listModels('antigravity'), /DNS down/);
 });
+
+test('Neon, Hydrogen, and Carbon advertise image input on ACP and stay text-only on stream-json', async () => {
+  const rows = [
+    { id: 'gemini-4-neon-high', name: 'Gemini Neon (High)' },
+    { id: 'gemini-4-neon-xhigh', name: 'Gemini Neon (XHigh)' },
+    { id: 'gemini-4-hydrogen-medium', name: 'Gemini Hydrogen (Medium)' },
+    { id: 'gemini-4-hydrogen-low', name: 'Gemini Hydrogen (Low)' },
+    { id: 'gemini-4-carbon-high', name: 'Gemini Carbon (High)' },
+    { id: 'gemini-4-carbon-medium', name: 'Gemini Carbon (Medium)' },
+  ];
+  let acp = true;
+  const adapter = createCliAdapter({
+    list: async () => rows,
+    supportsImages: () => acp,
+    stream: async function* () {},
+  });
+  for (const list of [await adapter.listCatalog('antigravity'), await adapter.listModels('antigravity')]) {
+    assert.deepEqual(list.map(m => m.id), ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon']);
+    for (const model of list) {
+      assert.deepEqual(model.inputModalities, ['text', 'image'], `${model.id} must advertise vision on ACP`);
+    }
+  }
+  for (const id of ['gemini-4-neon', 'gemini-4-neon-xhigh', 'gemini-4-hydrogen', 'gemini-4-hydrogen-low', 'gemini-4-carbon', 'gemini-4-carbon-high']) {
+    assert.deepEqual((await adapter.resolveModel('antigravity', id)).inputModalities, ['text', 'image'], `resolveModel(${id})`);
+    assert.deepEqual((await adapter.prepareCall('antigravity', id)).model.inputModalities, ['text', 'image'], `prepareCall(${id})`);
+  }
+  // Switching to stream-json (compaction) updates modalities dynamically without clearing catalog cache.
+  acp = false;
+  for (const model of await adapter.listModels('antigravity')) {
+    assert.deepEqual(model.inputModalities, ['text'], `${model.id} must report text-only when image transport is off`);
+  }
+  assert.deepEqual((await adapter.resolveModel('antigravity', 'gemini-4-neon')).inputModalities, ['text']);
+  // Legacy CLI-only adapter without stream defaults to text-only.
+  const cliOnly = createCliAdapter({ list: async () => rows, run: async () => 'OK' });
+  for (const model of await cliOnly.listModels('antigravity')) {
+    assert.deepEqual(model.inputModalities, ['text']);
+  }
+});
