@@ -145,6 +145,13 @@ export function validatePreferences(provider, input) {
             throw new Error('agyToolBridge must be a boolean');
         result.agyToolBridge = raw.agyToolBridge;
     }
+    if (raw.agyFastMode !== undefined) {
+        if (provider !== 'antigravity')
+            throw new Error('agyFastMode is currently supported only for Antigravity');
+        if (typeof raw.agyFastMode !== 'boolean')
+            throw new Error('agyFastMode must be a boolean');
+        result.agyFastMode = raw.agyFastMode;
+    }
     if (raw.fastAllowed !== undefined) {
         if (provider !== 'codex')
             throw new Error('fastAllowed is currently supported only for Codex');
@@ -271,6 +278,10 @@ export class ProviderSettingsStore {
     agyToolBridge() {
         return this.current.providers.antigravity?.agyToolBridge !== false;
     }
+    /** The Antigravity Fast Mode; off unless the user turned it on in Settings. */
+    agyFastMode() {
+        return this.current.providers.antigravity?.agyFastMode === true;
+    }
     /** Codex fast tier; off unless the user turned it on in Settings. */
     codexFastAllowed() {
         return this.current.providers.codex?.fastAllowed === true;
@@ -308,11 +319,17 @@ export class ProviderSettingsStore {
     patch(provider, changes) {
         return this.set(provider, changes, true);
     }
-    set(provider, input, merge = false) {
+    set(provider, input, merge = false, { fromEditor = false } = {}) {
         const validated = validatePreferences(provider, input);
         const run = this.writes.then(async () => {
             const next = structuredClone(this.current);
             const preferences = merge ? { ...next.providers[provider], ...validated } : validated;
+            // Only the dedicated switch owns this preference. Resolve it inside the write queue.
+            if (fromEditor && provider === 'antigravity') {
+                const saved = next.providers[provider]?.agyFastMode;
+                if (saved === undefined) delete preferences.agyFastMode;
+                else preferences.agyFastMode = saved;
+            }
             const before = next.providers[provider]?.tools ?? {};
             next.providers[provider] = preferences;
             if (PROVIDER_TOOLS[provider].some(tool => (before[tool] !== false) !== (preferences.tools?.[tool] !== false))) {

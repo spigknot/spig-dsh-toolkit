@@ -240,9 +240,9 @@ function loadBundleDispatch() {
   assert.notEqual(start, -1, 'bundle region src/auth/rpc.ts must exist');
   const end = bundle.indexOf('//#endregion', start);
   const source = bundle.slice(start + marker.length, end);
-  const factory = new Function('PROVIDER_IDS', 'agyTransport', 'setAgyTransport', 'agyPromptGuard', 'agyToolBridge', 'setAgyToolBridge',
+  const factory = new Function('PROVIDER_IDS', 'agyTransport', 'setAgyTransport', 'agyPromptGuard', 'agyToolBridge', 'setAgyToolBridge', 'agyFastMode', 'setAgyFastMode',
     `${source}\nreturn { dispatch, failure };`);
-  return factory(ALL_PROVIDERS, () => 'compaction', () => {}, () => true, () => true, () => {});
+  return factory(ALL_PROVIDERS, () => 'compaction', () => {}, () => true, () => true, () => {}, () => false, () => {});
 }
 
 test('status and statusAccounts expose the fixed initFailure code only for failed providers', async () => {

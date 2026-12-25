@@ -8,9 +8,10 @@ import { readFileSync } from 'node:fs';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { createCliAdapter } from '../components/subscriptions/lib/antigravity-cli-adapter.js';
+import { setAgyFastMode } from '../components/subscriptions/lib/antigravity-cli-local.js';
 import { AGY_PROMPT_TOO_LARGE, MAX_AGY_PROMPT_BYTES, agyBridgeReserveBytes, agyToolBridge, buildPrompt, createAgy, estimateMessageBytes, setAgyToolBridge } from '../components/subscriptions/lib/antigravity-cli-local.js';
 
-function fakeSpawn(reply = () => 'ok') {
+function fakeSpawn(reply = () => 'ok', usage) {
 	const calls = [];
 	const spawn = (bin, args) => {
 		const call = { args, stdin: '', settings: undefined };
@@ -25,7 +26,7 @@ function fakeSpawn(reply = () => 'ok') {
 		child.stdin.on('data', (chunk) => { call.stdin += chunk; });
 		child.stdin.on('end', () => {
 			call.prompt = JSON.parse(call.stdin).message.content[0].text;
-			child.stdout.end(`${JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: reply(call.prompt) } })}\n`);
+			child.stdout.end(`${JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: reply(call.prompt), usage } })}\n`);
 			setImmediate(() => child.emit('close', 0));
 		});
 		return child;
@@ -134,6 +135,64 @@ test('the compaction estimate counts the bridge rendering of tool calls and resu
 const TAG = 'dsh_tc_0123456789ab';
 const adapterWith = (run) => createCliAdapter({ list: async () => [{ id: 'gemini-3-flash', name: 'Gemini 3 Flash' }], run });
 const stream = (adapter, extra = {}) => Array.fromAsync(adapter.stream({ provider: 'antigravity', model: 'gemini-3-flash', messages: [ask('go')], tools, ...extra }));
+
+test('CLI measures successful prompts only, never auxiliary calls, with optional usage and safe sinks', async () => {
+	const { spawn,calls } = fakeSpawn(()=> 'ok',{input_tokens:15,output_tokens:4,cache_read_tokens:60,secret:'no'});
+	const samples = [];
+	const cli = createAgy({spawn,bin:'agy',onMetrics:s=>{samples.push(s);throw new Error('ignored');}});
+	const opts = {model:'m',sessionId:'private',messages:[ask('private question')],tools,fastMode:false};
+	await cli.run(opts);
+	await cli.run({...opts,purpose:'title'});
+	assert.equal(samples.length,1);
+	assert.deepEqual(samples[0],{fast:false,transport:'cli',delegated:false,inputTokens:15,outputTokens:4,cacheReadTokens:60,
+		promptBytes:Buffer.byteLength(calls[0].prompt),durationMs:samples[0].durationMs,savedBytes:0,optimizations:0,rereads:0});
+});
+
+test('CLI Fast Mode reports only numeric excerpt savings and keeps ordinary reads unchanged', async t => {
+	setAgyFastMode(true);
+	t.after(() => setAgyFastMode(false));
+	const { spawn, calls } = fakeSpawn();
+	const events = [];
+	const cli = createAgy({ spawn, bin: 'agy', onBudget: e => events.push(e) });
+	const raw = 'PRIVATE-RESULT'.repeat(1500);
+	const call = { type: 'tool-call', id: 'agy_fast_read_001122aabbcc', name: 'read', arguments: '{"file_path":"a"}' };
+	const askWith = id => cli.run({ model: 'm', sessionId: 'fast-metrics', tools, messages: [ask('check'),
+		{ role: 'assistant', content: [{ ...call, id }] }, { role: 'tool', toolCallId: id, content: raw }] });
+	await askWith(call.id);
+	await askWith('agy_fast_call_001122aabbcc');
+	assert.match(calls[0].prompt, /middle omitted/u);
+	assert.ok(calls[1].prompt.includes(raw));
+	assert.equal(events[0].fastSavedBytes, Buffer.byteLength(raw) - 8192);
+	assert.equal(events[1].fastSavedBytes, 0);
+	const { safeBudgetEvent } = await import('../components/subscriptions/lib/antigravity-budget-event.js');
+	assert.equal(safeBudgetEvent(events[0]).fastSavedBytes, events[0].fastSavedBytes);
+	assert.equal(safeBudgetEvent({ ...events[0], fastSavedBytes: 'PRIVATE-RESULT' }).fastSavedBytes, undefined);
+	assert.doesNotMatch(JSON.stringify(events), /PRIVATE-RESULT/u);
+	assert.equal(events[0].deliveredTextBytes, Buffer.byteLength(calls[0].prompt));
+});
+
+test('CLI accepts Fast Mode in a correction and expands it before the DSH executor', async t => {
+	setAgyFastMode(true);
+	t.after(() => setAgyFastMode(false));
+	const queries = [{ pattern: 'one' }, { pattern: 'two' }];
+	const { spawn, calls } = fakeSpawn(prompt => {
+		const tag = /<(dsh_tc_[a-f0-9]{12})>/u.exec(prompt)[1];
+		if (calls.length === 1) {
+			setAgyFastMode(false); // switch flipped mid-response
+			return `<${tag}>{broken}</${tag}>`;
+		}
+		return `<${tag}>${JSON.stringify({ name: 'batch_search', arguments: { queries } })}</${tag}>`;
+	});
+	const cli = createAgy({ spawn, bin: 'agy' });
+	const chunks = await stream(adapterWith(cli.run), { sessionId: 'cli-batch', tools: [{ name: 'grep', parameters: { properties: { pattern: { type: 'string' } } } }] });
+	assert.equal(calls.length, 2);
+	for (const call of calls) {
+		assert.match(call.prompt, /Fast Mode/u);
+		assert.ok(call.settings.permissions.deny.includes('mcp(*)'));
+	}
+	const actual = chunks.filter(c => c.block?.type === 'tool-call').map(c => [c.block.name, JSON.parse(c.block.arguments)]);
+	assert.deepEqual(actual, queries.map(q => ['grep', q]));
+});
 
 test('bridge calls become DSH tool-call blocks and the step finishes with tool-calls', async () => {
 	const adapter = adapterWith(async () => ({

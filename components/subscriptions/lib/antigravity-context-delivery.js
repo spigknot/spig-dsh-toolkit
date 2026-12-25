@@ -573,12 +573,12 @@ async function pageCurrentTask({ prompt, turns, last, contextDir, limitBytes, ar
 }
 
 /** Deliver already-selected ACP messages; the caller owns incremental prefix selection. */
-export async function deliverAcpContext(request, { onBudget = noopBudget, incremental = false, limitBytes = AGY_TEXT_LIMITS.acp, retryAttempt = 0, requestCorrelation = createRequestCorrelation(), ...delivery } = {}) {
+export async function deliverAcpContext(request, { onBudget = noopBudget, incremental = false, limitBytes = AGY_TEXT_LIMITS.acp, retryAttempt = 0, requestCorrelation = createRequestCorrelation(), fastSavedBytes, ...delivery } = {}) {
 	const startedAt = Date.now();
 	const metrics = { archiveBytes: 0, archivesCreated: 0, requestCorrelation };
 	const report = (outcome, reasonCode, deliveredTextBytes) => emitAgyBudget(onBudget, {
 		transport: 'acp', stage: 'context-delivery', outcome, reasonCode, limitBytes, incremental, retryAttempt, startedAt,
-		fullTextBytes: metrics.fullTextBytes, deliveredTextBytes, essentialBytes: metrics.essentialBytes, policyBytes: metrics.policyBytes, pagedCandidateBytes: metrics.pagedCandidateBytes, trimmedCounts: metrics.trimmedCounts,
+		fastSavedBytes, fullTextBytes: metrics.fullTextBytes, deliveredTextBytes, essentialBytes: metrics.essentialBytes, policyBytes: metrics.policyBytes, pagedCandidateBytes: metrics.pagedCandidateBytes, trimmedCounts: metrics.trimmedCounts,
 		archiveBytes: metrics.archiveBytes, archivesCreated: metrics.archivesCreated,
 		utf8Buckets: metrics.utf8Buckets, requestCorrelation: metrics.requestCorrelation,
 	});

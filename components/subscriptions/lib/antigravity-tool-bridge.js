@@ -16,6 +16,7 @@
  * Pure module: no process, no I/O. Everything here is unit-testable.
  */
 import { randomBytes, randomUUID } from 'node:crypto';
+import { BATCH_LIMIT, expandFastCall, fastInstructions } from './antigravity-fast-mode.js';
 
 /** Tag of every bridge block: `dsh_tc_` + 12 hex digits. */
 const TAG_PREFIX = 'dsh_tc_';
@@ -125,13 +126,15 @@ export function serializeToolsCompact(tools, { maxBytes = DEFAULT_CATALOG_MAX_BY
  * The protocol header that replaces the read-only route note while the bridge
  * is active. English, short, and placed first so it is a stable prefix.
  */
-export function bridgeHeader(tag, catalog) {
+export function bridgeHeader(tag, catalog, fast = false, delegated = false) {
 	return [
 		'Tool protocol (DeepSeek Harness bridge): the harness running this conversation executes tools for you — shell, file reads and edits, search and the rest listed below. This CLI\'s own built-in tools are disabled on this route; do not call them.',
 		'To call a tool, write one block per call, with strict JSON and an object in "arguments":',
 		`<${tag}>{"name":"TOOL_NAME","arguments":{...}}</${tag}>`,
 		'Several blocks in one reply run as parallel calls. After the last block stop: write nothing after it and never invent a result. The harness runs the calls and sends each result back as "Tool result: [id=... name=...]".',
 		`When you need no tool, answer normally without any <${tag}> block.`,
+		...(fast ? fastInstructions(fast) : []),
+		...(fast && delegated ? ['Delegated task: reuse verified findings, batch independent checks. Unless instructed otherwise, report concise findings with file:line evidence, checks and unresolved issues; avoid raw logs.'] : []),
 		'Available tools (name: description; params as compact JSON Schema):',
 		catalog.text
 	].join('\n');
@@ -203,7 +206,9 @@ function extractPositionSnippet(text, message) {
 	return JSON.stringify(text.slice(start, end));
 }
 
-function parseBlock(body, allowedTools) {
+const callId = () => randomUUID().replace(/-/gu, '').slice(0, 12);
+
+function parseBlock(body, allowedTools, fast, remaining) {
 	const trimmed = unfence(body.trim());
 	const { parsed, error } = parseJsonBlock(trimmed);
 	if (error !== undefined) {
@@ -212,7 +217,8 @@ function parseBlock(body, allowedTools) {
 	}
 	if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return { reason: 'the block is not a JSON object' };
 	if (typeof parsed.name !== 'string' || parsed.name.length === 0) return { reason: 'missing "name"' };
-	if (!allowedTools.has(parsed.name)) return { reason: `unknown tool "${parsed.name}"` };
+	const shortcut = !allowedTools.has(parsed.name);
+	if (shortcut && !fast?.[parsed.name]) return { reason: `unknown tool "${parsed.name}"` };
 	let args = parsed.arguments ?? {};
 	if (typeof args === 'string') {
 		try {
@@ -222,7 +228,13 @@ function parseBlock(body, allowedTools) {
 		}
 	}
 	if (args === null || typeof args !== 'object' || Array.isArray(args)) return { reason: '"arguments" must be a JSON object' };
-	return { call: { id: `agy_tc_${randomUUID().replace(/-/gu, '').slice(0, 12)}`, name: parsed.name, arguments: JSON.stringify(args) } };
+	if (shortcut) {
+		const expanded = expandFastCall(parsed.name, args, fast, allowedTools, remaining);
+		if (!expanded) return { reason: 'invalid or excessive Fast Mode batch; use individual calls' };
+		return { expanded: expanded.map(({ name, arguments: json, prefix = name }) => ({ name, arguments: json, id: `agy_fast_${prefix}_${callId()}` })) };
+	}
+	// Keep the turn's choice in its public call ID, including ordinary calls.
+	return { call: { id: `${fast ? 'agy_fast_call' : 'agy_tc'}_${callId()}`, name: parsed.name, arguments: JSON.stringify(args) } };
 }
 
 /**
@@ -234,7 +246,8 @@ function parseBlock(body, allowedTools) {
  * invented result; with no valid call the whole answer stays text. Invalid
  * blocks are reported in `invalid` and never emitted.
  */
-export function parseToolBridgeOutput(raw, tag, allowedTools) {
+export function parseToolBridgeOutput(raw, tag, allowedTools, fast) {
+	let remaining = BATCH_LIMIT;
 	const text = String(raw ?? '');
 	const open = `<${tag}>`;
 	const close = `</${tag}>`;
@@ -258,8 +271,11 @@ export function parseToolBridgeOutput(raw, tag, allowedTools) {
 		cursor = end < 0 ? text.length : end + close.length;
 		if (body.trim().length === 0) continue;
 		blocks += 1;
-		const { call, reason, snippet } = parseBlock(body, allowed);
-		if (call !== undefined) calls.push(call);
+		const { call, expanded, reason, snippet } = parseBlock(body, allowed, fast, remaining);
+		if (expanded) {
+			calls.push(...expanded);
+			remaining -= expanded.length;
+		} else if (call !== undefined) calls.push(call);
 		else invalid.push({ reason, body: body.trim().slice(0, 300), ...(snippet ? { snippet } : {}) });
 	}
 	if (blocks === 0) return { text, calls, invalid, droppedTrailing: 0 };

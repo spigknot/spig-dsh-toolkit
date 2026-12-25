@@ -8,7 +8,7 @@
  */
 import { AttachmentId } from '@deepseek-ai/dsh-attachment';
 import { PROVIDER_IDS } from './store.js';
-import { agyTransport, agyPromptGuard, agyToolBridge } from '../antigravity-cli-local.js';
+import { agyFastMode, agyTransport, agyPromptGuard, agyToolBridge } from '../antigravity-cli-local.js';
 /**
  * Endpoint-name prefix under the shared `/api` channel: endpoint `status`
  * is served at `/api/subscriptions-auth.status`. The browser half calls
@@ -21,6 +21,8 @@ export const SUBSCRIPTIONS_AUTH_PREFIX = 'subscriptions-auth.';
  */
 export const SUBSCRIPTIONS_AUTH_ENDPOINTS = [
     'providerSettings', 'setProviderSettings',
+    'agyMetrics',
+    'setAgyMetrics',
     'status', 'statusAccounts', 'servingAccount', 'login', 'loginApiKey', 'manual', 'cancel', 'logout', 'setDefault', 'usage',
     'image', 'video', 'prepareReset', 'consumeReset',
     'speed', 'setSpeed', 'setAccountRotation', 'setRotationPreferences',
@@ -79,13 +81,21 @@ function serverResponse(rpcId, result) {
  * `rpc.call('/api', 'subscriptions-auth.<endpoint>', payload)` keeps working
  * unchanged on the browser side.
  */
-function fetchRouteFor(endpoint, handler) {
+function fetchRouteFor(endpoint, handler, connection) {
     const method = `${SUBSCRIPTIONS_AUTH_PREFIX}${endpoint}`;
     return {
         path: `/api/${method}`,
         methods: ['POST'],
         requestBody: 'buffered',
         fetch: async (request) => {
+            if (endpoint === 'agyMetrics' || endpoint === 'setAgyMetrics') {
+                let owner = false;
+                try {
+                    const peer = connection.admit(request).peer;
+                    owner = peer?.principal?.kind === 'owner' && peer === connection.browserPeer;
+                } catch {}
+                if (!owner) return new Response('Forbidden', { status: 403 });
+            }
             if (request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
                 return new Response('content type must be application/json', { status: 415 });
             }
@@ -375,6 +385,17 @@ function readProxyTestPayload(payload) {
 }
 async function dispatch(controller, speed, proxy, modelDefaults, endpoint, payload, signal, providerSettings, providerInitFailures) {
     switch (endpoint) {
+        case 'agyMetrics':
+        case 'setAgyMetrics': {
+            const store = providerSettings?.agyMetrics;
+            if (!store) throw new BadRequest('Antigravity metrics unavailable');
+            if (!isRecord(payload)) throw new BadRequest('Invalid metrics request');
+            if (endpoint === 'agyMetrics' && Object.keys(payload).length === 0) return ok(store.snapshot());
+            if (endpoint !== 'setAgyMetrics' || Object.keys(payload).length !== 1 || !Object.hasOwn(payload, 'action')) throw new BadRequest('Invalid metrics request');
+            if (payload.action === 'clear') return ok(await store.clear());
+            if (payload.action === 'pause' || payload.action === 'resume') return ok(await store.setPaused(payload.action === 'pause'));
+            throw new BadRequest('Invalid metrics action');
+        }
         case 'providerSettings':
             if (!providerSettings)
                 throw new BadRequest('provider settings are unavailable');
@@ -404,7 +425,7 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
                                 fastAllowed: providerSettings?.codexFastAllowed?.() === true,
                                 rotationAllowed: providerSettings?.codexRotationAllowed?.() === true } : {}),
                             ...(provider === 'antigravity' ? {
-                                agyTransport: agyTransport(), agyPromptGuard: agyPromptGuard(), agyToolBridge: agyToolBridge() } : {}),
+                                agyTransport: agyTransport(), agyPromptGuard: agyPromptGuard(), agyToolBridge: agyToolBridge(), agyFastMode: agyFastMode() } : {}),
                             ...(provider === 'commandcode' || provider === 'opencode' || provider === 'opengateway' ? {
                                 rotationAllowed: providerSettings?.rotationAllowedFor?.(provider) === true } : {}) }];
                 })) });
@@ -428,7 +449,9 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
                 }))]));
             return ok({ providers: Object.fromEntries(entries.map(([provider, status]) => {
                     const displayName = providerSettings?.displayName?.(provider);
-                    return [provider, { ...status, ...providerSettings?.rotationStatus?.(provider, status.accounts), ...(providerInitFailures?.has?.(provider) === true ? { initFailure: { code: 'provider-init-failed' } } : {}), ...(displayName ? { displayName } : {}) }];
+                    return [provider, { ...status, ...providerSettings?.rotationStatus?.(provider, status.accounts),
+                        ...(provider === 'antigravity' ? { agyTransport: agyTransport(), agyPromptGuard: agyPromptGuard(), agyToolBridge: agyToolBridge(), agyFastMode: agyFastMode() } : {}),
+                        ...(providerInitFailures?.has?.(provider) === true ? { initFailure: { code: 'provider-init-failed' } } : {}), ...(displayName ? { displayName } : {}) }];
                 })) });
         }
         case 'login': {
@@ -573,7 +596,7 @@ export function registerAuthRpc(ctx, controller, speed, proxy = undefined, model
         };
         const register = connection.fetch.register;
         for (const endpoint of SUBSCRIPTIONS_AUTH_ENDPOINTS) {
-            ctx.effect(() => register(fetchRouteFor(endpoint, handler)), `dsh-plugin-subscriptions: /api/${SUBSCRIPTIONS_AUTH_PREFIX}${endpoint} route`);
+            ctx.effect(() => register(fetchRouteFor(endpoint, handler, connection)), `dsh-plugin-subscriptions: /api/${SUBSCRIPTIONS_AUTH_PREFIX}${endpoint} route`);
         }
     });
 }

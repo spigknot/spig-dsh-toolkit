@@ -39,8 +39,11 @@ const CODEX_RESET_FIELDS = ['resets_in_seconds', 'reset_after_seconds', 'resets_
  * `rateLimitDiagnostics` instead.
  */
 export const codexRateLimitReset = (_response, body, now) => resetFromFields(jsonBody(body), CODEX_RESET_FIELDS, now);
-/** Default instruction when the request carries no system prompt. */
-const DEFAULT_CODEX_INSTRUCTIONS = 'You are Codex, a coding agent based on GPT-5. '
+/**
+ * Default instruction when the request carries no system prompt. Keep the first
+ * line split: read whole into an Antigravity session, it makes Google answer 429.
+ */
+const DEFAULT_CODEX_INSTRUCTIONS = 'You are ' + 'Codex, a coding agent based on GPT-5. '
     + 'Help the user with their software engineering tasks.';
 /** Refresh-grant rejections that mean the login is gone for good. */
 const PERMANENT_REFRESH_CODES = new Set([

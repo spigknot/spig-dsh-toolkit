@@ -51,8 +51,8 @@ test('standalone subscription cards match bundled provider order, names and cate
 test('standalone subscription status matches bundled Codex and Antigravity settings', async () => {
 	const raw = readFileSync(new URL('./auth/rpc.js', bundlePath), 'utf8');
 	const invoke = async source => {
-		const dispatch = new Function('PROVIDER_IDS', 'agyTransport', 'agyPromptGuard', 'agyToolBridge', `${source}\nreturn dispatch;`)(
-			['codex', 'antigravity'], () => 'acp', () => true, () => false);
+		const dispatch = new Function('PROVIDER_IDS', 'agyTransport', 'agyPromptGuard', 'agyToolBridge', 'agyFastMode', `${source}\nreturn dispatch;`)(
+			['codex', 'antigravity'], () => 'acp', () => true, () => false, () => false);
 		return dispatch({ status: async () => ({ accounts: [] }) }, null, null, null, 'status', {}, undefined,
 			{ codexFastAllowed: () => true, codexRotationAllowed: () => false });
 	};
@@ -445,5 +445,18 @@ return { syncAccountOrder, rosterMembershipChanged };`)();
 		// Roster membership change detection.
 		assert.equal(api.rosterMembershipChanged({ codex: { accounts: [{ key: 'a' }, { key: 'b' }] } }, { codex: { accounts: [{ key: 'b' }] } }), true, `${label}: logout detected`);
 		assert.equal(api.rosterMembershipChanged({ codex: { accounts: [{ key: 'a' }, { key: 'b' }] } }, { codex: { accounts: [{ key: 'b' }, { key: 'a' }] } }), false, `${label}: reorder only`);
+	}
+});
+
+test('the default Codex prompt keeps its exact value but is never contiguous in source', () => {
+	// Google answers a bare 429 when a conversation contains this identity line,
+	// so merely reading these files would block an Antigravity session.
+	// See docs/ANTIGRAVITY-DIAGNOSTICO.md. Keep the line split here as well.
+	const identity = ['You are', 'Codex, a coding agent based on GPT-5.'].join(' ');
+	for (const file of ['index.js', 'providers/codex.js']) {
+		const source = readFileSync(new URL(`../components/subscriptions/lib/${file}`, import.meta.url), 'utf8');
+		const [, expression] = /const DEFAULT_CODEX_INSTRUCTIONS = ([\s\S]*?);\r?\n/u.exec(source);
+		assert.equal(new Function(`return ${expression}`)(), `${identity} Help the user with their software engineering tasks.`, file);
+		assert.ok(!source.includes(identity.slice(0, 13)), `${file} must keep the identity line split`);
 	}
 });

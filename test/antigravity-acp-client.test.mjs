@@ -183,6 +183,22 @@ async function collect(stream) {
 	return chunks;
 }
 
+test('partial upstream usage stays compatible with DSH but is not a measured zero for the local panel', async t => {
+	const fx = fake(t, withSession((request,io) => {
+		update(io,'s','agent_message_chunk',{content:{type:'text',text:'ok'}});
+		io.reply(request,{stopReason:'end_turn',usage:{outputTokens:9}});
+	}));
+	await fx.client.initialize();
+	await fx.client.newSession();
+	const chunks = await collect(fx.client.prompt({sessionId:'s',text:'test'}));
+	const {usage} = chunks.find(c=>c.type==='usage');
+	assert.deepEqual(usage,{inputTokens:0,outputTokens:9});
+	const {recordAgyPrompt} = await import('../components/subscriptions/lib/antigravity-budget-metrics.js');
+	const samples = [];
+	recordAgyPrompt(s=>samples.push(s),'acp',{},undefined,4,performance.now(),usage);
+	assert.equal(samples[0].inputTokens,undefined);
+});
+
 test('streams split NDJSON text only for the active prompt and commits usage from its result', async (t) => {
 	let finish;
 	const fx = fake(t, withSession((request, io) => {
@@ -244,6 +260,35 @@ test('empty prompt completion throws EMPTY_RESPONSE without leaking usage or whi
 	await fx.client.newSession();
 	const stream = fx.client.prompt({ sessionId: 's', text: 'question' })[Symbol.asyncIterator]();
 	await assert.rejects(stream.next(), { code: 'EMPTY_RESPONSE' });
+});
+
+test('a provider error notice delivered as answer text fails the turn instead of becoming an answer', async (t) => {
+	const notice = '\n⚠ RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).\n';
+	const run = async (parts, usage) => {
+		const fx = fake(t, withSession((request, io) => {
+			for (const text of parts) update(io, 's', 'agent_message_chunk', { content: { type: 'text', text } });
+			io.reply(request, { stopReason: 'end_turn', ...(usage ? { usage } : {}) });
+		}));
+		await fx.client.initialize();
+		await fx.client.newSession();
+		return collect(fx.client.prompt({ sessionId: 's', text: 'question' }));
+	};
+	for (const [parts, usage] of [[[notice]], [['\n⚠ RESOURCE_', notice.slice(12)]], [[notice], { inputTokens: 0, outputTokens: 0 }]]) {
+		await assert.rejects(run(parts, usage), (error) => {
+			// Not RATE_LIMIT: agy already retried for minutes and DSH would repeat all of it.
+			assert.equal(error.code, 'ANTIGRAVITY_CLI');
+			assert.equal(error.status, 429);
+			assert.match(error.message, /RESOURCE_EXHAUSTED/u);
+			assert.match(error.message, /new session/u);
+			return true;
+		});
+	}
+	await assert.rejects(run(['⚠ UNAUTHENTICATED (code 401): Request had invalid credentials.']), { code: 'AUTH' });
+	const textOf = (chunks) => chunks.filter((c) => c.type === 'text-delta').map((c) => c.text).join('');
+	const measured = { inputTokens: 9, outputTokens: 5 };
+	for (const [parts, usage] of [[[notice], measured], [['⚠ Atenção: ', 'revise o arquivo.'], measured], [[`${notice}\nThis is what the log means.`], undefined], [['Log:\n', notice], undefined]]) {
+		assert.equal(textOf(await run(parts, usage)), parts.join(''));
+	}
 });
 
 function readCall(target) {

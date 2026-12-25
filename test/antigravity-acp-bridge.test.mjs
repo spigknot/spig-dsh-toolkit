@@ -12,6 +12,7 @@ import { ACP_DENIED_ANSWER } from '../components/subscriptions/lib/antigravity-a
 import { createAcpTransport } from '../components/subscriptions/lib/antigravity-acp-transport.js';
 import { deliverAcpContext } from '../components/subscriptions/lib/antigravity-context-delivery.js';
 import { forgetBridgeTag } from '../components/subscriptions/lib/antigravity-tool-bridge.js';
+import { setAgyFastMode } from '../components/subscriptions/lib/antigravity-cli-local.js';
 
 const ask = (text) => ({ role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } });
 const tools = [
@@ -25,7 +26,7 @@ const textChunks = (text) => [
 ];
 const collect = async (iter) => { const out = []; for await (const chunk of iter) out.push(chunk); return out; };
 
-async function fixture(t, { bridge = true, limitBytes, onBudget } = {}) {
+async function fixture(t, { bridge = true, limitBytes, onBudget, onMetrics, usage } = {}) {
 	const root = await fs.mkdtemp(path.join(os.tmpdir(), 'spig-acp-bridge-'));
 	const prompts = [];
 	let sessions = 0;
@@ -34,23 +35,169 @@ async function fixture(t, { bridge = true, limitBytes, onBudget } = {}) {
 		root,
 		modeOf: () => 'acp',
 		limitBytes,
-		onBudget, bridgeEnabledOf: () => bridge,
+		onBudget, onMetrics, bridgeEnabledOf: () => bridge,
 		fallback: async function* () { throw new Error('fallback must not run'); },
 		clientFactory: () => ({
 			alive: true,
 			async initialize() {},
 			async newSession() { sessions += 1; return `agy-${sessions}`; },
 			async loadSession() { return true; },
-			async *prompt({ text }) { prompts.push(text); yield* textChunks(reply(text)); },
+			async *prompt({ text }) { prompts.push(text); if (usage) yield {type:'usage',usage}; yield* textChunks(reply(text)); },
 			dispose() { this.alive = false; }
 		})
 	});
 	t.after(async () => { await transport.disposeAll(); await fs.rm(root, { recursive: true, force: true }); });
 	const options = (messages, extra) => ({ sessionId: 'dsh-bridge', model: 'gemini-3-flash', messages, tools, ...extra });
-	return { transport, prompts, options, sessions: () => sessions, setReply: (fn) => { reply = fn; } };
+	return { root, transport, prompts, options, sessions: () => sessions, setReply: (fn) => { reply = fn; } };
 }
 
 const tagOf = (prompt) => /<(dsh_tc_[0-9a-f]{12})>\{"name":"TOOL_NAME"/u.exec(prompt)?.[1];
+
+test('ACP records one numeric sample per successful wire prompt including corrections, never content or IDs', async t => {
+	const samples = [];
+	const f = await fixture(t,{onMetrics:s=>samples.push(s),usage:{inputTokens:100,cacheReadTokens:58,outputTokens:2,extra:'secret'}});
+	f.setReply(text=> f.prompts.length === 1 ? `<${tagOf(text)}>{invalid}</${tagOf(text)}>` : 'done');
+	await collect(f.transport.stream(f.options([ask('private content')],{fastMode:true,agySubagent:true})));
+	assert.equal(samples.length,2);
+	for (const [i,s] of samples.entries()) {
+		assert.ok(Number.isSafeInteger(s.durationMs) && s.durationMs >= 0);
+		assert.deepEqual(s,{transport:'acp',fast:true,delegated:true,promptBytes:Buffer.byteLength(f.prompts[i]),durationMs:s.durationMs,
+			inputTokens:100,cacheReadTokens:58,outputTokens:2,savedBytes:0,optimizations:0,rereads:0});
+	}
+});
+
+test('a refused prompt is neither counted, saved as an answer nor kept as the live ACP session', async t => {
+	const samples = [];
+	const f = await fixture(t, { onMetrics: s => samples.push(s) });
+	const refused = Object.assign(new Error('refused'), { code: 'ANTIGRAVITY_CLI', status: 429 });
+	f.setReply(() => { throw refused; });
+	await assert.rejects(collect(f.transport.stream(f.options([ask('first')]))), { code: 'ANTIGRAVITY_CLI' });
+	assert.deepEqual(samples, []);
+	assert.ok(!(await fs.readdir(f.root, { recursive: true })).some(name => name.includes('agy-answer-')));
+	f.setReply(() => 'done');
+	await collect(f.transport.stream(f.options([ask('first'), ask('continue')])));
+	assert.equal(f.sessions(), 2, 'the refused provider session is replaced');
+	assert.equal(samples.length, 1);
+});
+
+test('Fast Mode expands native reads, preserves an in-flight ACP chain and switches on the next request', async t => {
+	setAgyFastMode(true);
+	t.after(() => setAgyFastMode(false));
+	const events = [];
+	const f = await fixture(t, { onBudget: e => events.push(e) });
+	const slices = ['a', 'b'].map(file_path => ({ file_path, offset: 7, limit: 3 }));
+	const read = { name: 'read', parameters: { properties: { file_path: { type: 'string' }, offset: { type: 'number' }, limit: { type: 'integer' } } } };
+	const opts = messages => f.options(messages, { tools: [read] });
+	let tag;
+	f.setReply(prompt => {
+		if (!tag) { tag = tagOf(prompt); return `<${tag}>{invalid}</${tag}>`; }
+		return `<${tag}>${JSON.stringify({ name: 'read_slices', arguments: { slices } })}</${tag}>`;
+	});
+	const first = ask('check a and b');
+	const chunks = await collect(f.transport.stream(opts([first])));
+	const calls = chunks.filter(c => c.block?.type === 'tool-call').map(c => c.block);
+	assert.deepEqual(calls.map(c => [c.name, JSON.parse(c.arguments)]), slices.map(s => ['read', s]));
+	setAgyFastMode(false);
+	f.setReply(() => 'done');
+	const messages = [first, { role: 'assistant', content: calls }, ...calls.map(c => ({ role: 'tool', toolCallId: c.id, content: 'found' }))];
+	await collect(f.transport.stream(opts(messages)));
+	assert.equal(f.sessions(), 1);
+	assert.equal(events.at(-1).fastSavedBytes, 0, 'fast path with no truncation is measurable');
+	assert.doesNotMatch(f.prompts.at(-1), /Tool protocol/u);
+	await collect(f.transport.stream(opts([...messages, { role: 'assistant', content: 'done' }, ask('another')])));
+	assert.equal(f.sessions(), 2);
+	assert.match(f.prompts.at(-1), /Tool protocol/u);
+	assert.doesNotMatch(f.prompts.at(-1), /Fast Mode/u);
+});
+
+test('Fast Mode: only the very next identical unrestricted read in a live ACP chain can reference a fully delivered result', async t => {
+	setAgyFastMode(true);
+	t.after(() => setAgyFastMode(false));
+	const events = [];
+	const samples = [];
+	const f = await fixture(t, {onBudget:e => events.push(e),onMetrics:s=>samples.push(s)});
+	const messages = [ask('Inspect the report')];
+	const raw = 'alpha\n' + 'text '.repeat(1200) + 'omega';
+	let tag;
+	f.setReply(prompt => {
+		tag ??= tagOf(prompt);
+		return `<${tag}>{"name":"read","arguments":{"file_path":"report.txt"}}</${tag}>`;
+	});
+	async function next(content) {
+		const chunks = await collect(f.transport.stream(f.options(messages)));
+		const call = chunks.find(c => c.block?.type === 'tool-call').block;
+		messages.push({role:'assistant',content:[call]}, {role:'tool',toolCallId:call.id,content});
+		return call.id;
+	}
+	const id = await next(raw);
+	await next(raw);
+	assert.ok(f.prompts.at(-1).includes(raw));
+	await next(raw);
+	assert.ok(f.prompts.at(-1).includes(`unchanged since ${id}`));
+	assert.ok(!f.prompts.at(-1).includes(raw));
+	assert.ok(events.at(-1).fastSavedBytes > 5000);
+	assert.equal(samples.at(-1).rereads,1);
+	assert.equal(samples.at(-1).optimizations,1);
+	assert.equal(samples.at(-1).savedBytes,events.at(-1).fastSavedBytes);
+	assert.equal(samples.at(-1).inputTokens,undefined);
+	assert.equal(messages[4].content, raw);
+	await next(`${raw}!`);
+	assert.ok(f.prompts.at(-1).includes(raw), 'no reference chaining');
+	await next(raw);
+	assert.ok(f.prompts.at(-1).includes(`${raw}!`), 'a single byte difference invalidates the reference');
+});
+
+test('delegated Fast Mode keeps the header once across 16 incremental steps and over 600 KB of raw results', async t => {
+	const events = [];
+	const {createAgyMetricsStore} = await import('../components/subscriptions/lib/antigravity-metrics-store.js');
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(),'agy-long-metrics-'));
+	t.after(async()=>fs.rm(dir,{recursive:true,force:true}));
+	const file = path.join(dir,'usage.json');
+	const store = createAgyMetricsStore({file});
+	const f = await fixture(t, {onBudget:e=>events.push(e),onMetrics:store.record,usage:{inputTokens:100,outputTokens:3,cacheReadTokens:70}});
+	const messages = [ask('Inspect resolveReleaseToken in each module')];
+	let tag, bytes = 0;
+	const block = name => `<${tag}>${JSON.stringify({name:'read',arguments:{file_path:name}})}</${tag}>`;
+	f.setReply(prompt => {
+		tag ??= tagOf(prompt);
+		return f.prompts.length > 16 ? 'done' : block('one.ts') + '\n' + block('two.ts');
+	});
+	for (let step = 0; step <= 16; step++) {
+		const chunks = await collect(f.transport.stream(f.options(messages, {fastMode:true, agySubagent:true})));
+		const prompt = f.prompts.at(-1);
+		assert.equal(prompt.includes('Delegated task:'),step === 0);
+		if (step) {
+			assert.ok(prompt.includes(`return ${step - 1};`));
+			assert.ok(Buffer.byteLength(prompt) < 10000);
+		}
+		if (step === 16) break;
+		const calls = chunks.filter(c=>c.block?.type === 'tool-call').map(c=>c.block);
+		assert.equal(calls.length,2);
+		messages.push({role:'assistant',content:calls});
+		for (const call of calls) {
+			const content = 'dummy value\n'.repeat(850) + `function resolveReleaseToken() {\nreturn ${step};\n}\n` + 'more fields\n'.repeat(850);
+			bytes += Buffer.byteLength(content);
+			messages.push({role:'tool',toolCallId:call.id,content});
+		}
+	}
+	assert.ok(bytes > 600000);
+	assert.equal(f.sessions(),1);
+	assert.equal(f.prompts.length,17);
+	assert.ok(events.every(e => !e.archivesCreated));
+	await store.flush();
+	const day = createAgyMetricsStore({file}).snapshot().days[0];
+	assert.equal(day.requests,17);
+	assert.equal(day.measured,17);
+	assert.equal(day.delegated,17);
+	assert.equal(day.inputTokens,1700);
+	assert.equal(day.cacheReadTokens,1190);
+	assert.equal(day.outputTokens,51);
+	assert.equal(day.optimizations,32);
+	assert.equal(day.rereads,0);
+	assert.equal(day.savedBytes,events.reduce((n,e)=>n+(e.fastSavedBytes??0),0));
+	assert.equal(day.promptBytes,f.prompts.reduce((n,p)=>n+Buffer.byteLength(p),0));
+	assert.doesNotMatch(await fs.readFile(file,'utf8'),/resolveReleaseToken|dsh-bridge|one\.ts|promptText|sessionId/u);
+});
 
 test('the first turn carries the header and a tagged answer becomes DSH tool calls', async (t) => {
 	const f = await fixture(t);

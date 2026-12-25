@@ -102,14 +102,14 @@ test('transport RPC patches Antigravity only and publishes the change after savi
 		}
 	};
 	const controller = { async status() { return { accounts: [], agyFix: false }; } };
-	const { dispatch, failure, endpoints } = new Function('PROVIDER_IDS', 'agyTransport', 'setAgyTransport', 'agyPromptGuard', 'agyToolBridge', 'setAgyToolBridge',
+	const { dispatch, failure, endpoints } = new Function('PROVIDER_IDS', 'agyTransport', 'setAgyTransport', 'agyPromptGuard', 'agyToolBridge', 'setAgyToolBridge', 'agyFastMode', 'setAgyFastMode',
 		`${bundledRegion('auth/rpc')}\nreturn { dispatch, failure, endpoints: SUBSCRIPTIONS_AUTH_ENDPOINTS };`)(providerIds, () => mode, (next) => {
 			assert.equal(new BundleStore(path).agyTransport(), next, 'durable write must precede runtime switch');
 			mode = next;
 		}, () => store.agyPromptGuard(), () => bridge, (next) => {
 			assert.equal(new BundleStore(path).agyToolBridge(), next, 'durable write must precede runtime switch');
 			bridge = next;
-		});
+		}, () => store.agyFastMode(), () => {});
 	const invoke = (endpoint, payload) => dispatch(controller, undefined, undefined, undefined, endpoint, payload, undefined, providerSettings).catch(failure);
 	assert.ok(endpoints.includes('setAgyTransport'), 'exact RPC route must be registered');
 	for (const payload of [undefined, {}, { value: 'cli' }, { value: false }]) {
@@ -187,18 +187,18 @@ test('Antigravity Settings renders the transport selector at the card bottom and
 	selector.props.onChange({ target: { value: 'acp' } });
 	assert.deepEqual(calls, ['acp']);
 	assert.deepEqual(cli.filter(({ props }) => props.role === 'switch').map(({ props }) => [props['aria-label'], props['aria-checked']]), [
-		['agyToolBridgeLabel', false], ['agyFixLabel', false], ['agyPromptGuardLabel', true]
+		['agyToolBridgeLabel', false], ['agyFastModeLabel', false], ['agyFixLabel', false], ['agyPromptGuardLabel', true]
 	]);
 	// Bridge on (the default): the shell-off fix is moot for tool calls and hidden.
 	const bridged = all(render({ ...props, status: { agyPromptGuard: true } }));
 	assert.deepEqual(bridged.filter(({ props }) => props.role === 'switch').map(({ props }) => [props['aria-label'], props['aria-checked']]), [
-		['agyToolBridgeLabel', true], ['agyPromptGuardLabel', true]
+		['agyToolBridgeLabel', true], ['agyFastModeLabel', false], ['agyPromptGuardLabel', true]
 	]);
 	bridged.find(({ props }) => props['aria-label'] === 'agyToolBridgeLabel').props.onClick();
 	assert.deepEqual(calls.at(-1), ['bridge', false]);
 	const acp = all(render({ ...props, status: { agyTransport: 'acp' } }));
 	assert.equal(acp.find(({ tag }) => tag === 'select').props.value, 'acp');
-	assert.deepEqual(acp.filter(({ props }) => props.role === 'switch').map(({ props }) => props['aria-label']), ['agyToolBridgeLabel']);
+	assert.deepEqual(acp.filter(({ props }) => props.role === 'switch').map(({ props }) => props['aria-label']), ['agyToolBridgeLabel', 'agyFastModeLabel']);
 	assert.ok(cli.some(({ props }) => props.children === 'agyTransportCompactionHint'));
 	assert.ok(acp.some(({ props }) => props.children === 'agyTransportAcpHint'));
 	assert.match(client, /agyTransportHint: "[^"\n]*permission[^"\n]*restricted[^"\n]*compaction settings/iu);
@@ -240,9 +240,9 @@ test('saving an open model editor preserves newer Antigravity transport preferen
 	const client = readFileSync(new URL('client.js', root), 'utf8');
 	const source = client.slice(client.indexOf('function mergeLatestAccounts('), client.indexOf('function mergeAccountChanges('));
 	const merge = new Function(`${source}\nreturn mergeLatestAccounts;`)();
-	assert.deepEqual(merge({ visibleModels: ['gemini'], agyTransport: 'compaction', agyFix: true, agyPromptGuard: true, agyToolBridge: true }, {
-		agyTransport: 'acp', agyFix: false, agyPromptGuard: false, agyToolBridge: false
-	}), { visibleModels: ['gemini'], agyTransport: 'acp', agyFix: false, agyPromptGuard: false, agyToolBridge: false });
+	assert.deepEqual(merge({ visibleModels: ['gemini'], agyTransport: 'compaction', agyFix: true, agyPromptGuard: true, agyToolBridge: true, agyFastMode: false }, {
+		agyTransport: 'acp', agyFix: false, agyPromptGuard: false, agyToolBridge: false, agyFastMode: true
+	}), { visibleModels: ['gemini'], agyTransport: 'acp', agyFix: false, agyPromptGuard: false, agyToolBridge: false, agyFastMode: true });
 });
 
 test('every preferences method the bundle calls is defined in the bundled store', () => {

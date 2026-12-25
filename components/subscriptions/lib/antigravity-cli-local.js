@@ -18,10 +18,11 @@ import { existsSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { bridgeHeader, bridgeTag, serializeToolsCompact, shouldBridge } from './antigravity-tool-bridge.js';
+import { fastCapabilities, projectFastResults } from './antigravity-fast-mode.js';
 import { ANTIGRAVITY_TIMEOUTS, formatTimeoutDiagnostic } from './antigravity-timeouts.js';
 import { isSwitchSummaryMessages, switchSummaryHint } from './compaction-switch-wire.js';
 import { AGY_TEXT_LIMITS, measureAgyText, utf8Bytes } from './antigravity-budget.js';
-import { beginBudgetOperation, emitAgyBudget, noopBudget, noteBudgetOverflow } from './antigravity-budget-metrics.js';
+import { beginBudgetOperation, emitAgyBudget, noopBudget, noteBudgetOverflow, recordAgyPrompt } from './antigravity-budget-metrics.js';
 import { AgyCliError, AGY_PROMPT_OVERHEAD_BYTES, MAX_AGY_PROMPT_BYTES, ROUTE_NOTE, activeRequestStart, buildPrompt, compactionPromptState, emptyBuckets, estimateMessageBytes, finalPrompt, isConclusiveAssistant, isExplicitUserRequest, publicHistoryBytes, renderPrompt, safeToolCuts, splitPrompt } from '../../../src/core/compaction-prompt.js';
 
 export { AGY_PROMPT_OVERHEAD_BYTES, MAX_AGY_PROMPT_BYTES, AgyCliError, activeRequestStart, buildPrompt, estimateMessageBytes, finalPrompt, isConclusiveAssistant, isExplicitUserRequest, publicHistoryBytes, renderPrompt, safeToolCuts, splitPrompt };
@@ -188,6 +189,30 @@ export function agyToolBridge() {
 	return agyBridgeEnabled;
 }
 
+// Preference belongs to Google, not to the model, account, or CLI profile.
+let fastModeEnabled = false;
+export function setAgyFastMode(enabled) { fastModeEnabled = enabled === true; }
+export function agyFastMode() { return fastModeEnabled; }
+
+// A chain of tool calls continues with the same header even if the preference
+// changes meanwhile. The preceding bridge call is durable across ACP reloads;
+// no prompt, session map, or transient agent ID has to be retained.
+export function fastModeForRequest({ messages, purpose, fastMode }) {
+	if (purpose !== undefined) return false;
+	if (typeof fastMode === 'boolean') return fastMode; // pinned fallback / correction
+	if (Array.isArray(messages)) {
+		for (let i = messages.length - 1; i >= 0; i--) {
+			const m = messages[i];
+			if (m?.role === 'user' && (m.source?.kind ?? 'user') === 'user') break;
+			if (m?.role !== 'assistant') continue;
+			const id = Array.isArray(m.content) && m.content.find(b => b?.type === 'tool-call')?.id;
+			if (typeof id === 'string' && /^agy_(?:tc|fast_(?:call|read|grep|context_\d{1,2}_[0-9a-f]{16}))_[0-9a-f]{12}$/u.test(id)) return id.startsWith('agy_fast_');
+			break;
+		}
+	}
+	return agyFastMode();
+}
+
 /** Bytes of the last bridge header per session: the recovery reserves them when it compacts. */
 const bridgeReserves = new Map();
 
@@ -203,9 +228,10 @@ export function agyBridgeReserveBytes(sessionId) {
 /**
  * The bridge for one call, or undefined when the call is not bridged (switch
  * off, no tools, or a summarization). Shared by both transports.
- * @returns `{ tag, header, names, journal }`.
+ * @returns `{ tag, header, names, fast?, journal }`.
  */
-export function agyBridgeFor({ tools, purpose, sessionId }, { enabled = agyBridgeEnabled, catalogMaxBytes, tag: preferredTag } = {}) {
+export function agyBridgeFor(options, { enabled = agyBridgeEnabled, catalogMaxBytes, tag: preferredTag } = {}) {
+	const { tools, purpose, sessionId } = options;
 	const known = sessionId !== undefined && sessionId !== null;
 	if (!shouldBridge({ enabled, tools, purpose })) {
 		// A summarization says nothing about the session's own prompts.
@@ -214,9 +240,10 @@ export function agyBridgeFor({ tools, purpose, sessionId }, { enabled = agyBridg
 	}
 	const catalog = serializeToolsCompact(tools, catalogMaxBytes === undefined ? undefined : { maxBytes: catalogMaxBytes });
 	const tag = bridgeTag(sessionId, preferredTag);
-	const header = bridgeHeader(tag, catalog);
+	const fast = fastModeForRequest(options) ? fastCapabilities(tools, catalog.names) : undefined;
+	const header = bridgeHeader(tag, catalog, fast, options.agySubagent === true);
 	if (known) bridgeReserves.set(String(sessionId), Buffer.byteLength(`${header}\n\n`, 'utf8'));
-	return { tag, header, names: catalog.names, journal: { tools: catalog.names.length, catalogBytes: catalog.bytes, catalogLevel: catalog.level, overBudget: catalog.overBudget } };
+	return { tag, header, names: catalog.names, ...(fast ? { fast } : {}), journal: { tools: catalog.names.length, catalogBytes: catalog.bytes, catalogLevel: catalog.level, overBudget: catalog.overBudget } };
 }
 
 const QUOTA = /RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|quota (?:exceeded|reached|exhausted)|rate[ -]?limit|"?code"?\s*[:=]\s*"?429|status"?\s*[:=]\s*"?429|too many requests/i;
@@ -458,7 +485,7 @@ function parseStreamResult(stdout) {
  * @param options - spawn implementation, binary name, time limits, and the
  *   route-fix reader; injectable for tests.
  */
-export function createAgy({ spawn = nodeSpawn, bin = defaultBin(), timeoutMs = ANTIGRAVITY_TIMEOUTS.cliTotalMaxMs, modelsTimeoutMs = ANTIGRAVITY_TIMEOUTS.auxiliaryMs, fixOf = () => agyFixEnabled, guardOf = () => agyGuardEnabled, bridgeOf = () => agyBridgeEnabled, catalogMaxBytes, onBudget = noopBudget } = {}) {
+export function createAgy({ spawn = nodeSpawn, bin = defaultBin(), timeoutMs = ANTIGRAVITY_TIMEOUTS.cliTotalMaxMs, modelsTimeoutMs = ANTIGRAVITY_TIMEOUTS.auxiliaryMs, fixOf = () => agyFixEnabled, guardOf = () => agyGuardEnabled, bridgeOf = () => agyBridgeEnabled, catalogMaxBytes, onBudget = noopBudget, onMetrics } = {}) {
 	let listed;
 	let listedAt = 0;
 	async function listModels({ signal } = {}) {
@@ -474,16 +501,17 @@ export function createAgy({ spawn = nodeSpawn, bin = defaultBin(), timeoutMs = A
 		return rows;
 	}
 	async function run(options) {
-		const { model, messages, system, signal, workspaceDir, purpose, sessionId, tools } = options;
+		const { model, messages, system, signal, workspaceDir, purpose, sessionId } = options;
 		const startedAt = Date.now();
 		const fix = fixOf() !== false;
 		const guard = guardOf() !== false;
 		const journal = { model, fix, guard, purpose, workspaceDir };
 		const operation = options.budgetOperation ?? beginBudgetOperation(options);
 		const { requestCorrelation } = operation;
+		let fastSavedBytes;
 		const budgetEvent = (outcome, reasonCode, { fullTextBytes, essentialBytes, policyBytes, deliveredTextBytes = 0, retryAttempt = operation.retryAttempt, utf8Buckets = 'unknown' } = {}) =>
 			emitAgyBudget(onBudget, { transport: 'stream-json', stage: 'cli-prompt', outcome, reasonCode, limitBytes: MAX_AGY_PROMPT_BYTES,
-				fullTextBytes, essentialBytes, policyBytes, deliveredTextBytes, retryAttempt, startedAt, utf8Buckets, requestCorrelation });
+				fullTextBytes, essentialBytes, policyBytes, deliveredTextBytes, fastSavedBytes, retryAttempt, startedAt, utf8Buckets, requestCorrelation });
 		let tmp, sentBytes;
 		try {
 			signal?.throwIfAborted();
@@ -498,9 +526,11 @@ export function createAgy({ spawn = nodeSpawn, bin = defaultBin(), timeoutMs = A
 			}
 			// DSH tools go through the bridge: described in a header that replaces
 			// the read-only note, executed by DSH when the model asks for them.
-			const bridge = agyBridgeFor({ tools, purpose, sessionId }, { enabled: bridgeOf() !== false, catalogMaxBytes });
+			const bridge = agyBridgeFor(options, { enabled: bridgeOf() !== false, catalogMaxBytes });
 			if (bridge !== undefined) journal.bridge = bridge.journal;
-			const list = Array.from(messages ?? []);
+			const projected = projectFastResults(Array.from(messages ?? []), bridge);
+			const list = projected.messages;
+			fastSavedBytes = projected.fastSavedBytes;
 			const parts = splitPrompt({ messages: list, system }, { bridge, measure: true });
 			let { prompt, utf8Buckets } = renderMeasuredPrompt(parts, fix, bridge?.header);
 			const { textBytes: stockBytes, limitBytes, fits } = measureAgyText(prompt, 'stream-json');
@@ -561,6 +591,7 @@ export function createAgy({ spawn = nodeSpawn, bin = defaultBin(), timeoutMs = A
 			}
 			sentBytes = textBytes;
 			budgetEvent(fits ? 'normal' : 'bypass', fits ? 'fits' : 'guard-disabled', { fullTextBytes: textBytes, deliveredTextBytes: textBytes, utf8Buckets });
+			const started = performance.now();
 			const { stdout, stderr } = await runProcess(spawn, args, { signal, cwd, timeoutMs, stdin: `${streamTurn(prompt)}\n`, doneWhen: hasResultLine });
 			const payload = parseStreamResult(stdout);
 			if (payload.status !== undefined && payload.status !== 'SUCCESS') {
@@ -573,10 +604,13 @@ export function createAgy({ spawn = nodeSpawn, bin = defaultBin(), timeoutMs = A
 			const text = typeof payload.response === 'string' ? payload.response : '';
 			if (text.trim().length === 0) throw new AgyCliError('Antigravity CLI returned an empty answer', 'EMPTY_RESPONSE');
 			const usage = payload.usage;
+			recordAgyPrompt(onMetrics, 'cli', options, bridge, textBytes, started, usage && {
+				inputTokens: usage.input_tokens, outputTokens: usage.output_tokens, cacheReadTokens: usage.cache_read_tokens
+			}, projected);
 			await debugLog({ ...journal, ms: Date.now() - startedAt, responseBytes: Buffer.byteLength(text, 'utf8') });
 			return {
 				text,
-				...(bridge === undefined ? {} : { bridge: { tag: bridge.tag, tools: bridge.names } }),
+				...(bridge === undefined ? {} : { bridge: { tag: bridge.tag, tools: bridge.names, ...(bridge.fast ? { fast: bridge.fast } : {}) } }),
 				...(usage === undefined ? {} : { usage: {
 					inputTokens: usage.input_tokens ?? 0,
 					outputTokens: usage.output_tokens ?? 0,

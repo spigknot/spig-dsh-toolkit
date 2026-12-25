@@ -90,6 +90,25 @@ test('a transport failure before output falls back, including after handshake',a
   assert.doesNotMatch(JSON.stringify(f.budgets), /PRIVATE PROMPT CONTENT|dsh-one/u);
 });
 
+test('Fast Mode ACP fallback measures the same excerpt as CLI, not the oversized original', async t => {
+  const f = await fixture(t);
+  local.setAgyFastMode(true);
+  t.after(() => local.setAgyFastMode(false));
+  f.setBehavior(function* () { local.setAgyFastMode(false); throw failure('ACP_TRANSPORT'); });
+  const id = 'agy_fast_grep_0123456789ab';
+  const tools = [{ name: 'grep', parameters: { properties: { pattern: { type: 'string' } } } }];
+  const options = f.options([ask('look'), { role: 'assistant', content: [{ type: 'tool-call', name: 'grep', id, arguments: '{"pattern":"x"}' }] },
+    { role: 'tool', toolCallId: id, content: 'g'.repeat(220_000) }], { tools });
+  await collect(f.transport.stream(options));
+  const handoff = f.events.find(([kind]) => kind === 'fallback')?.[1];
+  assert.equal(handoff?.fastMode, true);
+  const delivered = f.budgets.find(e => e.stage === 'context-delivery');
+  assert.equal(delivered.fastSavedBytes, 220_000 - 8192);
+  assert.equal(delivered.fullTextBytes, f.budgets.find(e => e.outcome === 'fallback').fullTextBytes);
+  assert.ok(delivered.fullTextBytes < 12000);
+  assert.equal(handoff.messages.at(-1).content.length, 220_000);
+});
+
 test('never fall back on semantic failures or after the first emitted block',async t=>{
   const f=await fixture(t);
   for(const code of ['RATE_LIMIT','AUTH','ABORTED','INVALID_REQUEST','EMPTY_RESPONSE']){

@@ -75,7 +75,7 @@ export function rotationPreferencesPayload(provider, accountOrder, rotationAllow
 }
 /** The model editor owns everything except the separately managed accounts. */
 export function mergeLatestAccounts(draft, latest) {
-    const { accounts: _accounts, agyTransport: _transport, agyFix: _fix, agyPromptGuard: _guard, agyToolBridge: _bridge, fastAllowed: _fast, rotationAllowed: _rotation, accountOrder: _order, rotationAtPercent: _at, rotationNextMaxPercent: _next, ...settings } = draft;
+    const { accounts: _accounts, agyTransport: _transport, agyFix: _fix, agyPromptGuard: _guard, agyToolBridge: _bridge, agyFastMode: _fastMode, fastAllowed: _fast, rotationAllowed: _rotation, accountOrder: _order, rotationAtPercent: _at, rotationNextMaxPercent: _next, ...settings } = draft;
     return {
         ...settings,
         ...(latest.accounts === undefined ? {} : { accounts: latest.accounts }),
@@ -83,6 +83,7 @@ export function mergeLatestAccounts(draft, latest) {
         ...(latest.agyFix === undefined ? {} : { agyFix: latest.agyFix }),
         ...(latest.agyPromptGuard === undefined ? {} : { agyPromptGuard: latest.agyPromptGuard }),
         ...(latest.agyToolBridge === undefined ? {} : { agyToolBridge: latest.agyToolBridge }),
+        ...(latest.agyFastMode === undefined ? {} : { agyFastMode: latest.agyFastMode }),
         ...(latest.fastAllowed === undefined ? {} : { fastAllowed: latest.fastAllowed }),
         ...(latest.rotationAllowed === undefined ? {} : { rotationAllowed: latest.rotationAllowed }),
         ...(latest.accountOrder === undefined ? {} : { accountOrder: latest.accountOrder }),

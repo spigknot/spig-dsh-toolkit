@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { dshIntegrationRuntime, runDshIntegrationFile } from '../scripts/strict-integration.mjs';
 import { createCliAdapter, streamCliResult } from '../components/subscriptions/lib/antigravity-cli-adapter.js';
 import { createAcpTransport } from '../components/subscriptions/lib/antigravity-acp-transport.js';
-import { AgyCliError, agyBridgeFor, buildPrompt, createAgy, finalPrompt } from '../components/subscriptions/lib/antigravity-cli-local.js';
+import { AgyCliError, agyBridgeFor, buildPrompt, createAgy, finalPrompt, setAgyFastMode } from '../components/subscriptions/lib/antigravity-cli-local.js';
 import { installAgyOverflowRecovery } from '../components/subscriptions/lib/antigravity-cli-recovery.js';
 import { AGY_TEXT_LIMITS } from '../components/subscriptions/lib/antigravity-budget.js';
 import { answerChunks } from '../components/subscriptions/lib/antigravity-tool-bridge.js';
@@ -317,6 +317,43 @@ if (executable) {
 	});
 } else {
 	const options = { skip, timeout: 30_000 };
+
+	test('Fast Mode: a single batch uses two DSH executions, real history stays intact, ACP gets only excerpts', options, async t => {
+		setAgyFastMode(true);
+		t.after(() => setAgyFastMode(false));
+		const f = await fixture(t);
+		const { defineTool } = dsh('tools');
+		const executed = [];
+		f.ctx.tools.register(defineTool({
+			name: 'grep', description: 'Fixture search in memory.',
+			parameters: { pattern: { type: 'string', required: true }, path: { type: 'string' } },
+			output: textOutput,
+			async execute({ pattern }) {
+				executed.push(pattern);
+				return `BEGIN:${pattern}\n${'linha de teste\n'.repeat(800)}ORIGINAL-MIDDLE\n${'界'.repeat(3500)}\nEND:${pattern}`;
+			}
+		}));
+		f.setAnswer(({ text }) => {
+			if (f.acp.length === 1) return bridgeCall(bridgeTagIn(text), 'batch_search', { queries: [{ pattern: 'alpha' }, { pattern: 'beta' }] });
+			return 'checked';
+		});
+		assert.equal(await f.completed('find both'), 'checked');
+		assert.match(f.acp[0].text, /batch_search/u);
+		assert.deepEqual(executed.sort(), ['alpha', 'beta']);
+		assert.equal(f.acp.length, 2);
+		assert.equal(f.setup.length, 1);
+		assert.ok(f.acp.every(step => step.denyNativeTools));
+		assert.match(JSON.stringify(f.messages()), /ORIGINAL-MIDDLE/u);
+		assert.doesNotMatch(f.acp[1].text, /ORIGINAL-MIDDLE|Tool protocol/u);
+		for (const key of executed) {
+			assert.ok(f.acp[1].text.includes(`BEGIN:${key}`));
+			assert.ok(f.acp[1].text.includes(`END:${key}`));
+		}
+		assert.match(f.acp[1].text, /omitted/u);
+		assert.ok(byteLength(f.acp[1].text) < 18000);
+		assert.equal(await f.completed('next'), 'checked');
+		assert.equal(f.setup.length, 1, 'fingerprints must still match original DSH messages');
+	});
 
 	test('first ACP turn with >500 KB of DSH history reads the archive; next turn sends only the delta', options, async t => {
 		const f = await fixture(t);

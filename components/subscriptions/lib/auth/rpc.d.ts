@@ -25,7 +25,7 @@ export declare const SUBSCRIPTIONS_AUTH_PREFIX = "subscriptions-auth.";
  * Every endpoint {@link dispatch} answers; each gets one exact Fetch route.
  * Kept in one place so the route table and the switch cannot drift apart.
  */
-export declare const SUBSCRIPTIONS_AUTH_ENDPOINTS: readonly ["providerSettings", "setProviderSettings", "setAgyTransport", "setAgyFix", "setAgyPromptGuard", "setAgyToolBridge", "setCodexRotation", "setCodexFast", "setAccountRotation", "setRotationPreferences", "status", "statusAccounts", "servingAccount", "login", "loginApiKey", "manual", "cancel", "logout", "setDefault", "usage", "image", "video", "prepareReset", "consumeReset", "speed", "setSpeed", "proxyGet", "proxySet", "proxyTest", "modelDefaults", "setModelDefault"];
+export declare const SUBSCRIPTIONS_AUTH_ENDPOINTS: readonly ["providerSettings", "setProviderSettings", "agyMetrics", "setAgyMetrics", "setAgyTransport", "setAgyFix", "setAgyPromptGuard", "setAgyToolBridge", "setAgyFastMode", "setCodexRotation", "setCodexFast", "setAccountRotation", "setRotationPreferences", "status", "statusAccounts", "servingAccount", "login", "loginApiKey", "manual", "cancel", "logout", "setDefault", "usage", "image", "video", "prepareReset", "consumeReset", "speed", "setSpeed", "proxyGet", "proxySet", "proxyTest", "modelDefaults", "setModelDefault"];
 /** Decoded image bytes returned by the `image` endpoint. */
 export interface ImageBytesResult {
     mediaType: string;
@@ -133,6 +133,7 @@ export interface ProviderAccountCatalog {
 }
 /** Provider and account preference operations behind providerSettings/setProviderSettings. */
 export interface ProviderSettingsController {
+    agyMetrics?: Pick<import('../antigravity-metrics-store.js').AgyMetricsStore, 'snapshot' | 'clear' | 'setPaused'>;
     servingAccount?(provider: ProviderId, sessionId: string, model: string): string | undefined;
     rotationStatus?(provider: ProviderId, accounts: AccountStatus[]): Partial<ProviderStatus>;
     patch(provider: ProviderId, changes: Partial<import('../provider-settings.js').ProviderPreferences>): Promise<void>;

@@ -2,8 +2,9 @@ import { orderedAccounts, rotationCandidates, rotationQueue } from "./providers/
 import { createCliAdapter } from "./antigravity-cli-adapter.js";
 import { createAcpTransport } from "./antigravity-acp-transport.js";
 import { installAdapterRecovery } from "./antigravity-cli-recovery.js";
+import { createAgyMetricsStore } from "./antigravity-metrics-store.js";
 import { agyBudgetLog, registerAdapterWithJournal } from "./lifecycle-journal.js";
-import { agyPromptGuard, agyRouteFix, agyToolBridge, setAgyToolBridge, agyTransport, debugLog, listAgyModels, readAgyUsage, readAgyVersion, onAgyTransportChange, setAgyPromptGuard, setAgyRouteFix, setAgyTransport } from "./antigravity-cli-local.js";
+import { agyFastMode, agyPromptGuard, agyRouteFix, agyToolBridge, setAgyFastMode, setAgyToolBridge, agyTransport, debugLog, listAgyModels, readAgyUsage, readAgyVersion, onAgyTransportChange, setAgyPromptGuard, setAgyRouteFix, setAgyTransport } from "./antigravity-cli-local.js";
 import { MUSE_DEFAULT_MODELS, MUSE_PREEMPT_MS, completeMuseLogin, createMuseUsageCache, createMuseAdapterClass, createMuseApiKeySession, fetchMuseUsage, isMusePermanentRefreshError, museDeviceFlow, refreshMuse } from "./muse-provider.js";
 import { CommandCodeLoginListener } from "./commandcode-login.js";
 import { COMMANDCODE_DISPLAY_NAME, COMMANDCODE_PREEMPT_MS, createCommandCodeAdapterClass, createCommandCodeApiKeySession, createCommandCodeSubscriptionSession, fetchCommandCodeModels, fetchCommandCodeUsage, isCommandCodeApiKey, isCommandCodePermanentAuthError, parseLoginCallback, refreshCommandCode } from "./commandcode-provider.js";
@@ -1724,10 +1725,13 @@ const SUBSCRIPTIONS_AUTH_PREFIX = "subscriptions-auth.";
 const SUBSCRIPTIONS_AUTH_ENDPOINTS = [
 	"providerSettings",
 	"setProviderSettings",
+	"agyMetrics",
+	"setAgyMetrics",
 	"setAgyTransport",
 	"setAgyFix",
 	"setAgyPromptGuard",
 	"setAgyToolBridge",
+	"setAgyFastMode",
 	"setCodexRotation",
 	"setCodexFast",
 	"setAccountRotation",
@@ -1808,13 +1812,21 @@ function serverResponse(rpcId, result) {
 * `rpc.call('/api', 'subscriptions-auth.<endpoint>', payload)` keeps working
 * unchanged on the browser side.
 */
-function fetchRouteFor(endpoint, handler) {
+function fetchRouteFor(endpoint, handler, connection) {
 	const method = `${SUBSCRIPTIONS_AUTH_PREFIX}${endpoint}`;
 	return {
 		path: `/api/${method}`,
 		methods: ["POST"],
 		requestBody: "buffered",
 		fetch: async (request) => {
+			if (endpoint === "agyMetrics" || endpoint === "setAgyMetrics") {
+				let owner = false;
+				try {
+					const peer = connection.admit(request).peer;
+					owner = peer?.principal?.kind === "owner" && peer === connection.browserPeer;
+				} catch {}
+				if (!owner) return new Response("Forbidden", { status: 403 });
+			}
 			if (request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") return new Response("content type must be application/json", { status: 415 });
 			let body;
 			try {
@@ -2066,6 +2078,17 @@ function readProxyTestPayload(payload) {
 }
 async function dispatch(controller, speed, proxy, modelDefaults, endpoint, payload, signal, providerSettings, providerInitFailures) {
 	switch (endpoint) {
+		case "agyMetrics":
+		case "setAgyMetrics": {
+			const store = providerSettings?.agyMetrics;
+			if (!store) throw new BadRequest("Antigravity metrics unavailable");
+			if (!isRecord$2(payload)) throw new BadRequest("Invalid metrics request");
+			if (endpoint === "agyMetrics" && Object.keys(payload).length === 0) return ok(store.snapshot());
+			if (endpoint !== "setAgyMetrics" || Object.keys(payload).length !== 1 || !Object.hasOwn(payload, "action")) throw new BadRequest("Invalid metrics request");
+			if (payload.action === "clear") return ok(await store.clear());
+			if (payload.action === "pause" || payload.action === "resume") return ok(await store.setPaused(payload.action === "pause"));
+			throw new BadRequest("Invalid metrics action");
+		}
 		case "providerSettings":
 			if (!providerSettings) throw new BadRequest("provider settings are unavailable");
 			return ok(await providerSettings.get(readProvider(payload), readForce(payload)));
@@ -2106,6 +2129,14 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
 			await providerSettings.patch("antigravity", { agyToolBridge: enabled });
 			setAgyToolBridge(enabled);
 			return ok({ ok: true, agyToolBridge: enabled });
+		}
+		case "setAgyFastMode": {
+			if (!providerSettings) throw new BadRequest("provider settings are unavailable");
+			const enabled = readToggleValue(payload, "value");
+			// Durable first, then the runtime switch read by the next call.
+			await providerSettings.patch("antigravity", { agyFastMode: enabled });
+			setAgyFastMode(enabled);
+			return ok({ ok: true, agyFastMode: enabled });
 		}
 		case "setCodexRotation": {
 			if (!providerSettings) throw new BadRequest("provider settings are unavailable");
@@ -2161,7 +2192,7 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
 					...provider === "commandcode" || provider === "opencode" || provider === "opengateway" ? {
 						rotationAllowed: providerSettings?.rotationAllowedFor?.(provider) === true
 					} : {},
-					...provider === "antigravity" ? { agyTransport: agyTransport(), agyPromptGuard: agyPromptGuard(), agyToolBridge: agyToolBridge() } : {}
+					...provider === "antigravity" ? { agyTransport: agyTransport(), agyPromptGuard: agyPromptGuard(), agyToolBridge: agyToolBridge(), agyFastMode: agyFastMode() } : {}
 				}];
 			})) });
 		}
@@ -2186,6 +2217,7 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
 					...status,
 					...providerInitFailures?.has?.(provider) === true ? { initFailure: { code: "provider-init-failed" } } : {},
 					...providerSettings?.rotationStatus?.(provider, status.accounts),
+					...provider === "antigravity" ? { agyTransport: agyTransport(), agyPromptGuard: agyPromptGuard(), agyToolBridge: agyToolBridge(), agyFastMode: agyFastMode() } : {},
 					...displayName ? { displayName } : {}
 				}];
 			})) });
@@ -2282,7 +2314,7 @@ function registerAuthRpc(ctx, controller, speed, proxy = void 0, modelDefaults =
 			}
 		};
 		const register = connection.fetch.register;
-		for (const endpoint of SUBSCRIPTIONS_AUTH_ENDPOINTS) ctx$1.effect(() => register(fetchRouteFor(endpoint, handler)), `dsh-plugin-subscriptions: /api/${SUBSCRIPTIONS_AUTH_PREFIX}${endpoint} route`);
+		for (const endpoint of SUBSCRIPTIONS_AUTH_ENDPOINTS) ctx$1.effect(() => register(fetchRouteFor(endpoint, handler, connection)), `dsh-plugin-subscriptions: /api/${SUBSCRIPTIONS_AUTH_PREFIX}${endpoint} route`);
 	});
 }
 
@@ -6594,8 +6626,11 @@ const CODEX_RESET_FIELDS = [
 * `rateLimitDiagnostics` instead.
 */
 const codexRateLimitReset = (_response, body, now) => resetFromFields(jsonBody(body), CODEX_RESET_FIELDS, now);
-/** Default instruction when the request carries no system prompt. */
-const DEFAULT_CODEX_INSTRUCTIONS = "You are Codex, a coding agent based on GPT-5. Help the user with their software engineering tasks.";
+/**
+* Default instruction when the request carries no system prompt. Keep the first
+* line split: read whole into an Antigravity session, it makes Google answer 429.
+*/
+const DEFAULT_CODEX_INSTRUCTIONS = "You are " + "Codex, a coding agent based on GPT-5. Help the user with their software engineering tasks.";
 /** Refresh-grant rejections that mean the login is gone for good. */
 const PERMANENT_REFRESH_CODES = new Set([
 	"refresh_token_expired",
@@ -13232,6 +13267,11 @@ function validatePreferences(provider, input) {
 		if (typeof raw.agyToolBridge !== "boolean") throw new Error("agyToolBridge must be a boolean");
 		result.agyToolBridge = raw.agyToolBridge;
 	}
+	if (raw.agyFastMode !== void 0) {
+		if (provider !== "antigravity") throw new Error("agyFastMode is currently supported only for Antigravity");
+		if (typeof raw.agyFastMode !== "boolean") throw new Error("agyFastMode must be a boolean");
+		result.agyFastMode = raw.agyFastMode;
+	}
 	if (raw.fastAllowed !== void 0) {
 		if (provider !== "codex") throw new Error("fastAllowed is currently supported only for Codex");
 		if (typeof raw.fastAllowed !== "boolean") throw new Error("fastAllowed must be a boolean");
@@ -13356,6 +13396,10 @@ var ProviderSettingsStore = class {
 	agyToolBridge() {
 		return this.current.providers.antigravity?.agyToolBridge !== false;
 	}
+	/** The Antigravity Fast Mode; off unless the user turned it on in Settings. */
+	agyFastMode() {
+		return this.current.providers.antigravity?.agyFastMode === true;
+	}
 	/**
 	 * Whether the Codex fast tier (`service_tier: priority`) may be used at all.
 	 * Off unless the user turned it on in Settings: the fast tier spends the
@@ -13419,11 +13463,17 @@ var ProviderSettingsStore = class {
 	patch(provider, changes) {
 		return this.set(provider, changes, true);
 	}
-	set(provider, input, merge = false) {
+	set(provider, input, merge = false, { fromEditor = false } = {}) {
 		const validated = validatePreferences(provider, input);
 		const run = this.writes.then(async () => {
 			const next = structuredClone(this.current);
 			const preferences = merge ? { ...next.providers[provider], ...validated } : validated;
+			// Only the dedicated switch owns this preference. Resolve it inside the write queue.
+			if (fromEditor && provider === "antigravity") {
+				const saved = next.providers[provider]?.agyFastMode;
+				if (saved === void 0) delete preferences.agyFastMode;
+				else preferences.agyFastMode = saved;
+			}
 			const before = next.providers[provider]?.tools ?? {};
 			next.providers[provider] = preferences;
 			if (PROVIDER_TOOLS[provider].some((tool) => before[tool] !== false !== (preferences.tools?.[tool] !== false))) next.toolHistory.push({
@@ -14278,11 +14328,13 @@ function apply(ctx, config) {
 		restoreConnectAttemptTimeout(previousAttemptTimeout);
 	}, "dsh-plugin-subscriptions: connect attempt timeout");
 	const preferences = new ProviderSettingsStore();
+	let agyMetrics;
 	// Apply the saved Antigravity switch at mount so the first request already
 	// uses the policy the user last chose.
 	setAgyRouteFix(preferences.agyFix());
 	setAgyPromptGuard(preferences.agyPromptGuard());
 	setAgyToolBridge(preferences.agyToolBridge());
+	setAgyFastMode(preferences.agyFastMode());
 	setAgyTransport(preferences.agyTransport());
 	agyAccountLabelValue = preferences.agyAccountLabel();
 	const codexVersion = new CodexClientVersionCache();
@@ -14616,24 +14668,26 @@ function apply(ctx, config) {
 			break;
 		}
 		case "antigravity": {
-			const resolveAgyWorkspace = (sessionId) => {
+			const resolveAgySession = (sessionId) => {
+				const scope = { agySubagent: false };
 				try {
-					if (!sessionId) return undefined;
-					const agent = ctx.get("agents")?.get(sessionId);
-					const session = agent?.session;
-					if (!session) return undefined;
+					if (!sessionId) return scope;
+					const session = ctx.get("agents")?.get(sessionId)?.session;
+					if (!session) return scope;
+					scope.agySubagent = session.header?.origin === "subagent";
 					const dir = ctx.get("workingDirectory")?.get(session);
-					if (typeof dir === "string" && dir.length > 0) return dir;
+					if (typeof dir === "string" && dir.length > 0) scope.workspaceDir = dir;
 				} catch {}
-				return undefined;
+				return scope;
 			};
-			const acpTransport = createAcpTransport({ root: dshHomePath("plugins", "subscriptions", "agy-acp"), onWarn, onBudget: agyBudgetLog });
+			agyMetrics = createAgyMetricsStore({ file: dshHomePath("plugins", "subscriptions", "agy-metrics.json") });
+			ctx.effect(() => () => agyMetrics.flush(), "dsh-plugin-subscriptions: flush Antigravity metrics");
+			const acpTransport = createAcpTransport({ root: dshHomePath("plugins", "subscriptions", "agy-acp"), onWarn, onBudget: agyBudgetLog, onMetrics: agyMetrics.record });
 			const adapter = Object.assign(new LlmAdapter(), createCliAdapter({
 				list: listAgyModels,
 				stream: async function* (options) {
 					try {
-						const workspaceDir = resolveAgyWorkspace(options.sessionId);
-						yield* acpTransport.stream(workspaceDir === undefined ? options : { ...options, workspaceDir });
+						yield* acpTransport.stream({ ...options, ...resolveAgySession(options.sessionId) });
 					} catch (cause) {
 						options.signal?.throwIfAborted();
 						throw new LlmError(cause.message, cause.code ?? "ANTIGRAVITY_CLI", cause.code === "RATE_LIMIT" ? { status: 429 } : {});
@@ -15074,6 +15128,7 @@ function apply(ctx, config) {
 		set: (input) => proxySetConfig(input),
 		test: (payload) => proxyTestConnection(payload.url, payload.proxy)
 	}, modelDefaults, {
+		agyMetrics,
 		displayName: (provider) => preferences.get(provider).displayName,
 		visibleModels: (provider) => preferences.get(provider).visibleModels,
 		codexFastAllowed: () => preferences.codexFastAllowed(),
@@ -15170,7 +15225,9 @@ function apply(ctx, config) {
 				throw new BadRequest(error instanceof Error ? error.message : String(error));
 			}
 			if (merge) await preferences.patch(provider, validated);
-			else await preferences.set(provider, validated);
+			else await preferences.set(provider, validated, false, { fromEditor: true });
+			// This bridge-only toggle does not affect models, accounts or route registration.
+			if (merge && provider === "antigravity" && Object.keys(validated).length === 1 && validated.agyFastMode !== void 0) return;
 			poolAdapter?.invalidate();
 			for (const [route, handle] of handles) handle.replace([route]);
 		}

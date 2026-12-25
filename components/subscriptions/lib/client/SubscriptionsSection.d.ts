@@ -44,6 +44,7 @@ export interface ProviderStatus {
     agyFix?: boolean;
     agyPromptGuard?: boolean;
     agyToolBridge?: boolean;
+    agyFastMode?: boolean;
     /** The CLI version the route presents (Codex, Claude), and where it came from. */
     clientVersion?: {
         version: string;

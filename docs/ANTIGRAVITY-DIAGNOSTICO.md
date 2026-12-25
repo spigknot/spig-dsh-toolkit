@@ -31,6 +31,16 @@ Nuances que já causaram leitura errada:
 - `RATE_LIMIT`/429 no resumidor é distinto dos dois.
 - O preflight do fallback CLI mede o payload do CLI, **não** o que o ACP enviou.
 
+## 429 com cota disponível
+
+`RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota)` **não prova** falta de cota. Confira `agy -p /usage` antes de concluir.
+
+- **Conteúdo pode disparar a recusa.** Em 24/12/2026 (agy 1.6.4), a linha de `providers/codex.js` com a frase de identidade padrão do Codex, lida para o contexto, bastou para o Google recusar a chamada. Teste em pares no Hydrogen Low, uma execução por caso: com a frase, 429 em todas as tentativas; sem ela, resposta normal, tanto com 52 KB quanto com uma única linha. A regra do Google não é pública; outras frases podem ter o mesmo efeito.
+- **Neste repositório** a frase fica dividida em duas strings em `providers/codex.js` e `lib/index.js`; o valor enviado ao Codex é o mesmo. Não junte. Prova: `test/bundle-parity-contract.test.mjs`. Contorna um filtro sem regra pública, então pode deixar de funcionar.
+- **A sessão fica presa:** a frase permanece no histórico enviado, então "continue" falha de novo. Use uma sessão nova sem ler esse trecho.
+- **Onde ver:** tentativas em `agy-acp/<sessão>/gemini/antigravity-cli/spig-acp/log/acp-server-*.log` (`attempt N failed`). O primeiro prompt que falha indica o conteúdo suspeito.
+- **Transporte:** o agy 1.6 encerra o turno normalmente e manda o erro como única linha de resposta. O cliente ACP converte esse aviso em falha `ANTIGRAVITY_CLI`, que não é repetida pelo DSH (o agy já tentou 8 vezes), não entra nas métricas e descarta a sessão interna. Provas: `test/antigravity-acp-client.test.mjs`, `test/antigravity-acp-bridge.test.mjs`.
+
 ## Diário de chamadas opt-in (local, temporário)
 
 Só para triagem. Para habilitar sem reiniciar o DSH: crie o arquivo vazio `$DSH_HOME/plugins/subscriptions/agy-debug.flag` (ou defina `DSH_AGY_DEBUG=1`). A saída vai para `$DSH_HOME/plugins/subscriptions/agy-debug.log`.

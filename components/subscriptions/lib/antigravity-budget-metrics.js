@@ -62,12 +62,35 @@ export const AGY_BUDGET_REASON_CODES = Object.freeze([
 
 export const noopBudget = () => {};
 
+// ACP normalizes missing counts to zero for DSH. Track that distinction
+// without mutating the public usage object or retaining it after consumption.
+export const incompleteAgyUsage = new WeakSet();
+
+// The panel counts successful physical prompts (not adapter turns or budget
+// plans). Never pass through options, messages, usage objects or receipts.
+export function recordAgyPrompt(sink, transport, options, bridge, promptBytes, started, usage, projection) {
+	if (!sink || options.purpose !== undefined || options.signal?.aborted) return;
+	try {
+		const count = n => Number.isSafeInteger(n) && n >= 0;
+		const sample = { transport, fast: Boolean(bridge?.fast), delegated: options.agySubagent === true,
+			promptBytes, durationMs: Math.max(0, Math.round(performance.now() - started)),
+			savedBytes: projection?.fastSavedBytes ?? 0, optimizations: projection?.optimizations ?? 0, rereads: projection?.rereads ?? 0 };
+		if (!incompleteAgyUsage.has(usage) && count(usage?.inputTokens) && count(usage.outputTokens)) {
+			sample.inputTokens = usage.inputTokens;
+			sample.outputTokens = usage.outputTokens;
+			sample.cacheReadTokens = count(usage.cacheReadTokens) ? usage.cacheReadTokens : 0;
+		}
+		void Promise.resolve(sink(sample)).catch(() => {});
+	} catch { /* Observability cannot fail the turn. */ }
+}
+
 // Observability must neither depend on the sink completing nor fail a turn.
 export function emitAgyBudget(onBudget, { transport, stage, outcome, reasonCode, limitBytes, fullTextBytes, essentialBytes, policyBytes, pagedCandidateBytes,
-	deliveredTextBytes, trimmedCounts, archiveBytes = 0, archivesCreated = 0, incremental = false, retryAttempt = 0, startedAt, utf8Buckets = 'unknown', requestCorrelation }) {
+	deliveredTextBytes, fastSavedBytes, trimmedCounts, archiveBytes = 0, archivesCreated = 0, incremental = false, retryAttempt = 0, startedAt, utf8Buckets = 'unknown', requestCorrelation }) {
 	if (onBudget === noopBudget) return;
 	const event = { event: 'agy-budget', transport, stage, outcome, reasonCode, limitBytes, utf8Buckets,
 		archiveBytes, archivesCreated, incremental, retryAttempt, elapsedMs: Math.max(0, Date.now() - startedAt),
+		...(Number.isSafeInteger(fastSavedBytes) && fastSavedBytes >= 0 ? { fastSavedBytes } : {}),
 		...(fullTextBytes === undefined ? {} : { fullTextBytes }),
 		...(essentialBytes === undefined ? {} : { essentialBytes }),
 		...(policyBytes === undefined ? {} : { policyBytes }),

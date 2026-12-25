@@ -21,7 +21,7 @@ export async function* streamCliResult(run, options, error = (message, code) => 
   }
   // DSH tool bridge (antigravity-tool-bridge.js): tagged blocks become DSH
   // tool calls, which DSH itself executes.
-  let parsed = parseToolBridgeOutput(text, bridge.tag, new Set(bridge.tools));
+  let parsed = parseToolBridgeOutput(text, bridge.tag, new Set(bridge.tools), bridge.fast);
   if (parsed.calls.length === 0 && parsed.invalid.length > 0) {
     // Every block was invalid: ask once, with the reasons, before giving up.
     options.signal?.throwIfAborted();
@@ -30,7 +30,7 @@ export async function* streamCliResult(run, options, error = (message, code) => 
       {role:'user', content:[{type:'text', text: invalidCallFeedback(bridge.tag, parsed.invalid)}]}];
     let retry;
     try {
-      retry = await run({...options, messages, budgetOperation: { ...operation, retryAttempt: operation.retryAttempt + 1 }, bridgeCorrection: true});
+      retry = await run({...options, messages, fastMode: Boolean(bridge.fast), budgetOperation: { ...operation, retryAttempt: operation.retryAttempt + 1 }, bridgeCorrection: true});
     } catch (cause) {
       // The corrective prompt contains synthetic messages absent from the DSH
       // surface; compacting the surface cannot validate this retry's boundary.
@@ -41,7 +41,7 @@ export async function* streamCliResult(run, options, error = (message, code) => 
     if (retryText?.trim()) {
       result = retry;
       const again = (typeof retry === 'object' ? retry?.bridge : undefined) ?? bridge;
-      parsed = parseToolBridgeOutput(retryText, again.tag, new Set(again.tools));
+      parsed = parseToolBridgeOutput(retryText, again.tag, new Set(again.tools), again.fast);
     }
   }
   yield* answerChunks({text: noteInvalidCalls(parsed.text, parsed.invalid), calls: parsed.calls, usage: result?.usage});

@@ -327,11 +327,11 @@ function loadBundleDispatch() {
   assert.notEqual(start, -1, 'bundle region src/auth/rpc.ts must exist');
   const end = bundle.indexOf('//#endregion', start);
   const source = bundle.slice(start + marker.length, end);
-  const factory = new Function('PROVIDER_IDS', 'agyTransport', 'setAgyTransport', 'agyPromptGuard', 'agyToolBridge', 'setAgyToolBridge',
+  const factory = new Function('PROVIDER_IDS', 'agyTransport', 'setAgyTransport', 'agyPromptGuard', 'agyToolBridge', 'setAgyToolBridge', 'agyFastMode', 'setAgyFastMode',
     `${source}\nreturn { dispatch, failure, endpoints: SUBSCRIPTIONS_AUTH_ENDPOINTS };`);
   return factory(
     ['codex', 'claude', 'grok', 'copilot', 'antigravity', 'muse', 'commandcode', 'opencode', 'opengateway'],
-    () => 'compaction', () => {}, () => true, () => true, () => {},
+    () => 'compaction', () => {}, () => true, () => true, () => {}, () => false, () => {},
   );
 }
 

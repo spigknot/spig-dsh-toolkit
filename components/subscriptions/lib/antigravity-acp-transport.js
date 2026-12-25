@@ -3,9 +3,10 @@ import { mkdir, readFile, rename, unlink, writeFile, realpath, lstat } from 'nod
 import path from 'node:path';
 import { ACP_DENIED_ANSWER, createAcpClient } from './antigravity-acp-client.js';
 import { deliverAcpContext } from './antigravity-context-delivery.js';
+import { projectFastResults, projectFastAcpDelta } from './antigravity-fast-mode.js';
 import { AGY_TEXT_LIMITS, measureAgyText } from './antigravity-budget.js';
-import { beginBudgetOperation, emitAgyBudget, noopBudget } from './antigravity-budget-metrics.js';
-import { agyBridgeFor, agyRouteFix, agyToolBridge, agyTransport, AGY_PROMPT_TOO_LARGE, AgyCliError, buildPrompt, createAgy, finalPrompt, MAX_AGY_PROMPT_BYTES, runAgy, splitPrompt } from './antigravity-cli-local.js';
+import { beginBudgetOperation, emitAgyBudget, noopBudget, recordAgyPrompt } from './antigravity-budget-metrics.js';
+import { agyBridgeFor, agyRouteFix, agyToolBridge, agyTransport, fastModeForRequest, AGY_PROMPT_TOO_LARGE, AgyCliError, buildPrompt, createAgy, finalPrompt, MAX_AGY_PROMPT_BYTES, runAgy, splitPrompt } from './antigravity-cli-local.js';
 import { answerChunks, canonicalAnswer, deniedNativeToolFeedback, invalidCallFeedback, noteInvalidCalls, parseToolBridgeOutput } from './antigravity-tool-bridge.js';
 import { assessPublicAnswer, savePublicAnswerIfNeeded } from './antigravity-answer-backup.js';
 import { streamCliResult } from './antigravity-cli-adapter.js';
@@ -18,7 +19,8 @@ const SESSION_RETRY_STAGES = new Set(['session/load', 'session/new', 'session/pr
 function measureCliPromptBytes(options) {
   try {
     const bridge = agyBridgeFor(options);
-    const prompt = finalPrompt(buildPrompt(options, bridge), agyRouteFix(), bridge?.header);
+    const { messages } = projectFastResults(options.messages ?? [], bridge);
+    const prompt = finalPrompt(buildPrompt({ ...options, messages }, bridge), agyRouteFix(), bridge?.header);
     return measureAgyText(prompt, 'stream-json').textBytes;
   } catch {
     return undefined;
@@ -67,7 +69,7 @@ async function* bridged(source, bridge, retry, limitBytes, budget) {
   };
   let turn = await collectOne(source);
   if (!turn.done) { yield* turn.buffered; return; }
-  let parsed = parseToolBridgeOutput(turn.text, bridge.tag, new Set(bridge.names));
+  let parsed = parseToolBridgeOutput(turn.text, bridge.tag, new Set(bridge.names), bridge.fast);
   if (retry && (turn.text === ACP_DENIED_ANSWER || (parsed.calls.length === 0 && parsed.invalid.length > 0))) {
     const feedback = turn.text === ACP_DENIED_ANSWER
       ? deniedNativeToolFeedback(bridge.tag)
@@ -87,7 +89,7 @@ async function* bridged(source, bridge, retry, limitBytes, budget) {
     if (!second.done) { yield* second.buffered; return; }
     if (second.text.trim()) {
       turn = second;
-      parsed = parseToolBridgeOutput(second.text, bridge.tag, new Set(bridge.names));
+      parsed = parseToolBridgeOutput(second.text, bridge.tag, new Set(bridge.names), bridge.fast);
     }
   }
   yield* answerChunks({text: noteInvalidCalls(parsed.text, parsed.invalid), calls: parsed.calls, usage: turn.usage, reasoning: turn.reasoning});
@@ -143,7 +145,7 @@ async function preparePolicy(root, key, { denyNativeTools = false } = {}) {
 
 export function createAcpTransport({
   root, modeOf = agyTransport, bridgeEnabledOf = agyToolBridge, onWarn, clientFactory = createAcpClient,
-  onBudget = noopBudget, fallback, idleTimeoutMs = 10 * 60_000,
+  onBudget = noopBudget, onMetrics, fallback, idleTimeoutMs = 10 * 60_000,
   startupTimeoutMs, turnTimeoutMs, maxProcesses = 8, limitBytes = AGY_TEXT_LIMITS.acp
 }) {
   measureAgyText('', 'acp', limitBytes);
@@ -154,7 +156,7 @@ export function createAcpTransport({
   // Share the default transport only when no sink is configured. Never put a
   // caller-owned observer in the process-wide runAgy singleton.
   let cli;
-  const streamCli = fallback ?? (options => streamCliResult(onBudget === noopBudget ? runAgy : (cli ??= createAgy({onBudget})).run, options));
+  const streamCli = fallback ?? (options => streamCliResult(onBudget === noopBudget && !onMetrics ? runAgy : (cli ??= createAgy({onBudget,onMetrics})).run, options));
   async function* streamFallback(options, key) {
     try { yield* streamCli(options); }
     catch (error) {
@@ -220,7 +222,7 @@ export function createAcpTransport({
   async function* stream(options) {
     const startedAt = Date.now();
     const operation = beginBudgetOperation(options);
-    options = { ...options, budgetOperation: operation };
+    options = { ...options, budgetOperation: operation, fastMode: fastModeForRequest(options) };
     const { requestCorrelation } = operation;
     const routeBudget = (outcome, reasonCode, retryAttempt = operation.retryAttempt) => emitAgyBudget(onBudget, { transport: 'stream-json',
       stage: 'routing', outcome, reasonCode, limitBytes: MAX_AGY_PROMPT_BYTES, startedAt, retryAttempt, requestCorrelation });
@@ -323,12 +325,16 @@ export function createAcpTransport({
             }
           }
           clearTimeout(rec.timer);
-          const request = incremental ? {messages:options.messages.slice(entry.syncedCount+1)} : options;
+          const projected = projectFastAcpDelta(options.messages ?? [], bridge,
+            incremental ? entry.syncedCount + 1 : 0, incremental ? rec.readReceipt : undefined);
+          const { messages, fastSavedBytes, receipt } = projected;
+          rec.readReceipt = undefined;
+          const request = incremental ? { messages } : { ...options, messages };
           stage = 'context-delivery';
           // The archive pointer must name a reader this process allows: the DSH
           // read tool on a bridged route, the CLI's read_file only when native
           // tools are not denied. Cancellation stops before any archive write.
-          const payload = await deliverAcpContext(request,{contextDir:rec.contextDir,incremental,onWarn:warn,bridge,nativeRead:rec.denyNativeTools!==true,signal:options.signal,limitBytes,onBudget,retryAttempt,requestCorrelation});
+          const payload = await deliverAcpContext(request,{contextDir:rec.contextDir,incremental,fastSavedBytes,onWarn:warn,bridge,nativeRead:rec.denyNativeTools!==true,signal:options.signal,limitBytes,onBudget,retryAttempt,requestCorrelation});
           assertCurrent();
           // Clear the durable checkpoint before the RPC: an interrupted provider
           // turn may have mutated upstream even if it never produced its answer.
@@ -355,9 +361,18 @@ export function createAcpTransport({
             }
             acpTurnsSent += 1;
             lastRawAnswer = '';
+            const started = performance.now();
             const raw = rec.client.prompt({sessionId:rec.agySessionId,text:promptText,signal:options.signal});
             return (async function* () {
+              let usage, finished = false;
               for await (const chunk of raw) {
+                if (chunk.type === 'usage') usage = chunk.usage;
+                if (chunk.type === 'finish' && !finished) {
+                  finished = true;
+                  if (!['error','aborted'].includes(chunk.reason?.kind)) {
+                    recordAgyPrompt(onMetrics, 'acp', options, bridge, budget.textBytes, started, usage, acpTurnsSent === 1 ? projected : undefined);
+                  }
+                }
                 if (chunk.type === 'text-delta' && typeof chunk.text === 'string') lastRawAnswer += chunk.text;
                 yield chunk;
               }
@@ -388,6 +403,8 @@ export function createAcpTransport({
                   committedTurns: priorTurns + acpTurnsSent, lastReplayAnswerDigest: createHash('sha256').update(lastRawAnswer.trim()).digest('hex')});
                 await save();
                 committed = true;
+                if (receipt && acpTurnsSent === 1 && !payload.archivePath && callNames.length === 1 && callNames[0] === 'read'
+                    && payload.text.includes(receipt.id)) rec.readReceipt = receipt;
                 scheduleIdle(key,rec);
                 // Public-answer backup: call-free text, or (for a mixed
                 // step) only the segment emitted after the last observed

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { realpath as fsRealpath, stat as fsStat } from 'node:fs/promises';
 import path from 'node:path';
 import { AGY_TEXT_LIMITS, measureAgyText } from './antigravity-budget.js';
+import { incompleteAgyUsage } from './antigravity-budget-metrics.js';
 import { AgyCliError, classifyFailure } from './antigravity-cli-local.js';
 import { ANTIGRAVITY_TIMEOUTS, formatTimeoutDiagnostic } from './antigravity-timeouts.js';
 
@@ -77,6 +78,18 @@ function forceProcessTree(child, platform) {
 function failure(detail, code = 'ACP_TRANSPORT') {
 	const classified = classifyFailure(detail);
 	return ['RATE_LIMIT', 'AUTH'].includes(classified.code) ? classified : new AgyCliError(classified.message, code);
+}
+
+// After exhausting its own retries, agy 1.6 ends the turn normally and sends the
+// provider error as the only answer line. Real answers report output tokens.
+const NOTICE = /^\s*⚠ ([A-Z][A-Z_]+ \(code (\d{3})\): [^\n]*\S)\s*$/u;
+const maybeNotice = (text) => /^\s*⚠[^\n]{0,2000}\s*$/u.test(text);
+function noticeFailure(text, usage) {
+	const [, detail, code] = NOTICE.exec(text) ?? [];
+	if (detail === undefined || usage?.outputTokens > 0) return;
+	if (code !== '429') return failure(detail, 'ANTIGRAVITY_CLI');
+	// Deliberately not RATE_LIMIT: DSH would repeat minutes of finished retries.
+	return new AgyCliError(`Antigravity refused this request after its own retries: ${detail} If /usage still shows quota, the block may come from text in this conversation (for example another agent's identity prompt) or from Google's capacity. Try a new session or another model.`, 'ANTIGRAVITY_CLI', { status: 429 });
 }
 
 /** One private, version-gated ACP process. The caller must prepare its strict settings overlay first. */
@@ -402,6 +415,13 @@ export function createAcpClient({
 				const event = queue.shift();
 				if (event.error) throw event.error;
 				if ('result' in event) {
+					if (!answer && leading.trim()) {
+						const refused = noticeFailure(leading, event.result?.usage);
+						if (refused) throw refused;
+						answer = leading;
+						yield* emit('text', leading);
+						checkCancelled();
+					}
 					if (!answer) {
 						if (!current.denied) throw new AgyCliError('Antigravity ACP returned an empty answer', 'EMPTY_RESPONSE');
 						answer = ACP_DENIED_ANSWER;
@@ -413,6 +433,7 @@ export function createAcpClient({
 					const stats = event.result?.usage;
 					if (stats) {
 						const usage = { inputTokens: stats.inputTokens ?? 0, outputTokens: stats.outputTokens ?? 0 };
+						if (stats.inputTokens == null || stats.outputTokens == null) incompleteAgyUsage.add(usage);
 						for (const [from, to] of [['cachedReadTokens', 'cacheReadTokens'], ['cachedWriteTokens', 'cacheWriteTokens'], ['thoughtTokens', 'reasoningTokens'], ['totalTokens', 'totalTokens']]) {
 							if (Number.isFinite(stats[from])) usage[to] = stats[from];
 						}
@@ -429,9 +450,10 @@ export function createAcpClient({
 					continue;
 				}
 				if (!answer) {
-					// Hold whitespace-only leading text so an empty reply stays EMPTY_RESPONSE.
+					// Hold whitespace-only leading text so an empty reply stays EMPTY_RESPONSE,
+					// and a possible one-line error notice until the result settles it.
 					leading += event.text;
-					if (!leading.trim()) continue;
+					if (!leading.trim() || maybeNotice(leading)) continue;
 					answer = leading;
 					yield* emit('text', leading);
 				} else {

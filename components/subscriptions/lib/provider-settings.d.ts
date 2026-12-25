@@ -53,6 +53,8 @@ export interface ProviderPreferences {
     agyTransport?: AgyTransport;
     /** Antigravity only: run DSH tools through the tool-calling bridge. Absent means on. */
     agyToolBridge?: boolean;
+    /** Antigravity only: opt-in Fast Mode for bridged requests. Absent means off. */
+    agyFastMode?: boolean;
     /** Codex only: allow the fast tier (`service_tier: priority`). Absent means off. */
     fastAllowed?: boolean;
     /** Stable account keys, independent of the default login. */
@@ -87,6 +89,8 @@ export declare class ProviderSettingsStore {
     agyPromptGuard(): boolean;
     /** The Antigravity DSH tool bridge; on unless the user turned it off. */
     agyToolBridge(): boolean;
+    /** The Antigravity Fast Mode; off unless the user turned it on in Settings. */
+    agyFastMode(): boolean;
     /** Codex fast tier; off unless the user turned it on in Settings. */
     codexFastAllowed(): boolean;
     /** Codex account rotation; off unless the user turned it on in Settings. */
@@ -101,5 +105,5 @@ export declare class ProviderSettingsStore {
     /** Creation-time policy survives restarts and never changes an existing session. */
     toolEnabled(provider: ProviderId, tool: SubscriptionTool, createdAt?: number): boolean;
     patch(provider: ProviderId, changes: Partial<ProviderPreferences>): Promise<void>;
-    set(provider: ProviderId, input: unknown): Promise<void>;
+    set(provider: ProviderId, input: unknown, merge?: boolean, options?: { fromEditor?: boolean }): Promise<void>;
 }
