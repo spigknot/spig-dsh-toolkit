@@ -70,6 +70,28 @@ test('Models link re-resolves only the configured official origin, never persist
   await assert.rejects(auth.link(), /Models/);
 });
 
+// settings.describe() re-reads and recomposes every profile layer (~0.5 s of blocked
+// Host per call). Metadata lookups run on every agent step, so they must not use it.
+test('model metadata reads the live Models entry without describing every setting', async () => {
+  const base = services({ secret: 'fixture-key' });
+  let providers = { gateway: { baseURL: og.OPENGATEWAY_API_BASE, apiKeyEnv: 'OG_FIXTURE', models: [{ id: 'm', reasoningEfforts: { low: 'low' } }] } };
+  const live = { id: 'include:llm-pi-ai', fiber: { effectiveConfig: { providers: { get: () => providers } } } };
+  let entries = [{ id: 'include:other', fiber: { effectiveConfig: {} } }, live];
+  const loader = { *entries() { yield* entries; } };
+  const settings = { describe: () => assert.fail('settings.describe blocks the Host') };
+  const auth = og.openGatewayAccounts({ get: name => ({ loader, settings })[name] ?? base.get(name) }, async () => Response.json(credits));
+  assert.deepEqual(auth.reasoningEfforts('gateway', 'm'), { low: 'low' });
+  const stored = await auth.link();
+  assert.equal((await auth.resolve(stored)).accessToken, 'fixture-key');
+  // No cache: an edit in Models applies to the very next lookup.
+  providers = { gateway: { ...providers.gateway, models: [{ id: 'm', reasoningEfforts: false }] } };
+  assert.equal(auth.reasoningEfforts('gateway', 'm'), false);
+  live.fiber = undefined;
+  assert.equal(auth.reasoningEfforts('gateway', 'm'), undefined, 'a stopped Models entry has no live profile');
+  entries = [];
+  assert.equal(auth.reasoningEfforts('gateway', 'm'), undefined);
+});
+
 test('manual login validates before saving in DSH, deduplicates by key and deletes only owned records', async () => {
   const ctx = services({});
   const auth = og.openGatewayAccounts(ctx, async (_, init) => init.headers.Authorization === 'Bearer fixture-key' ? Response.json(credits) : new Response(null, { status: 401 }));

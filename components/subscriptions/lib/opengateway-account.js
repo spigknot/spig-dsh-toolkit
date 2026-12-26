@@ -50,10 +50,23 @@ export function openGatewayAccounts(ctx, fetchFn) {
     if (!service) throw new Error('OpenGateway requires the DSH credential service');
     return service;
   };
-  const modelProfile = (route) => {
+  const modelsProviders = () => {
+    // Read the live entry: settings.describe() reloads every profile layer and
+    // blocks the Host for ~0.5 s, and metadata lookups run on every agent step.
+    const loader = ctx.get('loader');
+    if (typeof loader?.entries === 'function') {
+      for (const entry of loader.entries()) {
+        if (entry?.id !== 'include:llm-pi-ai' && entry?.id !== 'llm-pi-ai') continue;
+        const providers = entry.fiber?.effectiveConfig?.providers;
+        return typeof providers?.get === 'function' ? providers.get() : providers;
+      }
+      return undefined;
+    }
     const rows = ctx.get('settings')?.describe({ redactSecrets: true }) ?? [];
-    const providers = rows.find(row => row.ns === 'llm-pi-ai' || row.ns === 'include:llm-pi-ai')?.value?.providers;
-    const matches = Object.entries(providers ?? {}).filter(([id, config]) =>
+    return rows.find(row => row.ns === 'llm-pi-ai' || row.ns === 'include:llm-pi-ai')?.value?.providers;
+  };
+  const modelProfile = (route) => {
+    const matches = Object.entries(modelsProviders() ?? {}).filter(([id, config]) =>
       (route === undefined || id === route) && typeof config?.baseURL === 'string'
       && config.baseURL.replace(/\/$/, '') === OPENGATEWAY_API_BASE && /^[A-Za-z_][A-Za-z_0-9]*$/.test(config.apiKeyEnv ?? ''));
     return matches.length === 1 ? matches[0] : undefined;

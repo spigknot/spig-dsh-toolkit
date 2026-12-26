@@ -12,6 +12,21 @@ const { executable, requireDsh, skip } = dshIntegrationRuntime(['@deepseek-ai/co
 if (executable) {
   test('toolkit host toggles offline under the installed DSH runtime', () => runDshIntegrationFile(executable, import.meta.url, 30_000));
 } else {
+  test('OpenGateway metadata reads real Models config through the loader, never settings.describe', { skip, timeout: 10_000 }, async t => {
+    const { Context } = requireDsh('@deepseek-ai/cordis');
+    const { Config } = requireDsh('@deepseek-ai/dsh-llm-pi-ai');
+    const { openGatewayAccounts, OPENGATEWAY_API_BASE } = await import('../components/subscriptions/lib/opengateway-account.js');
+    const ctx = new Context();
+    t.after(() => ctx.fiber.dispose());
+    const effectiveConfig = Config({ providers: { 'open-gateway': { api: 'openai-completions', baseURL: OPENGATEWAY_API_BASE, apiKeyEnv: 'OG_FIXTURE', models: [{ id: 'm', reasoningEfforts: { low: 'low' } }] } } });
+    ctx.reflect.provide('loader', { entries: () => [{ id: 'include:llm-pi-ai', fiber: { effectiveConfig } }] });
+    ctx.reflect.provide('settings', { describe: () => assert.fail('settings.describe blocks the Host') });
+    let efforts;
+    // Like the real component, this scope does not declare `loader`.
+    await ctx.plugin({ name: 'gateway-reader', apply: scope => { efforts = openGatewayAccounts(scope).reasoningEfforts('open-gateway', 'm'); } }).await();
+    assert.equal(efforts?.low, 'low');
+  });
+
   test('owner routes recheck DSH 0.3 browser admission in their own Cordis scopes', { skip, timeout: 15_000 }, async t => {
     const { Context } = requireDsh('@deepseek-ai/cordis');
     const ctx = new Context();

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { apply } from '../components/thinking-provider/lib/entries/compaction.js';
 
-function setupPolicy({ events, tokensBySeq, contextWindow = 1000, thresholdRatio = 0.5, retainRatio = 0.2, prevention, onAttempt }) {
+function setupPolicy({ events, tokensBySeq, contextWindow = 1000, thresholdRatio = 0.5, retainRatio = 0.2, prevention, onAttempt, loader, onDescribe }) {
   const bySeq = new Map(events.map((e) => [e.seq, e]));
   const seqs = events.map((e) => e.seq);
   const compactCalls = [];
@@ -37,6 +37,7 @@ function setupPolicy({ events, tokensBySeq, contextWindow = 1000, thresholdRatio
   };
   const settings = {
     describe() {
+      onDescribe?.();
       return [{
         ns: 'thinking-effort',
         value: { compaction: { thresholdRatio, retainRatio } },
@@ -48,6 +49,7 @@ function setupPolicy({ events, tokensBySeq, contextWindow = 1000, thresholdRatio
     llm,
     compaction: compactionBackend,
     spigCompactionBudget: prevention,
+    loader,
   };
   const ctx = {
     settings,
@@ -87,6 +89,20 @@ const user = (seq, text, kind = 'user') => ({ seq, type: 'user/message', data: {
 const answer = (seq, text) => ({ seq, type: 'assistant/message', data: { message: {
   role: 'assistant', content: [{ type: 'text', text }],
 } } });
+
+// describe() recomposes the whole profile and blocks the Host; this runs before every step.
+test('a step describes settings only when the legacy section is mounted', async (t) => {
+  const events = [user(1, 'old'), answer(2, 'done'), user(3, 'now')];
+  for (const [ids, expected] of [[['llm-pi-ai', 'spig-dsh-toolkit'], 0], [['thinking-effort'], 1]]) {
+    let described = 0;
+    const loader = { *entries() { for (const id of ids) yield { options: { id } }; } };
+    const h = setupPolicy({ events, tokensBySeq: { 1: 400, 2: 400, 3: 10 }, loader, onDescribe: () => { described++; } });
+    t.after(h.dispose);
+    await h.runPreStep();
+    assert.equal(described, expected, ids.join());
+    assert.equal(h.compactCalls.length, 1, 'the policy still runs, with the section value or the defaults');
+  }
+});
 
 test('context, empty retries and continuations after a tool do not supersede the actual request', async (t) => {
   for (const kind of ['time-context', 'runtime-context', 'retry', 'subagent-settled', 'goal']) {

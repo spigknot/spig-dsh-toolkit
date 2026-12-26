@@ -72,7 +72,12 @@ function signalOf(value) {
 * later trigger raises the number.
 */
 function policyOf(ctx, toolkitConfig) {
-	const section = readSettingsSection(ctx.settings, pluginSectionId());
+	const id = pluginSectionId();
+	// describe() recomposes every profile layer and blocks the Host; this runs
+	// before every step, so skip it when the legacy section is not mounted.
+	const loader = ctx.get?.("loader");
+	const mounted = typeof loader?.entries !== "function" || [...loader.entries()].some((entry) => entry?.options?.id === id);
+	const section = mounted ? readSettingsSection(ctx.settings, id) : void 0;
 	const legacy = isUnknownRecord(section) ? section.compaction : void 0;
 	return compactionPolicyFrom(mergeCompactionPolicy(legacy, toolkitCompactionOf(toolkitConfig)));
 }
