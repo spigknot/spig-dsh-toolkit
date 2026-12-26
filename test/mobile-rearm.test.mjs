@@ -218,7 +218,7 @@ for (const locked of ['userAgent', 'appVersion']) it(`preview restores navigator
 for (const mobileFirst of [true, false]) it(`General Configs gear survives Mobile rearm and independent disposal (mobileFirst=${mobileFirst})`, () => {
   const env = createFakeEnv({ matches: false });
   const parts = ['locales', 'styles-base', 'styles-layout', 'styles-compat', 'styles-misc', 'platform', 'core', 'components', 'effects-shell', 'effects-gestures', 'effects-composer', 'effects-compat'];
-  const sb = env.load(...parts.map(part => `src/client/mobile/${part}.js`), 'src/client/mobile-client.js', 'src/client/general-configs-client.js');
+  const sb = env.load(...parts.map(part => `src/client/mobile/${part}.js`), 'src/client/mobile-client.js', 'src/client/general-configs/settings-gear.js', 'src/client/general-configs/todo-reminder.js', 'src/client/general-configs-client.js');
   sb.getSelection = () => null;
   sb.scrollTo = sb.scrollBy = () => {};
   const gear = env.makeCtx(), mobile = env.makeCtx();
@@ -229,9 +229,10 @@ for (const mobileFirst of [true, false]) it(`General Configs gear survives Mobil
     bind: () => key => locale['pt-BR'][key],
   };
   gear.slots = {
-    inject(name, install) { assert.equal(name, 'settings.launcher'); gear.effect(install); },
+    inject(name, install) { if (name === 'settings.launcher') gear.effect(install); },
     register(spec, render) { slots.add(render); assert.equal(spec.priority, -100); return () => slots.delete(render); },
   };
+  gear.plugin = feature => { feature.apply(gear); return { dispose() {} }; };
   const general = sb.createGeneralConfigsClient(() => ({ createElement: (tag, props, ...children) => ({ tag, props, children }) }));
   const mountMobile = () => sb.createMobileClient(() => null).apply(mobile);
   const check = wide => {

@@ -194,8 +194,8 @@ if (executable) {
     assert.equal(ownerProbe.status, 400);
     assert.equal((await ownerProbe.json()).error.code, 'invalid-session-id');
     assert.equal(calls, 1);
-    const expectedSettings = { sidebarBottom: { settingsGear: true } };
-    assert.equal((await rpc('spig-general.get')).settings.sidebarBottom.settingsGear, false);
+    const expectedSettings = { sidebarBottom: { settingsGear: false }, conversationHeader: { todoReminder: false, todoReminderMessage: 'Atualize a lista.' } };
+    assert.equal((await rpc('spig-general.get')).settings.sidebarBottom.settingsGear, true);
     assert.deepEqual((await rpc('spig-general.update', expectedSettings)).settings, expectedSettings);
     async function checkOperations() {
       const [general, archive] = await Promise.all([rpc('spig-general.get'), rpc('spig-archive.capabilities')]);

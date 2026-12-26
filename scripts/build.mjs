@@ -80,6 +80,7 @@ const CLIENT_COMPONENTS = [
   {
     id: "general-configs",
     path: join(root, "src", "client", "general-configs-client.js"),
+    parts: ["general-configs/settings-gear.js", "general-configs/todo-reminder.js"],
     kind: "inline-factory",
     factoryFn: "createGeneralConfigsClient",
   },

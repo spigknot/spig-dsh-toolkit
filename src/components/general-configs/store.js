@@ -5,9 +5,17 @@ import { homedir } from "node:os";
 
 const STORE_VERSION = 1;
 
+// One boolean per small feature, plus its options, grouped by where it lives in
+// the UI. This is also the allowlist, types included: a new feature only needs
+// its keys here and its client file in src/client/general-configs/.
 export const DEFAULT_GENERAL_CONFIGS = Object.freeze({
   sidebarBottom: Object.freeze({
-    settingsGear: false,
+    settingsGear: true,
+  }),
+  conversationHeader: Object.freeze({
+    todoReminder: true,
+    // Empty: the client sends its default message.
+    todoReminderMessage: "",
   }),
 });
 
@@ -23,17 +31,18 @@ export function defaultGeneralConfigsPath(dshHomePathFn) {
   return join(base, "plugins", "spig-dsh-toolkit", "general-configs.json");
 }
 
-function normalizeSettings(raw) {
-  const sb = raw && typeof raw === "object" && raw.sidebarBottom && typeof raw.sidebarBottom === "object"
-    ? raw.sidebarBottom
-    : {};
-  // Allowlist: unknown keys from older files are ignored on load and dropped
-  // on the next save; they never throw.
-  return {
-    sidebarBottom: {
-      settingsGear: typeof sb.settingsGear === "boolean" ? sb.settingsGear : DEFAULT_GENERAL_CONFIGS.sidebarBottom.settingsGear,
-    },
-  };
+// Allowlist: unknown keys from older files are ignored on load and dropped on
+// the next save; they never throw. Missing or mistyped values keep `base`.
+function normalizeSettings(raw, base = DEFAULT_GENERAL_CONFIGS) {
+  const settings = {};
+  for (const [section, defaults] of Object.entries(DEFAULT_GENERAL_CONFIGS)) {
+    settings[section] = {};
+    for (const key of Object.keys(defaults)) {
+      const value = raw?.[section]?.[key];
+      settings[section][key] = typeof value === typeof defaults[key] ? value : base[section][key];
+    }
+  }
+  return settings;
 }
 
 export class GeneralConfigsStore {
@@ -75,9 +84,7 @@ export class GeneralConfigsStore {
   }
 
   snapshot() {
-    return {
-      sidebarBottom: { ...this.state.sidebarBottom },
-    };
+    return normalizeSettings(this.state);
   }
 
   update(patch) {
@@ -85,14 +92,11 @@ export class GeneralConfigsStore {
       return Promise.reject(new Error("general configs patch must be an object"));
     }
     if (this.readOnly) return Promise.reject(new Error('General configs are read-only until a successful reload.'));
-    const overlay = patch.sidebarBottom && typeof patch.sidebarBottom === "object" ? patch.sidebarBottom : {};
     // Merge INSIDE the queue, over the last committed state, then persist
     // before publishing: two overlapping updates can no longer compute from
     // the same stale snapshot, and a refused write never leaks into memory.
     const run = this._writes.then(async () => {
-      const merged = normalizeSettings({
-        sidebarBottom: { ...this.state.sidebarBottom, ...overlay },
-      });
+      const merged = normalizeSettings(patch, this.state);
       await this._persistState(merged);
       this.state = merged;
       return this.snapshot();

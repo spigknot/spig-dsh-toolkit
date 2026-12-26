@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { GeneralConfigsStore } from '../src/components/general-configs/store.js';
 
+const REMINDER = { conversationHeader: { todoReminder: true, todoReminderMessage: '' } };
+
 function makeTempDir() {
   return mkdtempSync(join(tmpdir(), 'spig-general-configs-test-'));
 }
@@ -39,16 +41,16 @@ test('overlapping updates merge over the last committed state', async () => {
   const filePath = join(dir, 'general-configs.json');
   try {
     const store = new GeneralConfigsStore({ filePath, onWarn: () => {} });
-    assert.deepEqual(store.snapshot(), { sidebarBottom: { settingsGear: false } });
+    assert.deepEqual(store.snapshot(), { sidebarBottom: { settingsGear: true }, ...REMINDER });
     const gate = gateFirstPersist(store);
-    const first = store.update({ sidebarBottom: { settingsGear: true } });
+    const first = store.update({ sidebarBottom: { settingsGear: false } });
     // An empty overlay computed from a stale snapshot must not clobber the
     // in-flight update once the queue commits it.
     const second = store.update({});
     gate.release();
     await Promise.all([first, second]);
-    assert.deepEqual(store.snapshot(), { sidebarBottom: { settingsGear: true } });
-    assert.deepEqual(storedSettings(filePath), { sidebarBottom: { settingsGear: true } });
+    assert.deepEqual(store.snapshot(), { sidebarBottom: { settingsGear: false }, ...REMINDER });
+    assert.deepEqual(storedSettings(filePath), { sidebarBottom: { settingsGear: false }, ...REMINDER });
     assert.equal(gate.calls(), 2);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -61,14 +63,14 @@ test('a refused write never leaks into memory or disk', async () => {
   try {
     const store = new GeneralConfigsStore({ filePath, onWarn: () => {} });
     store._persistState = async () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }); };
-    await assert.rejects(store.update({ sidebarBottom: { settingsGear: true } }), /disk full/);
-    assert.deepEqual(store.snapshot(), { sidebarBottom: { settingsGear: false } });
+    await assert.rejects(store.update({ sidebarBottom: { settingsGear: false } }), /disk full/);
+    assert.deepEqual(store.snapshot(), { sidebarBottom: { settingsGear: true }, ...REMINDER });
     assert.throws(() => readFileSync(filePath, 'utf8'), /ENOENT/);
     // Recovery without restart once the disk is writable again.
     delete store._persistState;
-    await store.update({ sidebarBottom: { settingsGear: true } });
-    assert.deepEqual(store.snapshot(), { sidebarBottom: { settingsGear: true } });
-    assert.deepEqual(storedSettings(filePath), { sidebarBottom: { settingsGear: true } });
+    await store.update({ sidebarBottom: { settingsGear: false } });
+    assert.deepEqual(store.snapshot(), { sidebarBottom: { settingsGear: false }, ...REMINDER });
+    assert.deepEqual(storedSettings(filePath), { sidebarBottom: { settingsGear: false }, ...REMINDER });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -80,14 +82,14 @@ test('a failure does not poison the queue: later updates still commit', async ()
   try {
     const store = new GeneralConfigsStore({ filePath, onWarn: () => {} });
     const gate = gateFirstPersist(store, { failFirst: true });
-    const first = store.update({ sidebarBottom: { settingsGear: true } });
+    const first = store.update({ sidebarBottom: { settingsGear: false } });
     const second = store.update({});
     gate.release();
     await assert.rejects(first, /disk full/);
     await second;
     // The rejected change is gone from memory and disk alike.
-    assert.deepEqual(store.snapshot(), { sidebarBottom: { settingsGear: false } });
-    assert.deepEqual(storedSettings(filePath), { sidebarBottom: { settingsGear: false } });
+    assert.deepEqual(store.snapshot(), { sidebarBottom: { settingsGear: true }, ...REMINDER });
+    assert.deepEqual(storedSettings(filePath), { sidebarBottom: { settingsGear: true }, ...REMINDER });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -97,14 +99,14 @@ test('newer configs versions fall back without overwriting the file', async () =
   const dir = makeTempDir();
   const filePath = join(dir, 'general-configs.json');
   try {
-    const original = JSON.stringify({ version: 999, settings: { sidebarBottom: { settingsGear: true } } });
+    const original = JSON.stringify({ version: 999, settings: { sidebarBottom: { settingsGear: false } } });
     const { writeFileSync } = await import('node:fs');
     writeFileSync(filePath, original, 'utf8');
     const warnings = [];
     const store = new GeneralConfigsStore({ filePath, onWarn: (msg) => warnings.push(msg) });
-    assert.deepEqual(store.snapshot(), { sidebarBottom: { settingsGear: false } });
+    assert.deepEqual(store.snapshot(), { sidebarBottom: { settingsGear: true }, ...REMINDER });
     assert.equal(warnings.length, 1);
-    await assert.rejects(store.update({ sidebarBottom: { settingsGear: true } }), /read-only/);
+    await assert.rejects(store.update({ sidebarBottom: { settingsGear: false } }), /read-only/);
     assert.equal(readFileSync(filePath, 'utf8'), original);
   } finally {
     rmSync(dir, { recursive: true, force: true });

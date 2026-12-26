@@ -565,17 +565,20 @@ test("built lib/client.js loads via window.__ModuleLoader__ and exports apply/in
   assert.equal(typeof exportsObj.apply, "function");
 });
 
-test("GeneralConfigsStore ignores legacy sessionSearch preferences and preserves the gear", async () => {
+test("GeneralConfigsStore ignores legacy sessionSearch preferences and preserves each feature", async () => {
   const dir = makeTempDir();
   const filePath = join(dir, "general-configs.json");
   try {
     const store1 = new GeneralConfigsStore({ filePath });
-    assert.deepEqual(store1.snapshot(), { sidebarBottom: { settingsGear: false } });
-    writeFileSync(filePath, JSON.stringify({ version: 1, settings: { sidebarBottom: { sessionSearch: true, settingsGear: true } } }));
+    assert.deepEqual(store1.snapshot(), { sidebarBottom: { settingsGear: true }, conversationHeader: { todoReminder: true, todoReminderMessage: "" } });
+    writeFileSync(filePath, JSON.stringify({ version: 1, settings: { sidebarBottom: { sessionSearch: true, settingsGear: false } } }));
     const store2 = new GeneralConfigsStore({ filePath });
-    assert.deepEqual(store2.snapshot(), { sidebarBottom: { settingsGear: true } });
+    // A file saved before the reminder existed keeps its choice and gains the default.
+    assert.deepEqual(store2.snapshot(), { sidebarBottom: { settingsGear: false }, conversationHeader: { todoReminder: true, todoReminderMessage: "" } });
     await store2.update({ sidebarBottom: { sessionSearch: true, settingsGear: true } });
-    assert.deepEqual(JSON.parse(readFileSync(filePath)).settings, { sidebarBottom: { settingsGear: true } });
+    await store2.update({ conversationHeader: { todoReminder: false, todoReminderMessage: " Duas\nlinhas " }, sidebarBottom: { settingsGear: "yes" } });
+    await store2.update({ conversationHeader: { todoReminderMessage: 7 } });
+    assert.deepEqual(JSON.parse(readFileSync(filePath)).settings, { sidebarBottom: { settingsGear: true }, conversationHeader: { todoReminder: false, todoReminderMessage: " Duas\nlinhas " } });
 
     const deps = {
       store: store2,
@@ -648,7 +651,7 @@ test('actual toolkit entry successfully activates under Cordis with every featur
 
 test('components link to their registered client settings sections', () => {
   const registry = createComponentRegistry(DEFAULT_COMPONENTS);
-  assert.equal(registry.get('general-configs').settingsSectionId, 'spig-toolkit');
+  assert.equal(registry.get('general-configs').settingsSectionId, 'spig-general');
   assert.equal(registry.get('subagent-selection').settingsSectionId, 'spig-subagent-selection');
   assert.equal(registry.get('archive-manager').settingsSectionId, 'spig-archive-manager');
   assert.equal(registry.get('compaction-selector').settingsSectionId, 'spig-compaction-selector');
@@ -695,8 +698,9 @@ test("generalApiVersion marker exposes the cleaned generation to the supervisor"
   assert.equal(generalConfigsComponent.hostPlugin.generalApiVersion, 2);
 });
 
-test("the settings gear is always on: it shadows settings.launcher at lower priority and unmounts with General Configs", async () => {
-  const src = readFileSync(new URL("../src/client/general-configs-client.js", import.meta.url), "utf8");
+test("the settings gear shadows settings.launcher at lower priority and unmounts with General Configs", async () => {
+  const src = ["general-configs/settings-gear", "general-configs/todo-reminder", "general-configs-client"]
+    .map(file => readFileSync(new URL(`../src/client/${file}.js`, import.meta.url), "utf8")).join("\n");
   const sandbox = { console };
   vm.runInNewContext(`${src}\n__createGeneralConfigsClient = createGeneralConfigsClient;`, sandbox);
   const mod = sandbox.__createGeneralConfigsClient((id) => {
@@ -749,6 +753,7 @@ test("the settings gear is always on: it shadows settings.launcher at lower prio
       plugin(def) {
         const child = makeCtx();
         def.apply(child);
+        cleanups.push(() => child._dispose());
         return { dispose: () => child._dispose() };
       },
       _dispose() {
@@ -757,15 +762,14 @@ test("the settings gear is always on: it shadows settings.launcher at lower prio
     };
   };
 
-  // No toggle and no preference read: mounting General Configs shadows the
-  // native launcher; disposing the component restores it.
+  // On by default, even before the host answers: mounting General Configs
+  // shadows the native launcher; disposing the component restores it.
   const rootCtx = makeCtx();
-  assert.equal(mod.mountInToolkit(rootCtx), undefined);
+  mod.apply(rootCtx);
   assert.equal(singleEntries.length, 2);
   assert.ok(singleEntries[0].priority < 0, "gear launcher must have priority < 0 so lowest-renders shadows native");
   assert.equal(singleEntries[0].id, undefined);
   assert.equal(singleEntries[0].order, undefined);
-  assert.ok(!/settingsGear|spig-general\.(get|update)|settings\.section/.test(src), "the gear has no toggle and General Configs no Settings page");
 
   rootCtx._dispose();
   assert.equal(singleEntries.length, 1);

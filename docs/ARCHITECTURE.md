@@ -25,7 +25,7 @@ spig-dsh-toolkit/
 │   │   ├── subscriptions.js        # Definição do componente Subscriptions
 │   │   ├── thinking-provider.js    # Definição do componente Thinking Provider
 │   │   ├── general-configs.js      # Definição do componente General Configs
-│   │   ├── general-configs/        # Preferências da barra lateral e RPC /api/spig-general.* (get/update)
+│   │   ├── general-configs/        # Preferências das pequenas features e RPC /api/spig-general.* (get/update)
 │   │   ├── compaction-selector.js  # Definição do componente Compaction Selector
 │   │   ├── compaction-selector/    # Preferência do resumidor, fallback, roteamento, RPC e dimensionamento do recovery
 │   │   ├── mobile.js               # Definição do componente Mobile (8º componente)
@@ -36,7 +36,7 @@ spig-dsh-toolkit/
 │       ├── settings-picker.js       # Renderer compartilhado dos campos principal/reserva: Slider do Thinking ou ModelSelect nativo
 │       ├── subagent-selection-client.js # Preferência da sessão raiz; mutações nunca vão ao composer
 │       ├── session-search-client.js # Ciclo de vida independente; search-global, search-driver, search-find
-│       ├── general-configs-client.js # Engrenagem e Sidebar Bottom (sem compactação, sem busca)
+│       ├── general-configs-client.js # Aba General e forks das features em general-configs/ (engrenagem, lembrete)
 │       ├── compaction-selector-client.js # Seletor de resumidor com fallback e aviso por sessão
 │       ├── mobile-client.js        # UI mobile autocontida (scoped-factory de scripts/build.mjs)
 │       └── mobile/                 # locales, styles-{base,layout,compat,misc}, platform, core, components, effects-{shell,gestures,composer,compat}

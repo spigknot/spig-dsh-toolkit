@@ -4,7 +4,9 @@ import { registerGeneralRpc } from "./general-configs/rpc.js";
 
 /**
  * General Configs component descriptor.
- * Expandable layout & general behavior menu (Sidebar Bottom, Session Search).
+ * Home of small features that do not justify a component of their own. Each
+ * one stays modular: its own client file, its own fork and its own switch in
+ * the "General" settings tab (settings gear, to-do reminder).
  * Neither compaction routing nor Antigravity recovery lives here: the
  * toggleable compaction selector owns the summarizer choice and sizes the
  * adapter-owned recovery through the shared budget service, while the
@@ -15,9 +17,9 @@ export const generalConfigsComponent = {
   id: "general-configs",
   title: "General Configs",
   description:
-    "Sidebar settings shortcut and utilities.",
+    "Small independent utilities, each with its own switch.",
   defaultEnabled: true,
-  settingsSectionId: "spig-toolkit",
+  settingsSectionId: "spig-general",
   legacyPluginNames: [],
   resolveConfig(toolkitConfig) {
     return toolkitConfig?.generalConfigs ?? {};

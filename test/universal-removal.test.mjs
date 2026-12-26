@@ -49,7 +49,7 @@ const UNITS = {
   ],
   'general-configs': [
     'src/components/general-configs.js', 'src/components/general-configs',
-    'src/client/general-configs-client.js',
+    'src/client/general-configs-client.js', 'src/client/general-configs',
   ],
   'subagent-selection': [
     'src/components/subagent-selection.js', 'src/components/subagent-selection',

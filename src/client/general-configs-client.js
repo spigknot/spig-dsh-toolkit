@@ -1,102 +1,184 @@
 /**
  * Spig DSH Toolkit — General Configs Client Component.
  * Bundled into `lib/client.js` by `scripts/build.mjs`.
+ *
+ * Shell for small features that do not justify a component of their own. Each
+ * feature lives in `general-configs/<feature>.js`, mounts in its own fork and
+ * has its own switch in the "General" tab, so none depends on another. To add
+ * one: its file, its entry in FEATURES, its build part and its key in
+ * `src/components/general-configs/store.js`.
+ *
+ * Feature: { id, section, key, inject, locales, mount(ctx, t, preferences) },
+ * where `section.key` is its boolean in the host settings and `<key>Title` /
+ * `<key>Note` are its texts in the tab. An optional `Options` component renders
+ * below its switch with { preferences, saving, t }.
  */
 function createGeneralConfigsClient(require) {
   const React = require("react");
   const h = React.createElement;
+  const FEATURES = [
+    createGeneralSettingsGear(React),
+    createGeneralTodoReminder(React),
+  ];
 
   const NS = "settings.spigGeneralConfigs";
-  const GEAR_ICON = "M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.324.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 0 1 1.37.49l1.296 2.247a1.125 1.125 0 0 1-.26 1.431l-1.003.827c-.293.24-.438.613-.431.992a6.759 6.759 0 0 1 0 .255c-.007.378.138.75.43.99l1.005.828c.424.35.534.954.26 1.43l-1.298 2.247a1.125 1.125 0 0 1-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.57 6.57 0 0 1-.22.128c-.331.183-.581.495-.644.869l-.213 1.28c-.09.543-.56.941-1.11.941h-2.594c-.55 0-1.02-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 0 1-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 0 1-1.369-.49l-1.297-2.247a1.125 1.125 0 0 1 .26-1.431l1.004-.827c.292-.24.437-.613.43-.992a6.932 6.932 0 0 1 0-.255c.007-.378-.138-.75-.43-.99l-1.004-.828a1.125 1.125 0 0 1-.26-1.43l1.297-2.247a1.125 1.125 0 0 1 1.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.087.22-.128.332-.183.582-.495.644-.869l.214-1.281zM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z";
-
   const LOCALES = {
     en: {
-      settingsLabel: "Settings",
+      intro: "Small independent utilities. Changes apply immediately.",
+      loadError: "Saved preferences could not be read; showing the defaults.",
+      saveError: "The change could not be saved.",
     },
     "pt-BR": {
-      settingsLabel: "Configurações",
+      intro: "Pequenas utilidades independentes. As mudanças valem na hora.",
+      loadError: "Não foi possível ler as preferências salvas; mostrando o padrão.",
+      saveError: "Não foi possível salvar a mudança.",
     },
   };
+  for (const feature of FEATURES) {
+    for (const language of Object.keys(LOCALES)) Object.assign(LOCALES[language], feature.locales[language]);
+  }
 
   /* -------------------------------------------------------------------------- */
-  /* Settings Gear (single settings.launcher slot contribution)               */
+  /* Preferences: host settings seen by the tab and by the feature forks        */
   /* -------------------------------------------------------------------------- */
-  // Always mounted while General Configs is active, in its own registration
-  // on the single `settings.launcher` slot. `wide` and `openSettings` come
-  // from the slot host; disposing the component restores the native launcher.
-  function GearLauncher({ openSettings, wide, t }) {
-    return h(
-      "div",
-      {
-        "data-spig-gear-launcher": "1",
-        style: {
-          display: "flex",
-          alignItems: "center",
-          justifyContent: wide === false ? "center" : "space-between",
-          width: "100%",
-          minHeight: "36px",
-          padding: wide === false ? "0" : "0 4px",
-          boxSizing: "border-box",
-          gap: "8px",
-        },
+  function createPreferences(connection) {
+    let snapshot = { settings: {}, saving: false, error: null };
+    let queue = Promise.resolve();
+    const listeners = new Set();
+    const publish = (patch) => {
+      snapshot = { ...snapshot, ...patch };
+      for (const listener of [...listeners]) listener();
+    };
+    // One request at a time, so an older answer never overwrites a newer one.
+    // Resolves to whether it succeeded; the failure itself shows in the tab.
+    const request = (endpoint, payload, error, accepted = () => true) => {
+      const run = queue.then(async () => {
+        try {
+          const result = await connection.rpc.call("/api", `spig-general.${endpoint}`, payload);
+          if (!result?.ok) throw new Error(result?.error?.message ?? endpoint);
+          const settings = result.value?.settings ?? {};
+          const ok = accepted(settings);
+          publish({ settings, saving: false, error: ok ? null : error });
+          return ok;
+        } catch {
+          publish({ saving: false, error });
+          return false;
+        }
+      });
+      queue = run;
+      return run;
+    };
+    return {
+      getSnapshot: () => snapshot,
+      subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      // Everything is on by default, also before the host answers.
+      enabled: (feature) => snapshot.settings[feature.section]?.[feature.key] !== false,
+      get: (section, key) => snapshot.settings[section]?.[key],
+      load: () => request("get", {}, "loadError"),
+      set(section, key, value) {
+        publish({ saving: true, error: null });
+        // A host still running an older build answers ok but drops new keys.
+        return request("update", { [section]: { [key]: value } }, "saveError", (settings) => settings[section]?.[key] === value);
       },
-      wide !== false && h("span", { style: { flex: 1 } }),
-      h(
-        "button",
-        {
-          type: "button",
-          "data-spig-gear-btn": "1",
-          title: t("settingsLabel"),
-          "aria-label": t("settingsLabel"),
-          onClick: () => typeof openSettings === "function" && openSettings(),
-          style: {
-            flex: "0 0 auto",
-            width: "36px",
-            height: "36px",
-            padding: 0,
-            borderRadius: "8px",
-            border: "none",
-            background: "transparent",
-            color: "var(--dsw-alias-label-primary, #111)",
-            display: "grid",
-            placeItems: "center",
-            cursor: "pointer",
-            marginLeft: wide === false ? "0" : "auto",
-          },
-        },
-        h(
-          "svg",
-          { width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: "1.9", strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true" },
-          h("path", { d: GEAR_ICON }),
-        ),
-      ),
-    );
+    };
   }
 
+  /* -------------------------------------------------------------------------- */
+  /* "General" tab                                                              */
+  /* -------------------------------------------------------------------------- */
+  function Switch({ checked, disabled, label, onChange }) {
+    return h("button", {
+      type: "button", role: "switch", "aria-checked": checked, "aria-label": label, disabled,
+      onClick: () => onChange(!checked),
+      style: {
+        display: "inline-flex", alignItems: "center", flexShrink: 0, width: "44px", height: "24px", padding: "2px",
+        borderRadius: "999px", border: "1px solid var(--dsh-border, rgba(148,163,184,0.35))",
+        background: checked ? "var(--dsh-accent, #38bdf8)" : "var(--dsh-surface-muted, rgba(148,163,184,0.22))",
+        cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.6 : 1, transition: "background 150ms ease",
+      },
+    }, h("span", { style: {
+      width: "18px", height: "18px", borderRadius: "50%", background: "#ffffff", boxShadow: "0 1px 2px rgba(0,0,0,0.25)",
+      transform: checked ? "translateX(20px)" : "none", transition: "transform 150ms ease",
+    } }));
+  }
+
+  function GeneralSettingsPage({ preferences, t }) {
+    const [state, setState] = React.useState(preferences.getSnapshot());
+    React.useEffect(() => {
+      const stop = preferences.subscribe(() => setState(preferences.getSnapshot()));
+      // Another browser tab may have changed them since this one loaded.
+      preferences.load();
+      return stop;
+    }, [preferences]);
+    return h("div", { "data-spig-general-settings": "", style: { display: "flex", flexDirection: "column", gap: "12px", maxWidth: "760px", minWidth: 0 } },
+      h("p", { style: { margin: 0, fontSize: "12px", lineHeight: "18px", color: "var(--dsw-alias-label-secondary)" } }, t("intro")),
+      state.error && h("div", { role: "alert", style: { fontSize: "12px", color: "var(--dsw-alias-state-error-primary, #e5484d)" } }, t(state.error)),
+      ...FEATURES.map((feature) => h("section", {
+        key: feature.id, "data-spig-general-feature": feature.id,
+        style: { display: "flex", flexDirection: "column", gap: "12px", padding: "14px 16px", border: ".5px solid var(--dsw-alias-border-l2)", borderRadius: "10px", minWidth: 0 },
+      },
+        h("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "16px", minWidth: 0 } },
+          h("div", { style: { minWidth: 0 } },
+            h("h3", { style: { margin: "0 0 4px", fontSize: "14px", fontWeight: 600 } }, t(`${feature.key}Title`)),
+            h("p", { style: { margin: 0, fontSize: "12px", lineHeight: "18px", color: "var(--dsw-alias-label-secondary)" } }, t(`${feature.key}Note`))),
+          h(Switch, {
+            checked: preferences.enabled(feature), disabled: state.saving, label: t(`${feature.key}Title`),
+            onChange: (value) => preferences.set(feature.section, feature.key, value),
+          })),
+        feature.Options && h(feature.Options, { preferences, saving: state.saving, t }))));
+  }
 
   /* -------------------------------------------------------------------------- */
-  /* Settings gear: always on while this component is active                    */
+  /* Feature forks                                                              */
   /* -------------------------------------------------------------------------- */
-  // A single `settings.launcher` contribution at priority -100 (lowest priority
-  // renders in SlotCore, shadowing the native AccountMenu at priority 0). It no
-  // longer has a toggle or a Settings page: the toolkit's Settings entry is the
-  // tab host in toolkit-client.js. Disposing this component restores the native
-  // launcher. Never mount null: an empty registration would occupy the slot.
-  function mountInToolkit(ctx) {
-    ctx.effect(() => ctx.locale.register(NS, LOCALES), "spig-dsh-toolkit:general-configs locales");
-    const t = ctx.locale.bind(NS);
-    ctx.slots.inject("settings.launcher", () => ctx.slots.register({
-      name: "settings.launcher",
-      priority: -100,
-      inject: () => ({ t }),
-    }, GearLauncher));
+  function mountFeatures(ctx, preferences, t) {
+    const forks = new Map();
+    const retiring = new Set();
+    let disposed = false;
+    const sync = () => {
+      if (disposed) return;
+      for (const feature of FEATURES) {
+        const wanted = preferences.enabled(feature);
+        const fork = forks.get(feature.id);
+        if (wanted && !fork && !retiring.has(feature.id)) {
+          try {
+            forks.set(feature.id, ctx.plugin({
+              name: `spig-dsh-toolkit:client:general-configs:${feature.id}`,
+              inject: feature.inject,
+              apply: (featureCtx) => feature.mount(featureCtx, t, preferences),
+            }));
+          } catch (error) {
+            console.warn("[spig-dsh-toolkit] failed to mount general feature", feature.id, error);
+          }
+        } else if (!wanted && fork) {
+          // Cleanup may be asynchronous; remount only after the slot is free.
+          forks.delete(feature.id);
+          retiring.add(feature.id);
+          Promise.resolve(fork.dispose()).then(
+            () => { retiring.delete(feature.id); sync(); },
+            (error) => console.warn("[spig-dsh-toolkit] general feature cleanup incomplete; remount blocked", feature.id, error),
+          );
+        }
+      }
+    };
+    const stop = preferences.subscribe(sync);
+    sync();
+    // The forks are children of this context and leave with it.
+    return () => { disposed = true; stop(); };
   }
+
   return {
     name: "spig-dsh-toolkit:client:general-configs",
-    inject: ["slots", "locale"],
-    mountInToolkit,
-    apply(ctx) {
-      mountInToolkit(ctx);
+    inject: ["slots", "connection", "locale"],
+    apply(ctx, host) {
+      ctx.effect(() => ctx.locale.register(NS, LOCALES), "spig-dsh-toolkit:general-configs locales");
+      const t = ctx.locale.bind(NS);
+      const preferences = createPreferences(ctx.get("connection"));
+      ctx.effect(() => mountFeatures(ctx, preferences, t), "spig-dsh-toolkit:general-configs features");
+      if (host?.registerSettingsTab) ctx.effect(() => host.registerSettingsTab({
+        id: "general", order: 50, label: "General", component: GeneralSettingsPage, inject: () => ({ preferences, t }),
+      }), "spig-dsh-toolkit:general-configs settings tab");
+      preferences.load();
     },
   };
 }

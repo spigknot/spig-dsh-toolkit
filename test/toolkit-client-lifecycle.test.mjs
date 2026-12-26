@@ -3,7 +3,8 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 
 function factory(file, name) {
-  const source = readFileSync(new URL(`../src/client/${file}-client.js`, import.meta.url), 'utf8');
+  const parts = file === 'general-configs' ? ['general-configs/settings-gear', 'general-configs/todo-reminder'] : [];
+  const source = [...parts, `${file}-client`].map(part => readFileSync(new URL(`../src/client/${part}.js`, import.meta.url), 'utf8')).join('\n');
   return new Function(`${source}\nreturn ${name}`)();
 }
 const react = { createElement: (type, props, ...children) => ({type, props, children}), useState: value => [value, () => {}], useCallback: fn => fn, useEffect() {} };
@@ -73,7 +74,7 @@ test('settings shortcuts open the single toolkit entry, never a removed section'
     assert.equal(selector, '[data-shortcut-modal="settings"] nav button');
     return labels.map(textContent => ({textContent, click: () => clicked.push(textContent)}));
   }};
-  await h.status(...['spig-toolkit', 'spig-subagent-selection'].map((settingsSectionId,i) => ({...active(i ? 'subagent-selection' : 'general-configs'),settingsSectionId})));
+  await h.status(...['spig-general', 'spig-subagent-selection'].map((settingsSectionId,i) => ({...active(i ? 'subagent-selection' : 'general-configs'),settingsSectionId})));
   function clickLinks(node) {
     if (Array.isArray(node)) node.forEach(clickLinks);
     else if (node?.children) {
@@ -82,8 +83,8 @@ test('settings shortcuts open the single toolkit entry, never a removed section'
     }
   }
   clickLinks(h.list.component(h.list.options.inject()));
-  // General Configs has no page anymore; the subagent shortcut opens the toolkit entry on its tab.
-  assert.deepEqual(clicked, ['Spig Toolkit']);
+  // Both shortcuts open the toolkit entry, each on its own tab.
+  assert.deepEqual(clicked, ['Spig Toolkit', 'Spig Toolkit']);
   const page = h.slots.get('spig-toolkit');
   assert.ok(page.component({...page.options.inject()}), 'toolkit page renders');
 });
@@ -206,14 +207,15 @@ for (const change of ['selector remount', 'Thinking remount', 'dispose', 'Host r
   });
 }
 
-test('the settings gear has no toggle: it follows General Configs and never reads a preference', async () => {
+test('General Configs mounts its features and its tab, and takes all of them away', async () => {
   const h = harness();
   await h.status(active('general-configs'));
-  assert.ok(h.slots.has('settings.launcher'), 'gear is always on while General Configs is active');
   assert.equal(h.slots.get('settings.launcher').options.priority, -100);
+  assert.equal(h.slots.get('spig-todo-reminder').options.name, 'conversation.session.header.utilities');
+  assert.deepEqual(h.tabs(), ['general']);
   await h.status();
   assert.deepEqual([...h.slots.keys()].sort(), ['spig-dsh-toolkit', 'spig-toolkit']);
-  assert.equal(h.calls.includes('spig-general.get'), false);
+  assert.deepEqual(h.tabs(), []);
   h.dispose();
 });
 
@@ -582,7 +584,7 @@ test('disabled Thinking factory is not loaded for native settings pickers', asyn
   const h=harness([],{}, {'thinking-provider':()=>{loads++;throw new Error('optional module unavailable');}});
   await h.status(active('subagent-selection'),active('general-configs'));
   assert.equal(loads,0);
-  assert.deepEqual(h.tabs(), ['subagent']);
+  assert.deepEqual(h.tabs(), ['subagent', 'general']);
   assert.ok(h.slots.has('settings.launcher'));
   h.dispose();
 });

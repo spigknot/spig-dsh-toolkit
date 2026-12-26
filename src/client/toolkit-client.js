@@ -16,7 +16,7 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
       title: "Spig DSH Toolkit",
       subtitle: "Enable or disable individual toolkit components independently. Disabling a component unmounts its hooks and UI while preserving all saved settings.",
       generalConfigsTitle: "General settings",
-      generalConfigsDescription: "Configure the sidebar settings button and general utilities.",
+      generalConfigsDescription: "Small utilities, each with its own switch: sidebar settings gear and to-do list reminder.",
       compactionSelectorTitle: "Compaction selector",
       compactionSelectorDescription: "Choose the model that summarizes history when a conversation is compacted, with an optional fallback.",
       subagentSelectionTitle: "Subagent selection",
@@ -52,7 +52,7 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
       title: "Spig DSH Toolkit",
       subtitle: "Ative ou desative cada componente independentemente. Ao desativar, os hooks, provedores e interfaces do componente são desmontados, preservando todas as configurações salvas.",
       generalConfigsTitle: "Configurações gerais",
-      generalConfigsDescription: "Configure o botão de ajustes da barra lateral e utilidades gerais.",
+      generalConfigsDescription: "Pequenas utilidades, cada uma com seu próprio interruptor: engrenagem na barra lateral e lembrete da to-do list.",
       compactionSelectorTitle: "Seletor de compactação",
       compactionSelectorDescription: "Escolha o modelo que resume o histórico ao compactar uma conversa, com fallback opcional.",
       subagentSelectionTitle: "Seleção de subagentes",
@@ -187,6 +187,7 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
     "spig-subagent-selection": "subagent",
     "spig-archive-manager": "archive",
     "spig-stt": "stt",
+    "spig-general": "general",
   };
 
   function openSettingsSection(sectionId) {
