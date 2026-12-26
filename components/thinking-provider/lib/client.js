@@ -11053,6 +11053,8 @@ async function writeLegacyDecision(settings, target, decision) {
 //#region packages/settings-ui/src/client/components/LegacyMigrationModal.tsx
 /** Boot-time reads before the prompt gives up for this page load. */
 const POLL_ATTEMPTS = 15;
+/** Idle keeps only the immediate read plus one 2 s retry for a late-armed Host offer. */
+const IDLE_POLL_ATTEMPTS = 2;
 /** Delay between those reads, in milliseconds. */
 const POLL_INTERVAL_MS = 2e3;
 /**
@@ -11111,22 +11113,53 @@ function LegacyMigrationModal({ settings, t, palette = iosPalette() }) {
 	(0, react.useEffect)(() => {
 		if (phase.kind !== "idle" && phase.kind !== "submitting") return void 0;
 		const scheduled = phase.kind;
+		const maxReads = scheduled === "idle" ? IDLE_POLL_ATTEMPTS : POLL_ATTEMPTS;
+		/** Hidden pages must not spend reads or touch the Host. */
+		const isHidden = () => {
+			try {
+				return typeof document !== "undefined" && document.hidden === true;
+			} catch {
+				return false;
+			}
+		};
+		let reads = 0;
 		let attempts = 0;
-		read(scheduled);
-		const timer = setInterval(() => {
+		let stopped = false;
+		let timer;
+		const stop = () => {
+			stopped = true;
+			clearInterval(timer);
+		};
+		const readOnce = () => {
+			reads += 1;
+			read(scheduled);
+		};
+		if (!isHidden()) readOnce();
+		timer = setInterval(() => {
+			if (stopped || isHidden()) return;
+			if (scheduled === "idle") {
+				if (reads >= maxReads) {
+					stop();
+					return;
+				}
+				readOnce();
+				if (reads >= maxReads) stop();
+				return;
+			}
 			attempts += 1;
 			if (attempts >= POLL_ATTEMPTS) {
-				clearInterval(timer);
-				if (scheduled === "submitting") setPhase((previous) => previous.kind === "submitting" ? {
+				stop();
+				setPhase((previous) => previous.kind === "submitting" ? {
 					kind: "failed",
 					target: previous.target,
 					reason: t("legacyMigrationTimedOut")
 				} : previous);
 				return;
 			}
-			read(scheduled);
+			readOnce();
 		}, POLL_INTERVAL_MS);
 		return () => {
+			stopped = true;
 			clearInterval(timer);
 		};
 	}, [

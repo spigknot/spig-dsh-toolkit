@@ -578,16 +578,19 @@ function installLegacyMigration(ctx, files = defaultFiles(ctx)) {
 		* not care about are carried over from the published object so a write
 		* never loses them.
 		*/
-		const publish = (next) => set(["legacyMigration"], {
-			pending: next.pending,
-			candidates: next.candidates,
-			signature: next.signature,
-			dismissedSignature: next.dismissedSignature ?? legacyMigrationOf(ownUser())?.dismissedSignature ?? "",
-			decision: "",
-			lastResult: next.lastResult ?? "",
-			scannedAt: next.scannedAt ?? legacyMigrationOf(ownUser())?.scannedAt ?? "",
-			decidedAt: next.decidedAt ?? ""
-		});
+		const publish = (next) => {
+			const current = legacyMigrationOf(ownUser());
+			return set(["legacyMigration"], {
+				pending: next.pending,
+				candidates: next.candidates,
+				signature: next.signature,
+				dismissedSignature: next.dismissedSignature ?? current?.dismissedSignature ?? "",
+				decision: "",
+				lastResult: next.lastResult ?? "",
+				scannedAt: next.scannedAt ?? current?.scannedAt ?? "",
+				decidedAt: next.decidedAt ?? ""
+			});
+		};
 		/** Persist a fresh offer. */
 		const arm = async (result) => {
 			await publish({

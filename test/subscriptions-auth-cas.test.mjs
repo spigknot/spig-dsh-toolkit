@@ -234,10 +234,11 @@ test('bundled auth/store region executes the same CAS semantics', async (t) => {
   const { createHash } = await import('node:crypto');
   const fs = await import('node:fs/promises');
   const pathMod = await import('node:path');
+  const { createParseMemo, createSharedReader } = await import('../components/subscriptions/lib/shared-read.js');
   const bundled = new Function(
-    'createHash', 'decodeJwtPayload', 'chmod', 'mkdir', 'readFile', 'rename', 'rm', 'writeFile', 'dirname', 'dshHomePath', 'parseJsonText',
+    'createHash', 'decodeJwtPayload', 'chmod', 'mkdir', 'readFile', 'rename', 'rm', 'writeFile', 'dirname', 'dshHomePath', 'parseJsonText', 'createParseMemo', 'createSharedReader',
     `${region}\nreturn { saveAccountSession, replaceAccountSession, deleteAccountSessionIfCurrent, getAccountSession, accountKeyOf };`,
-  )(createHash, () => undefined, fs.chmod, fs.mkdir, fs.readFile, fs.rename, fs.rm, fs.writeFile, pathMod.dirname, () => path, JSON.parse);
+  )(createHash, () => undefined, fs.chmod, fs.mkdir, fs.readFile, fs.rename, fs.rm, fs.writeFile, pathMod.dirname, () => path, JSON.parse, createParseMemo, createSharedReader);
 
   const gen1 = session('gen1');
   const key = bundled.accountKeyOf(PROVIDER, gen1);
@@ -246,9 +247,19 @@ test('bundled auth/store region executes the same CAS semantics', async (t) => {
   assert.equal(await bundled.replaceAccountSession(PROVIDER, key, session('other'), gen2, path), false);
   assert.equal(await bundled.replaceAccountSession(PROVIDER, key, gen1, gen2, path), true);
   assert.equal((await bundled.getAccountSession(PROVIDER, key, path))?.refreshToken, 'refresh-gen2');
+  // Lookups in flight while a login is replaced: a call made after the write sees it.
+  const early = Array.from({ length: 50 }, () => bundled.getAccountSession(PROVIDER, key, path));
+  await bundled.saveAccountSession(PROVIDER, key, session('gen2b'), path);
+  const late = await Promise.all(Array.from({ length: 50 }, () => bundled.getAccountSession(PROVIDER, key, path)));
+  assert.ok(late.every((s) => s.refreshToken === 'refresh-gen2b'), 'no lookup after the write returns the old token');
+  await Promise.all(early);
+  late[0].accessToken = 'changed-by-caller';
+  assert.equal((await bundled.getAccountSession(PROVIDER, key, path)).accessToken, 'access-gen2b', 'callers get their own copy');
+  await bundled.saveAccountSession(PROVIDER, key, gen2, path);
   assert.equal(await bundled.deleteAccountSessionIfCurrent(PROVIDER, key, gen1, path), false,
     'stale conditional delete must not remove the replacement');
   assert.equal(await bundled.deleteAccountSessionIfCurrent(PROVIDER, key, gen2, path), true);
+  assert.equal(await bundled.getAccountSession(PROVIDER, key, path), undefined, 'a logout is visible at once');
 });
 
 test('bug02b: logout during a preemptive refresh is not masked by the transient fallback', async (t) => {

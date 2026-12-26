@@ -174,9 +174,11 @@ export class ToolkitComponentManager {
     if (this.closed || this._revalidationScheduled) return;
     this._revalidationScheduled = true;
     queueMicrotask(() => {
-      this._revalidationScheduled = false;
       if (this.closed) return;
       const run = this.changes.then(async () => {
+        // Release the slot only when the probe starts: it covers every event
+        // queued so far, and later ones still get exactly one more probe.
+        this._revalidationScheduled = false;
         if (this.closed) return;
         const { token, result } = await this._probeInventoryWithToken();
         await this._reconcileWithInventory(token, result);

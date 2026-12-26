@@ -1013,3 +1013,135 @@ test('renders every received row: no result cap in state', async () => {
     m.restore();
   }
 });
+
+function installFrames(doc) {
+  const frames = new Map();
+  const cancelled = [];
+  let nextId = 1;
+  doc.defaultView.requestAnimationFrame = (cb) => {
+    const id = nextId++;
+    frames.set(id, cb);
+    return id;
+  };
+  doc.defaultView.cancelAnimationFrame = (id) => {
+    cancelled.push(id);
+    frames.delete(id);
+  };
+  return {
+    frames,
+    cancelled,
+    runNext() {
+      const entry = frames.entries().next().value;
+      if (entry === undefined) return false;
+      frames.delete(entry[0]);
+      entry[1](16);
+      return true;
+    },
+  };
+}
+
+test('batches entirely inside [data-chat-flow] skip observer work until a relevant mutation arrives', async () => {
+  const m = mountShell();
+  try {
+    const chatFlow = fakeNode('div', m.doc);
+    chatFlow.setAttribute('data-chat-flow', '');
+    m.doc.shell.appendChild(chatFlow);
+    const message = fakeNode('div', m.doc);
+    chatFlow.appendChild(message);
+    const before = m.doc.queries.length;
+    FakeMO.fire([{ target: message }]);
+    await tick();
+    assert.equal(m.doc.queries.length, before, 'transcript-only batch must not reconcile the shell');
+    m.searchBtn.setAttribute('aria-expanded', 'true');
+    FakeMO.fire([{ target: m.searchBtn }]);
+    await tick();
+    assert.equal(m.dispose.controller.getState().expanded, true, 'later header work still runs');
+    assert.equal(m.native.focused, true);
+  } finally {
+    m.dispose();
+    m.restore();
+  }
+});
+
+test('observer work is coalesced into at most one requestAnimationFrame flush', async () => {
+  const m = mountShell();
+  try {
+    const frames = installFrames(m.doc);
+    const before = m.doc.queries.length;
+    FakeMO.fire([{ target: m.doc.shell }]);
+    FakeMO.fire([{ target: m.doc.shell }]);
+    FakeMO.fire([{ target: m.doc.shell }]);
+    assert.equal(frames.frames.size, 1, 'three relevant batches schedule one frame');
+    assert.equal(m.doc.queries.length, before, 'no DOM work runs before the frame');
+    assert.equal(frames.runNext(), true);
+    await tick();
+    assert.ok(m.doc.queries.length > before, 'the scheduled frame performs the work');
+    assert.equal(frames.frames.size, 0, 'the frame callback is consumed once');
+    FakeMO.fire([{ target: m.doc.shell }]);
+    assert.equal(frames.frames.size, 1, 'a later batch schedules a fresh frame');
+  } finally {
+    m.dispose();
+    m.restore();
+  }
+});
+
+test('opening the search focuses the field at once, even with a frame pending', async () => {
+  const m = mountShell();
+  try {
+    const frames = installFrames(m.doc);
+    FakeMO.fire([{ type: 'childList', target: m.doc.shell }]);
+    assert.equal(frames.frames.size, 1);
+    m.searchBtn.setAttribute('aria-expanded', 'true');
+    FakeMO.fire([{ type: 'attributes', target: m.searchBtn }]);
+    assert.equal(m.native.focused, true, 'the next keystroke must land in the field');
+    assert.equal(frames.frames.size, 0, 'the immediate pass replaces the pending frame');
+    m.searchBtn.setAttribute('aria-expanded', 'false');
+    FakeMO.fire([{ type: 'attributes', target: m.searchBtn }]);
+    assert.equal(m.dispose.controller.getState().expanded, false, 'a quick close is not lost');
+  } finally {
+    m.dispose();
+    m.restore();
+  }
+});
+
+test('removing a node that contains a chat-flow is never ignored as chat-only', async () => {
+  const m = mountShell();
+  try {
+    const frames = installFrames(m.doc);
+    const outerChat = fakeNode('div', m.doc);
+    outerChat.setAttribute('data-chat-flow', '');
+    m.doc.shell.appendChild(outerChat);
+    const container = fakeNode('div', m.doc);
+    const nestedChat = fakeNode('div', m.doc);
+    nestedChat.setAttribute('data-chat-flow', '');
+    container.appendChild(nestedChat);
+    const before = m.doc.queries.length;
+    FakeMO.fire([{ target: outerChat, removedNodes: [container] }]);
+    assert.equal(frames.frames.size, 1, 'a removal carrying a chat-flow stays relevant');
+    frames.runNext();
+    await tick();
+    assert.ok(m.doc.queries.length > before, 'the removal still triggers reconciliation');
+  } finally {
+    m.dispose();
+    m.restore();
+  }
+});
+
+test('dispose cancels the pending observer frame and its late callback does no work', async () => {
+  const m = mountShell();
+  try {
+    const frames = installFrames(m.doc);
+    FakeMO.fire([{ target: m.doc.shell }]);
+    assert.equal(frames.frames.size, 1);
+    const [id, callback] = frames.frames.entries().next().value;
+    m.dispose();
+    assert.ok(frames.cancelled.includes(id), 'the pending frame is cancelled with its id');
+    const afterDispose = m.doc.queries.length;
+    callback(16);
+    await tick();
+    assert.equal(m.doc.queries.length, afterDispose, 'a frame delivered after cancel does nothing');
+    assert.equal(FakeMO.live(), 0);
+  } finally {
+    m.restore();
+  }
+});

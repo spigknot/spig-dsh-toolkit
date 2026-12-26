@@ -7294,18 +7294,24 @@ function SpeedSelect({ loadSpeed, setSpeed, t }) {
 		let inflight = false;
 		const reload = () => {
 			if (loadRef.current === void 0 || inflight || cancelled) return;
+			if (typeof document !== "undefined" && document.hidden) return;
 			inflight = true;
 			refresh().finally(() => {
 				inflight = false;
 			});
 		};
+		const onVisibility = () => {
+			if (typeof document !== "undefined" && !document.hidden) reload();
+		};
 		reload();
 		const timer = setInterval(reload, POLL_INTERVAL_MS);
+		if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
 		return () => {
 			mounted.current = false;
 			++generation.current;
 			cancelled = true;
 			clearInterval(timer);
+			if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
 		};
 	}, []);
 	(0, react.useEffect)(() => {
@@ -7779,6 +7785,10 @@ function retainSubscriptionSelection(previous, current) {
 	if (mapped === void 0) return void 0;
 	return mapped === current.provider ? current : { ...current, provider: mapped };
 }
+/** The badge depends only on these fields; another snapshot with the same target is not a change. */
+function sameSubscriptionSelection(previous, next) {
+	return previous === next || previous !== void 0 && next !== void 0 && previous.provider === next.provider && previous.model === next.model && previous.servingAccount === next.servingAccount;
+}
 /** At most one provider; no known selection or no usage means no badge. */
 function collapsedDisplays(displays, current) {
 	const normalized = typeof current === "string" ? normalizeSubscriptionProvider(current) ?? current : current;
@@ -8034,12 +8044,28 @@ function SubscriptionUsageBadge({ rpc, currentModel, t }) {
 	}, []);
 	(0, react.useEffect)(() => {
 		if (displayMode === "hidden") return;
-		refresh();
-		const timer = setInterval(() => {
+		let lastRefresh = 0;
+		const isHidden = () => typeof document !== "undefined" && document.hidden === true;
+		const refreshIfDue = (force = false) => {
+			if (isHidden()) return;
+			const now = Date.now();
+			if (!force && lastRefresh !== 0 && now - lastRefresh < USAGE_POLL_INTERVAL_MS) return;
+			lastRefresh = now;
 			refresh();
+		};
+		refreshIfDue(true);
+		// The tick is itself the schedule: re-checking the age here would let
+		// millisecond jitter skip a round. Only a returning page checks it.
+		const timer = setInterval(() => {
+			refreshIfDue(true);
 		}, USAGE_POLL_INTERVAL_MS);
+		const onVisibility = () => {
+			refreshIfDue();
+		};
+		if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
 		return () => {
 			clearInterval(timer);
+			if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
 		};
 	}, [refresh, displayMode]);
 	(0, react.useEffect)(() => {
@@ -8048,21 +8074,27 @@ function SubscriptionUsageBadge({ rpc, currentModel, t }) {
 		let inflight = false;
 		const reload = () => {
 			const read = currentRef.current;
-			if (read === void 0 || inflight) return;
+			if (read === void 0 || inflight || cancelled) return;
+			if (typeof document !== "undefined" && document.hidden) return;
 			inflight = true;
 			read(statusRef.current).then((model) => {
 				if (cancelled) return;
 				setLastSubscription((previous) => retainSubscriptionSelection(previous, model));
-				setSelection(model);
+				setSelection((previous) => sameSubscriptionSelection(previous, model) ? previous : model);
 			}, () => {}).finally(() => {
 				inflight = false;
 			});
 		};
+		const onVisibility = () => {
+			if (typeof document !== "undefined" && !document.hidden) reload();
+		};
 		reload();
 		const timer = setInterval(reload, MODEL_POLL_INTERVAL_MS);
+		if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
 		return () => {
 			cancelled = true;
 			clearInterval(timer);
+			if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
 		};
 	}, []);
 	const pos = useBadgePosition(open, rootRef, panelRef, PANEL_GAP, PANEL_MARGIN);

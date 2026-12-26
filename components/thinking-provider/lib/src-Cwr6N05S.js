@@ -356,17 +356,39 @@ function settingsModelOf(settings) {
 function settingsChangeEvents(model) {
 	return model === "entry-config" ? ["settings/document-updated"] : [];
 }
-/** The `describe()` descriptor of one section, or `undefined` when it is absent or unreadable. */
-function descriptorOf(settings, namespace) {
+/**
+* One `describe()` result per settings object and synchronous turn.
+*
+* Every read helper projects a different section out of the same full profile
+* describe, and a single Host pass commonly asks for several. Sharing the array
+* removes those repeated Host-wide recompositions without ever keeping it past a
+* microtask: an awaited `mutate()` resumes after the WeakMap entry is gone, so a
+* later read cannot be masked by a value the write just replaced. There is no
+* time-based cache here; each turn reads the Host again.
+*/
+const descriptorsBySettings = /* @__PURE__ */ new WeakMap();
+function descriptorsOf(settings) {
+	if (descriptorsBySettings.has(settings)) return descriptorsBySettings.get(settings);
 	const describe = method(settings, "describe");
 	if (describe === void 0) return void 0;
+	let descriptors;
 	try {
-		const descriptors = describe.call(settings);
-		if (!Array.isArray(descriptors)) return void 0;
-		return record(descriptors.find((candidate) => String(record(candidate)?.ns) === namespace));
+		const value = describe.call(settings);
+		descriptors = Array.isArray(value) ? value : void 0;
 	} catch {
-		return;
+		descriptors = void 0;
 	}
+	descriptorsBySettings.set(settings, descriptors);
+	queueMicrotask(() => {
+		descriptorsBySettings.delete(settings);
+	});
+	return descriptors;
+}
+/** The `describe()` descriptor of one section, or `undefined` when it is absent or unreadable. */
+function descriptorOf(settings, namespace) {
+	const descriptors = descriptorsOf(settings);
+	if (descriptors === void 0) return void 0;
+	return record(descriptors.find((candidate) => String(record(candidate)?.ns) === namespace));
 }
 /**
 * Read one section's resolved value. The entry-config model has no `get`, so

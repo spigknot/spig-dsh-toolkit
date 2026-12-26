@@ -152,6 +152,7 @@ function createSearchGlobal(ctx, deps) {
     disposed: false,
     guard: false, // self-loop guard for observer-driven work
     observer: null,
+    observerFrame: null, // pending rAF/microtask coalescing one observer flush
     native: null, // attached native input (listeners bound) | null
     dom: null, // { area, wrapper, statusEl, listEl, statusBottomEl, css, hidden: [{el, prev}] } | null
     // statusEl is the phase line rendered ABOVE the field (previous sibling
@@ -1363,6 +1364,127 @@ function createSearchGlobal(ctx, deps) {
     }
   }
 
+  function hasChatFlowMark(node) {
+    if (!node || typeof node !== 'object') return false;
+    try {
+      if (typeof node.getAttribute === 'function' && node.getAttribute('data-chat-flow') !== null) return true;
+      if (typeof node.hasAttribute === 'function' && node.hasAttribute('data-chat-flow')) return true;
+      if (node.attrs && Object.prototype.hasOwnProperty.call(node.attrs, 'data-chat-flow')) return true;
+    } catch (_e) {}
+    return false;
+  }
+
+  function insideChatFlow(node) {
+    if (!node) return false;
+    try {
+      if (typeof node.closest === 'function') return node.closest('[data-chat-flow]') !== null;
+    } catch (_e) {}
+    for (var current = node; current; current = current.parentNode) {
+      if (hasChatFlowMark(current)) return true;
+    }
+    return false;
+  }
+
+  function containsChatFlow(node) {
+    if (!node || typeof node !== 'object') return false;
+    try {
+      if (typeof node.querySelector === 'function') {
+        if (node.querySelector('[data-chat-flow]') !== null) return true;
+        return hasChatFlowMark(node);
+      }
+      if (typeof node.matches === 'function' && node.matches('[data-chat-flow]')) return true;
+    } catch (_e) {}
+    if (hasChatFlowMark(node)) return true;
+    var stack = [node];
+    while (stack.length > 0) {
+      var current = stack.pop();
+      var children = current && current.children;
+      if (!children || typeof children.length !== 'number') continue;
+      for (var i = 0; i < children.length; i++) {
+        if (hasChatFlowMark(children[i])) return true;
+        stack.push(children[i]);
+      }
+    }
+    return false;
+  }
+
+  function runObserverFlush() {
+    if (state.disposed || state.guard) return;
+    try {
+      state.guard = true;
+      // The surface may mount late (list-area appears after us).
+      ensureSurface();
+      // Re-home the phase line above the field (header swaps, rail
+      // transitions). Idempotent: no DOM write when already placed.
+      ensureHeaderStatus();
+      // Late mount / rail transitions / whole-header swap: (re)attach
+      // when the input exists, detach when it is gone.
+      var input = findNativeInput();
+      if (input && input !== state.native) {
+        detachNative();
+        attachNative();
+      } else if (!input && state.native) {
+        // Native input unmounted (rail collapse): stop owning the field,
+        // clear the query, keep observing. Never touch removed nodes.
+        detachNative();
+        setTerm('');
+      }
+      var btn = findSearchButton();
+      if (btn) onExpandedChange(readExpanded(btn));
+    } finally {
+      state.guard = false;
+    }
+  }
+
+  function cancelObserverFrame() {
+    var frame = state.observerFrame;
+    state.observerFrame = null;
+    if (frame && frame.type === 'raf' && typeof frame.cancel === 'function') {
+      try { frame.cancel(frame.id); } catch (_e) {}
+    }
+  }
+
+  function scheduleObserverFlush() {
+    if (state.disposed || state.observerFrame) return;
+    var raf = null;
+    var caf = null;
+    try {
+      var view = doc && doc.defaultView;
+      if (view && typeof view.requestAnimationFrame === 'function') {
+        raf = function (cb) { return view.requestAnimationFrame(cb); };
+        caf = typeof view.cancelAnimationFrame === 'function' ? function (id) { view.cancelAnimationFrame(id); } : null;
+      } else if (typeof requestAnimationFrame === 'function') {
+        raf = function (cb) { return requestAnimationFrame(cb); };
+        caf = typeof cancelAnimationFrame === 'function' ? function (id) { cancelAnimationFrame(id); } : null;
+      }
+    } catch (_e) { raf = null; caf = null; }
+    var done = function () {
+      state.observerFrame = null;
+      if (state.disposed) return;
+      runObserverFlush();
+    };
+    if (raf !== null) {
+      var rafFrame = { type: 'raf', id: 0, cancel: caf };
+      state.observerFrame = rafFrame;
+      try {
+        rafFrame.id = raf(done);
+        return;
+      } catch (_e) {
+        if (state.observerFrame === rafFrame) state.observerFrame = null;
+      }
+    }
+    // No frame scheduler (workers, shims, tests): coalesce to one microtask.
+    var microFrame = { type: 'micro', id: 0, cancel: null };
+    state.observerFrame = microFrame;
+    var enqueue = typeof queueMicrotask === 'function'
+      ? queueMicrotask
+      : function (fn) { Promise.resolve().then(fn); };
+    enqueue(function () {
+      if (state.observerFrame !== microFrame) return;
+      done();
+    });
+  }
+
   function observeNative() {
     if (state.observer || state.disposed) return;
     var MO = null;
@@ -1384,59 +1506,68 @@ function createSearchGlobal(ctx, deps) {
     try {
       var observer = new MO(function (records) {
         if (state.disposed || state.guard) return;
-        try {
-          state.guard = true;
-          // Self-loop guard: skip batches whose changes are all inside our
-          // own surface (our paints must never retrigger integration work).
-          // Covers the wrapper AND the phase line above the field, whose own
-          // placement mutation reports the header parent as target.
-          if (records && typeof records.length === 'number' && state.dom) {
-            var self = true;
-            for (var i = 0; i < records.length; i++) {
-              var rec = records[i];
-              var candidates = [];
-              if (rec) {
-                candidates.push(rec.target);
-                try {
-                  var an = rec.addedNodes;
-                  for (var ai = 0; an && ai < an.length; ai++) candidates.push(an[ai]);
-                  var rn = rec.removedNodes;
-                  for (var ri = 0; rn && ri < rn.length; ri++) candidates.push(rn[ri]);
-                } catch (_eg) {}
+        // Chat streaming mutates the transcript many times per frame. A batch
+        // whose every record targets the transcript cannot change the header,
+        // the sidebar list or our surface, so skip it before any DOM read.
+        // A removal whose node contains a chat-flow is never chat-only: it can
+        // carry the whole conversation (or the header around it) out of view.
+        if (records && typeof records.length === 'number' && records.length > 0) {
+          var chatOnly = true;
+          for (var ci = 0; ci < records.length; ci++) {
+            var chatRecord = records[ci];
+            if (!chatRecord || !insideChatFlow(chatRecord.target)) { chatOnly = false; break; }
+            var chatRemoved = chatRecord.removedNodes;
+            if (chatRemoved) {
+              for (var cri = 0; cri < chatRemoved.length; cri++) {
+                if (containsChatFlow(chatRemoved[cri])) { chatOnly = false; break; }
               }
-              for (var j = 0; j < candidates.length; j++) {
-                var inside = false;
-                for (var n = candidates[j]; n; n = n.parentNode) {
-                  if (n === state.dom.wrapper || (state.dom.statusEl && n === state.dom.statusEl)) { inside = true; break; }
-                }
-                if (!inside) { self = false; break; }
-              }
-              if (!self) break;
             }
-            if (self) return;
+            if (!chatOnly) break;
           }
-          // The surface may mount late (list-area appears after us).
-          ensureSurface();
-          // Re-home the phase line above the field (header swaps, rail
-          // transitions). Idempotent: no DOM write when already placed.
-          ensureHeaderStatus();
-          // Late mount / rail transitions / whole-header swap: (re)attach
-          // when the input exists, detach when it is gone.
-          var input = findNativeInput();
-          if (input && input !== state.native) {
-            detachNative();
-            attachNative();
-          } else if (!input && state.native) {
-            // Native input unmounted (rail collapse): stop owning the field,
-            // clear the query, keep observing. Never touch removed nodes.
-            detachNative();
-            setTerm('');
-          }
-          var btn = findSearchButton();
-          if (btn) onExpandedChange(readExpanded(btn));
-        } finally {
-          state.guard = false;
+          if (chatOnly) return;
         }
+        // Self-loop guard: skip batches whose changes are all inside our
+        // own surface (our paints must never retrigger integration work).
+        // Covers the wrapper AND the phase line above the field, whose own
+        // placement mutation reports the header parent as target.
+        if (records && typeof records.length === 'number' && state.dom) {
+          var self = true;
+          for (var i = 0; i < records.length; i++) {
+            var rec = records[i];
+            var candidates = [];
+            if (rec) {
+              candidates.push(rec.target);
+              try {
+                var an = rec.addedNodes;
+                for (var ai = 0; an && ai < an.length; ai++) candidates.push(an[ai]);
+                var rn = rec.removedNodes;
+                for (var ri = 0; rn && ri < rn.length; ri++) candidates.push(rn[ri]);
+              } catch (_eg) {}
+            }
+            for (var j = 0; j < candidates.length; j++) {
+              var inside = false;
+              for (var n = candidates[j]; n; n = n.parentNode) {
+                if (n === state.dom.wrapper || (state.dom.statusEl && n === state.dom.statusEl)) { inside = true; break; }
+              }
+              if (!inside) { self = false; break; }
+            }
+            if (!self) break;
+          }
+          if (self) return;
+        }
+        // An aria-expanded flip opens or closes the search: focus must move
+        // before the next keystroke and a quick open/close must not collapse
+        // into nothing. Only structural churn may wait for a frame.
+        var activation = !records || typeof records.length !== 'number';
+        for (var ti = 0; !activation && ti < records.length; ti++) {
+          activation = !!records[ti] && records[ti].type === 'attributes';
+        }
+        if (activation) {
+          cancelObserverFrame();
+          runObserverFlush();
+          return;
+        }
+        scheduleObserverFlush();
       });
       observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-expanded'] });
       state.observer = observer;
@@ -1524,6 +1655,7 @@ function createSearchGlobal(ctx, deps) {
 
   function dispose() {
     state.disposed = true;
+    cancelObserverFrame();
     abortScan();
     unsubscribeStores();
     unsubscribeVisibility();

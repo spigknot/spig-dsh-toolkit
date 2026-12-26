@@ -5,6 +5,7 @@ import { createAcpTransport } from "./antigravity-acp-transport.js";
 import { installAdapterRecovery } from "./antigravity-cli-recovery.js";
 import { createAgyMetricsStore, observeProviderMetrics } from "./antigravity-metrics-store.js";
 import { agyBudgetLog, registerAdapterWithJournal } from "./lifecycle-journal.js";
+import { createParseMemo, createSharedReader } from "./shared-read.js";
 import { agyFastMode, agyPromptGuard, agyRouteFix, agyToolBridge, setAgyFastMode, setAgyToolBridge, agyTransport, debugLog, listAgyModels, readAgyUsage, readAgyVersion, onAgyTransportChange, setAgyPromptGuard, setAgyRouteFix, setAgyTransport } from "./antigravity-cli-local.js";
 import { MUSE_DEFAULT_MODELS, MUSE_PREEMPT_MS, completeMuseLogin, createMuseUsageCache, createMuseAdapterClass, createMuseApiKeySession, fetchMuseUsage, isMusePermanentRefreshError, museDeviceFlow, refreshMuse } from "./muse-provider.js";
 import { CommandCodeLoginListener } from "./commandcode-login.js";
@@ -23,7 +24,7 @@ import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { getDefaultAutoSelectFamilyAttemptTimeout, setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { dshHomePath } from "@deepseek-ai/dsh-home-paths";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { AttachmentId } from "@deepseek-ai/dsh-attachment";
@@ -1256,7 +1257,7 @@ function resolveCodexReference(entry, reference) {
 * a unique login email or workspace ID (see {@link resolveCodexReference}).
 */
 async function resolveAccountKey(provider, account, path = authFilePath()) {
-	const entry = (await loadStore(path))[provider];
+	const entry = (await readStore(path))[provider];
 	if (entry === void 0) return account;
 	const key = resolveAccount(entry, account);
 	if (provider === "codex" && !Object.hasOwn(entry.accounts, key)) return resolveCodexReference(entry, key);
@@ -1366,7 +1367,7 @@ function assertSessionShape(provider, account, value) {
 * @param path - store file path; defaults to {@link authFilePath}.
 * @returns the parsed session map.
 */
-async function loadStore(path = authFilePath()) {
+async function loadStore(path = authFilePath(), parse = parseStore) {
 	let text;
 	try {
 		text = await readFile(path, "utf8");
@@ -1384,8 +1385,14 @@ async function loadStore(path = authFilePath()) {
 		await rm(legacyAuthFilePath(), { force: true });
 		return migrated;
 	}
-	return parseStore(text, path);
+	return parse(text, path);
 }
+const parseSharedStore = createParseMemo((text, path) => parseStore(text, path));
+/**
+* Read-only view shared by concurrent lookups; never older than the call.
+* Do not mutate it: read-modify-write paths use {@link loadStore}.
+*/
+const readStore = createSharedReader((path) => loadStore(path, parseSharedStore));
 /**
 * Parse and migrate store JSON read from `path`. An ACCOUNT entry whose shape
 * is invalid (empty or missing tokens — corruption seen in the wild from a
@@ -1503,11 +1510,11 @@ async function serialize(path, action) {
 * @returns the account entries in stable order (empty when logged out).
 */
 async function listAccounts(provider, path = authFilePath()) {
-	const entry = (await loadStore(path))[provider];
+	const entry = (await readStore(path))[provider];
 	if (entry === void 0) return [];
 	const accounts = Object.entries(entry.accounts).map(([key, session]) => ({
 		key,
-		session
+		session: structuredClone(session)
 	}));
 	accounts.sort((a, b) => Number(b.key === entry.default) - Number(a.key === entry.default));
 	return accounts;
@@ -1520,11 +1527,11 @@ async function listAccounts(provider, path = authFilePath()) {
 * @returns the stored session, or `undefined` when absent.
 */
 async function getAccountSession(provider, account, path = authFilePath()) {
-	const entry = (await loadStore(path))[provider];
+	const entry = (await readStore(path))[provider];
 	if (entry === void 0) return void 0;
 	const key = account ?? entry.default;
 	if (key === void 0) return void 0;
-	return entry.accounts[resolveAccount(entry, key)];
+	return structuredClone(entry.accounts[resolveAccount(entry, key)]);
 }
 /**
 * Write one account's session, preserving the others. The first account of a
@@ -5119,7 +5126,7 @@ var NpmCliVersionCache = class {
 		return this.settled ? this.presented : void 0;
 	}
 	async refresh() {
-		const current$2 = (this.presented ??= this.options.floor()).version;
+		const current$2 = (this.presented ??= await this.options.floor()).version;
 		const { url, label } = this.options;
 		const controller = new AbortController();
 		let timer;
@@ -5224,10 +5231,18 @@ const CLAUDE_VERSION_PROBES = process.platform === "win32" ? [[
 	["--version"],
 	{}
 ]];
-function detectClaudeVersion() {
+function execClaudeVersion(command, args, options) {
+	return new Promise((resolve, reject) => {
+		execFile(command, [...args], options, (error, stdout) => {
+			if (error) reject(error);
+			else resolve(stdout);
+		});
+	});
+}
+async function runClaudeVersionDetection(exec) {
 	let lastError;
 	for (const [command, args, options] of CLAUDE_VERSION_PROBES) try {
-		const match = execFileSync(command, [...args], {
+		const match = (await exec(command, [...args], {
 			timeout: 1e4,
 			encoding: "utf8",
 			stdio: [
@@ -5236,7 +5251,7 @@ function detectClaudeVersion() {
 				"ignore"
 			],
 			...options
-		}).match(/(\d+\.\d+\.\d+)/);
+		})).match(/(\d+\.\d+\.\d+)/);
 		if (match) return match[1];
 	} catch (error) {
 		lastError = error;
@@ -5244,14 +5259,29 @@ function detectClaudeVersion() {
 	if (lastError !== void 0) console.debug("dsh-plugin-subscriptions: Claude CLI version detection fell back", lastError);
 	return CLAUDE_CLI_FALLBACK_VERSION;
 }
+/** One in-flight detection per executor; concurrent status/usage paths await the same probe. */
+const claudeVersionDetections = /* @__PURE__ */ new WeakMap();
+/**
+* Detect the local CLI version without blocking the Host event loop.
+* `exec` is injectable for tests and defaults to the same async execFile call.
+*/
+function detectClaudeVersion(exec = execClaudeVersion) {
+	const pending = claudeVersionDetections.get(exec);
+	if (pending !== void 0) return pending;
+	const run = runClaudeVersionDetection(exec).finally(() => {
+		if (claudeVersionDetections.get(exec) === run) claudeVersionDetections.delete(exec);
+	});
+	claudeVersionDetections.set(exec, run);
+	return run;
+}
 /**
 * The lowest version to present: the local CLI or the bundled fallback,
 * whichever is newer. An outdated local install must not pin requests to a
 * version the endpoint already rejects for new models.
 * @param detect - local CLI probe (injectable for tests).
 */
-function claudeCliVersionFloor(detect = detectClaudeVersion) {
-	const local = detect();
+async function claudeCliVersionFloor(detect = detectClaudeVersion) {
+	const local = await detect();
 	return compareVersions(local, CLAUDE_CLI_FALLBACK_VERSION) > 0 ? {
 		version: local,
 		source: "local"
@@ -5265,9 +5295,17 @@ function claudeCliUserAgent(version) {
 	return `claude-cli/${version} (external, cli)`;
 }
 let localCliVersion;
+let localCliVersionPending;
 async function localClaudeCliVersion() {
-	localCliVersion ??= claudeCliVersionFloor().version;
-	return localCliVersion;
+	if (localCliVersion !== void 0) return localCliVersion;
+	localCliVersionPending ??= claudeCliVersionFloor().then((floor) => {
+		localCliVersion = floor.version;
+		return localCliVersion;
+	}, (error) => {
+		localCliVersionPending = void 0;
+		throw error;
+	});
+	return localCliVersionPending;
 }
 const CLAUDE_BETA_FALLBACK = [
 	"claude-code-20250219",
@@ -15373,4 +15411,4 @@ function apply(ctx, config) {
 }
 
 //#endregion
-export { Config, DEFAULT_STREAM_IDLE_TIMEOUT_MS, POOL_USAGE_TIMEOUT_MS, SubscriptionsAuthController, apply, inject, name, presentedVersion, withTimeout };
+export { ClaudeCliVersionCache, Config, DEFAULT_STREAM_IDLE_TIMEOUT_MS, POOL_USAGE_TIMEOUT_MS, SubscriptionsAuthController, apply, claudeCliVersionFloor, detectClaudeVersion, inject, name, presentedVersion, withTimeout };

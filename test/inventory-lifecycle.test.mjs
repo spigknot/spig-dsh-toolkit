@@ -450,6 +450,33 @@ test('late reload naming the legacy plugin unmounts only the exclusive component
   assert.deepEqual(h.log.filter((e) => e === 'unmount:mobile'), ['unmount:mobile']);
 });
 
+// listPlugins blocks the Host for up to a second; one plugin install emits a train of events.
+test('events arriving while a probe runs share a single follow-up probe', async (t) => {
+  let calls = 0;
+  let release;
+  const h = makeHarness({
+    manager: {
+      listPlugins: async () => {
+        calls += 1;
+        if (calls === 2) await new Promise((resolve) => { release = resolve; });
+        return calls >= 3 ? [{ moduleName: 'dsh-web-mobile', enabled: true }] : [];
+      },
+    },
+  });
+  t.after(() => h.lifecycle.disposeAll());
+  await h.lifecycle.mountEnabled();
+  h.ctx.emit('plugin-manager/changed');
+  await until(() => assert.equal(calls, 2));
+  for (let i = 0; i < 4; i++) {
+    h.ctx.emit('plugin-manager/changed');
+    await tick();
+  }
+  release();
+  await until(() => assert.equal(h.lifecycle.statusOf('mobile').state, 'conflict'));
+  await flush();
+  assert.equal(calls, 3, 'the running probe plus exactly one more');
+});
+
 test('late reload clearing the legacy plugin mounts the previously conflicted component once', async (t) => {
   let names = ['dsh-web-mobile'];
   const h = makeHarness({
