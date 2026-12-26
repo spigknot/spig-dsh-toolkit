@@ -14,7 +14,7 @@ A preferência do resumidor e o registro de recuperação do `agy` compartilhava
 
 ## Acesso à preferência
 
-Em **Configurações → Compactação**, os seletores principal e reserva ficam visíveis diretamente. A camada de apresentação é compartilhada com Seleção de subagentes (Thinking Provider ou composer nativo); o RPC, o arquivo de persistência, o escopo e a cadeia de recuperação do resumidor continuam independentes.
+Em **Configurações → Compactação**, os seletores principal e reserva ficam visíveis diretamente. A camada de apresentação é compartilhada com Seleção de subagentes (componente Model Picker ou composer nativo); o RPC, o arquivo de persistência, o escopo e a cadeia de recuperação do resumidor continuam independentes.
 
 ## Decisões de projeto e critérios de prova
 

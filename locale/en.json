@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Spig DSH Toolkit",
-    "description": "Nine independently switchable components: Subscriptions, Thinking Provider, Session Search, Subagent Selection, General Settings, Archive Manager, Compaction Selector, Mobile, and Spig STT.",
+    "description": "Nine independently switchable components: Subscriptions, Model Picker, Session Search, Subagent Selection, General Settings, Archive Manager, Compaction Selector, Mobile, and Spig STT.",
     "detail": "docs/ARCHITECTURE.md"
   }
 }

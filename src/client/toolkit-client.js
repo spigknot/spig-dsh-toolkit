@@ -205,7 +205,7 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
       "spig-subagent-selection": ["Subagent model and reasoning", "Modelo e raciocínio dos subagentes"],
       "spig-archive-manager": ["Archive Manager", "Gerenciador de Arquivadas"],
       "subscriptions": ["Subscriptions", "Assinaturas"],
-      "thinking-provider": ["Thinking Provider"],
+      "thinking-provider": ["Model Picker"],
     }[sectionId] ?? [sectionId];
     for (const el of navItems) {
       const attr = el.getAttribute?.("data-settings-section");

@@ -32,7 +32,7 @@ test('Thinking tab uses catalogue labels, supports A–Z and manual moves, and d
     effect(fn) { const off = fn(); if (off) cleanups.push(off); }};
   try {
     mod.apply(ctx, {providerOrder: {}, registerSettingsTab(entry) {tab = entry; return () => {tab = null;};}});
-    assert.equal(tab?.label, 'Thinking Provider');
+    assert.equal(tab?.label, 'Model Picker');
     const { loadProviders } = tab.inject();
     const {rows} = await loadProviders();
     assert.deepEqual(rows.map(r => r.id), ['a','b','c']);

@@ -113,7 +113,7 @@ test('the bundle ships an isolated native control and its stylesheet', () => {
   assert.equal(trigger.props.title, 'Model · Low');
 });
 
-test('Thinking Provider links to its Toolkit tab without restoring the retired settings page', () => {
+test('Model Picker links to its Toolkit tab without restoring the retired settings page', () => {
   assert.equal(thinkingProviderComponent.settingsSectionId, 'thinking-provider');
   assert.match(source('src/client/toolkit-client.js'), /"thinking-provider": "thinking-provider"/);
   assert.ok(!source('src/components/thinking-provider.js').includes('lib/entries/subagent.js'), 'old Host routing is no longer installed');

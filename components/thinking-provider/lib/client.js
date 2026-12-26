@@ -12158,7 +12158,7 @@ function mountProviderOrder(context, registerSettingsTab, providerOrder) {
 		return { rows: [...rows.values()], partial: subscriptions.status === 'rejected' || routes.some(route => route.connected === null) || !catalog || Boolean(catalog.failures?.length) };
 	};
 	context.effect(() => registerSettingsTab({
-		id: 'thinking-provider', order: 15, label: 'Thinking Provider', component: ProviderOrderTab,
+		id: 'thinking-provider', order: 15, label: 'Model Picker', component: ProviderOrderTab,
 		inject: () => ({ providerOrder, loadProviders, subscriptionRoutes: providerOrder.getSubscriptionRoutes?.(), t })
 	}), 'Thinking: provider order tab');
 }

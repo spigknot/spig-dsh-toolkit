@@ -23,7 +23,7 @@ spig-dsh-toolkit/
 │   │   └── rpc.js                  # Rotas Fetch `/api/spig-toolkit.*`
 │   ├── components/
 │   │   ├── subscriptions.js        # Definição do componente Subscriptions
-│   │   ├── thinking-provider.js    # Definição do componente Thinking Provider
+│   │   ├── thinking-provider.js    # Definição do componente Model Picker
 │   │   ├── general-configs.js      # Definição do componente General Configs
 │   │   ├── general-configs/        # Preferências das pequenas features e RPC /api/spig-general.* (get/update)
 │   │   ├── compaction-selector.js  # Definição do componente Compaction Selector
@@ -89,7 +89,7 @@ spig-dsh-toolkit/
    - Estado dos toggles: `$DSH_HOME/plugins/spig-dsh-toolkit/components.json`.
    - Configurações do **Subscriptions**: mantidas integralmente em `$DSH_HOME/plugins/subscriptions/` (tokens OAuth, proxy, preferências de modelos e contas são preservados automaticamente). A escolha do resumidor não é uma preferência de Subscriptions: `compaction-selector.json` pertence ao componente de compactação. As antigas preferências `compaction-model.json` do Toolkit e de Subscriptions são fontes de migração, não arquivos de escrita.
    - Seleção de **Subagentes**: persistida por sessão raiz em `$DSH_HOME/plugins/spig-dsh-toolkit/subagent-model-selection.json` (ausência de principal significa **Herdar do chat**). O campo `sessions` v1 mantém seu formato; a tabela opcional `fallbacks` guarda a segunda escolha por raiz no mesmo arquivo.
-   - Configurações do **Thinking Provider**: lidas do namespace `thinking-effort` no serviço `settings` do Host (níveis de raciocínio, compactação, OpenCode e migração). A antiga página de UI `Model capabilities and effort` (`settings.section` `thinking-effort`) e o hook legado `entries/subagent.js` foram removidos; o seletor de subagentes passou para **Settings → Seleção de subagentes**.
+   - Configurações do **Model Picker**: lidas do namespace `thinking-effort` no serviço `settings` do Host (níveis de raciocínio, compactação, OpenCode e migração). A antiga página de UI `Model capabilities and effort` (`settings.section` `thinking-effort`) e o hook legado `entries/subagent.js` foram removidos; o seletor de subagentes passou para **Settings → Seleção de subagentes**.
 4. **Prevenção de conflitos**: Antes de montar um componente, `detectLegacyConflict` verifica se o plugin standalone equivalente (`spig-dsh-subscriptions` ou `spig-dsh-thinking-provider`) está ativo no perfil. Em caso de conflito, o componente do Toolkit não é montado de forma duplicada e exibe um aviso claro na tela de configurações.
 
 ### Lista única em Plugins → Installed
@@ -170,7 +170,7 @@ Divergências intencionais mantidas com comentário `TOOLKIT DIVERGENCE`:
   `subagent`, `migration`, `composer`) deriva da entrada `spig-dsh-toolkit`.
   Sem isso, o cliente marcaria tudo como `"off"` e pularia o registro da
   slidebar de reasoning (`conversation.input.model`) e do painel de
-  configurações do Thinking Provider.
+  configurações do componente Model Picker.
 - Fail-fast em espera longa de cota (`components/subscriptions/lib/index.js` +
   `components/subscriptions/lib/providers/rate-limit.js`):
   `DEFAULT_RATE_LIMIT_MAX_WAIT_MS` reduzido de 6 h para 2 min. A política de

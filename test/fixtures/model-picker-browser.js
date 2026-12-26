@@ -134,7 +134,7 @@
   assert(writes.filter(w=>w.method==='spig-compaction.set').every(w=>w.payload.value.scope==='antigravity' && w.payload.value.useAntigravity===true),'compaction lost its non-default scope');
   assert(writes.length===5 && !unexpected.length && catalog.current===chat && chat.reasoningEffort==='low','composer change or implicit write: '+unexpected);
   const thinking=tabOf('thinking-provider');
-  assert(thinking?.label==='Thinking Provider','missing Thinking Provider tab');
+  assert(thinking?.label==='Model Picker','missing Model Picker tab');
   root.render(h(thinking.component,thinking.inject()));
   const main=document.querySelector('main');
   await wait(()=>main.textContent.includes('Use this provider order'),'Thinking tab mounted');
