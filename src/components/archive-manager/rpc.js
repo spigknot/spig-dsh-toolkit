@@ -56,15 +56,7 @@ function readEnvelope(body) {
   return { rpcId: body.rpcId, method: body.method, payload: body.payload ?? {} };
 }
 
-function admittedOwner(connection, request) {
-  try {
-    const admission = connection.admit(request);
-    return admission?.peer === connection.browserPeer
-      && admission?.peer?.principal?.kind === 'owner';
-  } catch {
-    return false;
-  }
-}
+import { admittedBrowserOwner as admittedOwner } from '../../core/browser-owner.js';
 
 const isNonEmptyString = (v) => typeof v === 'string' && v.length > 0;
 const isLimit = (v, max) => v === undefined || (Number.isSafeInteger(v) && v >= 1 && v <= max);

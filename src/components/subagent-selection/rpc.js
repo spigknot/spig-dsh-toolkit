@@ -1,3 +1,4 @@
+import { admittedBrowserOwner } from '../../core/browser-owner.js';
 import { normalizeSelection } from "./store.js";
 
 const GET = "spig-subagent.get";
@@ -52,8 +53,7 @@ export function registerSubagentSelectionRpc(ctx, connection, { view, change, sw
         const rpcId = typeof body?.rpcId === "string" ? body.rpcId : "invalid-request";
         // Exact Fetch already excludes non-owners. Re-admit its existing headers
         // because the handler does not receive the Peer: API credentials are not UI authority.
-        const admission = connection.admit(request);
-        if (admission.peer?.principal.kind !== "owner" || admission.peer !== connection.browserPeer) {
+        if (!admittedBrowserOwner(connection, request)) {
           return reply(rpcId, failure("forbidden", "Only the authenticated browser owner can use subagent model selection."));
         }
         const payload = body?.payload;

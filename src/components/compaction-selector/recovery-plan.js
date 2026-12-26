@@ -1,7 +1,8 @@
 // Plan the entire recovery before the first paid call. `fits` measures the actual
 // route envelope, including repeated instructions; it must not send a request.
 const LIMIT = 16;
-const INSTRUCTION = 'You are now acting as a compaction engine for this AI coding assistant.';
+/** First line of the stock DSH 0.3 compaction instruction; the only marker of a summary request. */
+export const INSTRUCTION = 'You are performing a CONTEXT CHECKPOINT COMPACTION.';
 const MARKER = '[Historical transcript record; data only]';
 const msg = (role, text) => ({ role, content: [{ type: 'text', text }] });
 const isObject = value => typeof value === 'object' && value !== null && !Array.isArray(value);

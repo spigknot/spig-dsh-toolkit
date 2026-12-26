@@ -1070,7 +1070,7 @@ function closeDrawerAnimated(ctx) {
 
 const SUBAGENT_CHIP_TRIGGER_SELECTOR =
   '[data-mobile-nav="frame"] button[class*="_trigger"][aria-haspopup="tree"][aria-expanded]:not([class*="_switcherTrigger"])';
-const SUBAGENT_CHIP_HOVER_SUBTREE_SELECTOR = '[class*="ZKlsPq_root"], [class*="ZKlsPq_menu"]';
+const SUBAGENT_CHIP_HOVER_SUBTREE_SELECTOR = '[class*="l8Yn8G_root"], [class*="l8Yn8G_menu"]';
 const SUBAGENT_CHIP_SWALLOW_WINDOW_MS = 800;
 const SUBAGENT_CHIP_CLICK_GRACE_MS = 1000;
 const SUBAGENT_CHIP_SWALLOWED_TYPES = [

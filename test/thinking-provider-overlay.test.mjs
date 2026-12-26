@@ -28,7 +28,7 @@ test('Thinking tab uses catalogue labels, supports A–Z and manual moves, and d
   const cleanups = [];
   const locale = {register: () => () => {}, bind: () => key => key};
   const groups = [{id: 'a', name: 'Zulu'}, {id:'b',name:'Beta'}, {id:'c',name:'Alpha'}];
-  const ctx = {inject() {}, get: key => key === 'locale' ? locale : {modelCatalog: async () => ({ok:true, value:{groups}})},
+  const ctx = {inject() {}, get: key => key === 'locale' ? locale : {catalog: async () => ({ok:true, value:{groups}})},
     effect(fn) { const off = fn(); if (off) cleanups.push(off); }};
   try {
     mod.apply(ctx, {providerOrder: {}, registerSettingsTab(entry) {tab = entry; return () => {tab = null;};}});

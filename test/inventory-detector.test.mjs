@@ -140,7 +140,7 @@ test('conflict: proven legacy wins over unknown inventory; unknown without proof
 
 test('conflict: legacy proven in the live Cordis registry is a conflict even when inventory is unknown', () => {
   const registry = new Map([[{ name: 'dsh-web-mobile' }, { disposed: false, runtime: { name: 'dsh-web-mobile' } }]]);
-  const ctx = { root: { registry } };
+  const ctx = { [Symbol.for('cordis.root')]: { registry } };
   const result = detectLegacyConflict(ctx, mobileLike, { status: 'unknown', reason: 'error', names: [], message: 'boom' });
   assert.equal(result.hasConflict, true);
   assert.deepEqual(result.conflictingPlugins, ['dsh-web-mobile']);

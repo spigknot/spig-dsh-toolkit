@@ -2482,7 +2482,7 @@ function createArchiveManagerClient(require) {
     // Publish hidden-session visibility via the neutral per-context registry
     // so sibling surfaces (such as Global Search) exclude folders/Trash without
     // coupling directly to Archive Manager (BUG-17 / BUG-18).
-    const visHost = (ctx && ctx.root) ? ctx.root : ctx;
+    const visHost = ctx?.[Symbol.for('cordis.root')] ?? ctx;
     let visReg = null;
     const visProvider = { getHiddenSnapshot: snapshot, subscribe };
     if (visHost && typeof visHost === 'object') {

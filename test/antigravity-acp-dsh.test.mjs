@@ -15,8 +15,8 @@ import { AGY_TEXT_LIMITS } from '../components/subscriptions/lib/antigravity-bud
 import { answerChunks } from '../components/subscriptions/lib/antigravity-tool-bridge.js';
 
 const packages = [
-	'llm', 'agent', 'tools', 'system-prompt', 'session-projection', 'session', 'token-meter',
-	'tool-executor-native', 'agent-loop', 'compaction-basic'
+	'llm', 'agent', 'tools', 'system-prompt', 'session-projection', 'session-store', 'session-data-persisted', 'token-meter',
+	'tool-registry-native', 'agent-loop', 'compaction-basic'
 ];
 const { executable, requireDsh, skip } = dshIntegrationRuntime(['@deepseek-ai/cordis', ...packages.map(name => `@deepseek-ai/dsh-${name}`)]);
 const dsh = (name) => requireDsh(`@deepseek-ai/dsh-${name}`);
@@ -58,7 +58,7 @@ async function fixture(t, { recovery = false, initial = { provider: 'antigravity
 			child.stdin.on('end', () => {
 				const [{ text }] = JSON.parse(Buffer.concat(buffers).toString('utf8')).message.content;
 				cli.push(text);
-				const response = text.includes('acting as a compaction engine')
+				const response = text.includes('CONTEXT CHECKPOINT COMPACTION')
 					? `## Primary Request and Intent\n- ${factsIn(text).join(' ')}`
 					: `CLI: ${lastLine(text)}`;
 				child.stdout.end(`${JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response } })}\n`);
@@ -634,7 +634,7 @@ if (executable) {
 		assert.equal(f.acp.length, 2, 'the native summary must not enter the ACP trajectory');
 		assert.deepEqual(f.fallback.map(call => call.purpose), ['compaction']);
 		assert.equal(f.cli.length, 1);
-		assert.match(f.cli[0], /acting as a compaction engine/u);
+		assert.match(f.cli[0], /CONTEXT CHECKPOINT COMPACTION/u);
 		const checkpoint = f.messages().find(message => message.source?.kind === 'compact-checkpoint');
 		assert.ok(messageText(checkpoint)?.includes(fact));
 		assert.ok(!f.messages().some(message => messageText(message)?.includes('RAW=retired-history')));

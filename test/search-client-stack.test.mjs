@@ -24,8 +24,8 @@ const BUNDLE_ASAR_PATH = 'node_modules/@deepseek-ai/dsh-client-ui-workspace/lib/
 const TSX_ASAR_PATH = 'node_modules/@deepseek-ai/dsh-client-ui-workspace/src/client/rows/WorkspaceBrowser.tsx';
 
 const PIN = {
-  bundleSha256: '9695de66609c6fbe0857da1d1b4b7456a543b962bf1c19ab210ec5ef688cf9c7',
-  tsxSha256: 'f619ef0684f57551e8b31c19c7b32a3ec239adcde19105f2103ff8d6dd12d003',
+  bundleSha256: 'b8a77e44b833d2d5893201fdef8ffb3b210eb227032f72b946c3fd86eb466227',
+  tsxSha256: 'f5f2a8dec1b759d785503054d2a51fbbb8fdf2f5899c27b99838feeb0d516f2e',
 };
 const REACT_PIN = { react: '19.2.7', 'react-dom': '19.2.7', scheduler: '0.27.0' };
 const REACT_PIN_DIR = process.env.SPIG_REACT_PIN_DIR

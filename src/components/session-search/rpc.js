@@ -54,16 +54,7 @@ function validateGlobalPayload(payload) {
   return null;
 }
 
-/** Exact Fetch admits only the browser owner; API credentials are not UI authority. */
-function admittedOwner(connection, request) {
-  try {
-    const admission = connection.admit(request);
-    return admission?.peer === connection.browserPeer
-      && admission?.peer?.principal?.kind === 'owner';
-  } catch {
-    return false;
-  }
-}
+import { admittedBrowserOwner as admittedOwner } from '../../core/browser-owner.js';
 
 /**
  * Register the two scan routes.

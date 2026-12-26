@@ -9,7 +9,7 @@ import {
 } from '../src/components/compaction-selector/routing.js';
 import { estimateMessageBytes, MAX_AGY_PROMPT_BYTES } from '../components/subscriptions/lib/antigravity-cli-local.js';
 
-const INSTRUCTION = 'You are now acting as a compaction engine for this AI coding assistant. Condense.';
+const INSTRUCTION = 'You are performing a CONTEXT CHECKPOINT COMPACTION. Condense.';
 const textMsg = (role, text) => ({ role, content: [{ type: 'text', text }] });
 const stockMessages = (regionSizes, meterScale = 4) => {
 	const region = regionSizes.map((chars, i) => textMsg('assistant', `r${i}-` + 'x'.repeat(Math.max(0, chars - 4))));

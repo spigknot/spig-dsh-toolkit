@@ -509,7 +509,7 @@ test("BUG-09: an aborted switch validation settles and does not poison the switc
     agents: { get: (id) => (id === "child-1" ? child : undefined) },
     sessionQuery: {
       listSessions: async () => [{ header }],
-      inspectSession: async () => OLD,
+      observeSession: async () => ({ projections: { values: { modelSelection: { lastUsed: OLD } } }, [Symbol.dispose]() {} }),
     },
     workspaceRegistry: { archivedSessionIds: [] },
     sessionProjections: { snapshot: () => ({ values: { modelSelection: {} } }) },

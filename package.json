@@ -1,6 +1,6 @@
 {
   "name": "spig-dsh-toolkit",
-  "version": "2.4.0-rc.2",
+  "version": "2.5.0-rc.1",
   "description": "Nine independently switchable components for subscriptions, thinking, session search, subagent selection, general settings, archive management, compaction routing, mobile UI, and live dictation.",
   "license": "MIT",
   "repository": {
@@ -9,8 +9,8 @@
   },
   "type": "module",
   "engines": {
-    "node": ">=22.15.0",
-    "dsh": "0.2.2-rc.5"
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": "0.3.0-rc.5"
   },
   "icon": "./icon.svg",
   "main": "./lib/index.js",
@@ -63,10 +63,10 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1 || ^4.0.6-alpha.1",
-    "@deepseek-ai/dsh-attachment": ">=0.2.0-rc.2 || >=0.2.1-0 || >=0.2.2-0",
-    "@deepseek-ai/dsh-home-paths": ">=0.2.0-rc.2 || >=0.2.1-0 || >=0.2.2-0",
-    "@deepseek-ai/dsh-llm": ">=0.2.0-rc.2 || >=0.2.1-0 || >=0.2.2-0",
-    "@deepseek-ai/dsh-tools": ">=0.2.0-rc.2 || >=0.2.1-0 || >=0.2.2-0",
-    "@deepseek-ai/dsh-web": ">=0.2.0-rc.2 || >=0.2.1-0 || >=0.2.2-0"
+    "@deepseek-ai/dsh-attachment": ">=0.2.0-rc.2 || >=0.2.1-0 || >=0.2.2-0 || >=0.3.0-0",
+    "@deepseek-ai/dsh-home-paths": ">=0.2.0-rc.2 || >=0.2.1-0 || >=0.2.2-0 || >=0.3.0-0",
+    "@deepseek-ai/dsh-llm": ">=0.2.0-rc.2 || >=0.2.1-0 || >=0.2.2-0 || >=0.3.0-0",
+    "@deepseek-ai/dsh-tools": ">=0.2.0-rc.2 || >=0.2.1-0 || >=0.2.2-0 || >=0.3.0-0",
+    "@deepseek-ai/dsh-web": ">=0.2.0-rc.2 || >=0.2.1-0 || >=0.2.2-0 || >=0.3.0-0"
   }
 }

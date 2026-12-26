@@ -10,7 +10,7 @@ import { IDLE_MAX_DAYS, IDLE_MIN_DAYS, filterIdleCandidates, isIdleCandidate } f
 import { openAuthorizedWorkspaceFolder } from './explorer.js';
 import { createPhysicalDeleter, isSessionTranscriptUnavailable } from './physical-delete.js';
 import { createOrphanManager } from './orphans.js';
-import { createCacheRebuilder } from './cache-rebuild.js';
+import { adaptProjectionCache, createCacheRebuilder } from './cache-rebuild.js';
 import { installSessionLifecycle } from './session-lifecycle.js';
 import { moveSessionToWorkspace } from './session-move.js';
 import { registerArchiveManagerRpc } from './rpc.js';
@@ -911,7 +911,8 @@ export async function installArchiveManager(ctx, overrides = {}) {
 
   const sessionPersistence = overrides.sessionPersistence ?? ctx.get?.('sessionPersistence') ?? null;
   const sessionProjections = overrides.sessionProjections ?? ctx.get?.('sessionProjections') ?? null;
-  const sessionProjectionCache = overrides.sessionProjectionCache ?? ctx.get?.('sessionProjectionCache') ?? null;
+  const sessionProjectionCache = overrides.sessionProjectionCache
+    ?? adaptProjectionCache(ctx.get?.('sessionProjectionCache') ?? null, ctx.get?.('sessionData'));
   const sessionsService = overrides.sessionsService ?? ctx.get?.('sessions') ?? null;
   const agentsService = overrides.agentsService ?? ctx.get?.('agents') ?? null;
   const sessionController = overrides.sessionController ?? ctx.get?.('sessionController') ?? null;

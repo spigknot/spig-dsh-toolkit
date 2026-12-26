@@ -8,6 +8,7 @@
     MenuSurface: 'div', MenuGroup: 'div', Input: 'input', Tag: 'span', StateDot: 'span', Toast: 'span',
     ...Object.fromEntries(['DataOutline','ChevronDownOutline','ChevronRightOutline','CheckOutline','CloseFill','WarningOutline'].map(id=>['Icon'+id+'Regular','span'])),
   };
+  modules['@deepseek-ai/dsh-client-ui-primitives/client'] = modules['@deepseek-ai/dsh-client-ui-primitives'];
   const groups = [{ id:'p',name:'Provider',models:['alpha','beta'].map(id => ({id,name:id.toUpperCase(),reasoning:{defaultEffort:'low',efforts:['low','high'].map(id=>({id,name:id.toUpperCase()}))}})) }];
   const chat = Object.freeze({provider:'p',model:'beta',reasoningEffort:'low'});
   const catalog = {groups,status:'ready', current:chat, failures:[]};
@@ -37,7 +38,7 @@
     const slots={inject(_name,fn){fn();},register(entry,C){const id=entry.id??entry.key??entry.name; entries.set(id,{entry,C});cleanups.push(()=>entries.delete(id));}};
     const directory={store:{getSnapshot:()=>catalog,subscribe:()=>empty},load:async()=>{},select(){unexpected.push('composer.select');throw Error('composer mutated');}};
     const sessions={useSessions:selector=>selector({byId:{s:{id:'s',retainedBy:{mainView:1}}}})};
-    return {slots,locale, inject(_deps,fn){fn(this);}, get:key=>({locale,connection,modelDirectories:{directoryFor:()=>directory},'remote.session':{modelCatalog:async()=>({ok:true,value:{groups:providerGroups}})},remote:{pluginInventory:{list:async()=>({ok:true,value:{entries:[]}})}},sessions}[key]),on:()=>empty,
+    return {slots,locale, inject(_deps,fn){fn(this);}, get:key=>({locale,connection,modelDirectories:{directoryFor:()=>directory},'remote.session':{modelCatalog:async()=>({ok:true,value:{groups:providerGroups}})},'remote.models':{catalog:async()=>({ok:true,value:{groups:providerGroups}})},remote:{pluginInventory:{list:async()=>({ok:true,value:{entries:[]}})}},sessions}[key]),on:()=>empty,
       effect(fn){const off=fn();if(typeof off==='function')cleanups.push(off);},plugin(def){const own=[];def.apply(ctxFor(own));return {dispose:()=>own.reverse().forEach(fn=>fn())};}};
   };
   const wait=async(fn,label)=>{for(let i=0;i<100;i++){const v=fn();if(v)return v;await new Promise(r=>setTimeout(r,20));} throw Error(label+'; panels: '+document.querySelector('main').innerText.slice(0,650));};

@@ -7,8 +7,8 @@ import test from 'node:test';
 import { dshIntegrationRuntime, runDshIntegrationFile } from '../scripts/strict-integration.mjs';
 import { AddressedPendingStore, changeAddressedModel } from '../src/components/subagent-selection/addressed.js';
 
-const packages = ['llm', 'agent', 'tools', 'system-prompt', 'session-projection', 'session', 'token-meter',
-	'tool-executor-native', 'agent-loop'];
+const packages = ['llm', 'agent', 'tools', 'system-prompt', 'session-projection', 'session-store', 'session-data-persisted', 'token-meter',
+	'tool-registry-native', 'agent-loop'];
 const { executable, requireDsh, skip } = dshIntegrationRuntime(['@deepseek-ai/cordis', ...packages.map(n => `@deepseek-ai/dsh-${n}`)]);
 
 const OLD = { provider: 'fixture', model: 'A' };

@@ -105,6 +105,25 @@ test('non-owner callers are refused without scanning', async () => {
   h.dispose();
 });
 
+test('DSH 0.3: only the actual live peer bound by the browser login gets UI authority', async () => {
+  let entered = 0;
+  const calls = { async scanSessionPage() { entered++; return { items: [], nextCursor: null }; } };
+  const controller = new AbortController();
+  const login = { principal: { kind: 'owner' }, signal: controller.signal,
+    ctx: { get: key => key === 'deviceHub' ? { lookup: peer => peer === login ? { id: 'device', kind: 'phone' } : undefined } : undefined } };
+  const request = envelope(SCAN_SESSION_METHOD, { sessionId: 's', term: 'x' });
+  for (const [peer, accepted] of [[login, true], [{ ...login }, false], [{ ...login, principal: { kind: 'guest' } }, false], [undefined, false], [login, false]]) {
+    if (peer === login && !accepted) controller.abort();
+    const h = harness({ calls, admission: { peer } });
+    try {
+      const body = await h.call(`/api/${SCAN_SESSION_METHOD}`, request);
+      assert.equal(body.json.result.ok, accepted);
+      if (!accepted) assert.equal(body.json.result.error.code, 'search/forbidden');
+    } finally { h.dispose(); }
+  }
+  assert.equal(entered, 1);
+});
+
 test('a non-owner browser peer is refused exactly like a stranger', async () => {
   let entered = 0;
   const calls = { async scanSessionPage() { entered += 1; return { items: [], nextCursor: null }; } };

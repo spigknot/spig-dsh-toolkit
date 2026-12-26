@@ -96,7 +96,7 @@ test("falls back to the exact Host catalogue and the live main-model projection 
   const llmEvents = context({});
   const ctx = context({
     modelDirectories: { directoryFor() { throw new Error("binding was disposed"); } },
-    "remote.session": { async modelCatalog(...args) {
+    "remote.models": { async catalog(...args) {
       assert.deepEqual(args, []);
       calls++;
       return ok({ groups, failures: [], default: childRoute });
@@ -121,7 +121,7 @@ test("falls back to the exact Host catalogue and the live main-model projection 
   stop();
   assert.equal(projection.listeners.size, 0);
 
-  const detached = createCatalogSource(context({ "remote.session": { modelCatalog: async () => ok({ groups, default: mainRoute }) } }), "unbound");
+  const detached = createCatalogSource(context({ "remote.models": { catalog: async () => ok({ groups, default: mainRoute }) } }), "unbound");
   const detach = detached.start();
   await detached.load();
   assert.equal(detached.getSnapshot().groups, groups);

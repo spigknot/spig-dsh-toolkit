@@ -4,8 +4,8 @@ import test from 'node:test';
 import { dshIntegrationRuntime, runDshIntegrationFile } from '../scripts/strict-integration.mjs';
 import { installCompactionRouting } from '../src/components/compaction-selector/routing.js';
 
-const packages = ['llm', 'agent', 'tools', 'system-prompt', 'session-projection', 'session', 'token-meter',
-	'tool-executor-native', 'agent-loop', 'compaction-basic'];
+const packages = ['llm', 'agent', 'tools', 'system-prompt', 'session-projection', 'session-store', 'session-data-persisted', 'token-meter',
+	'tool-registry-native', 'agent-loop', 'compaction-basic'];
 const { executable, requireDsh, skip } = dshIntegrationRuntime(['@deepseek-ai/cordis', ...packages.map(n => `@deepseek-ai/dsh-${n}`)]);
 const facts = Array.from({ length: 900 }, (_, i) => `ID${String(i).padStart(3, '0')}=${(i * 17777).toString(16).padStart(6, '0')}`);
 const seed = facts.map(fact => `Entry ${fact}.`).join('\n');

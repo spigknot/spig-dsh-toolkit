@@ -3,6 +3,7 @@
  * Source reads ALWAYS use the composed ctx.fs; node:fs is used only for the
  * private manifest store under sessionPersistence.config.root/.dsha-file-transfers.
  */
+import { isBrowserOwner } from '../../core/browser-owner.js';
 import { constants } from 'node:fs';
 import { open, mkdir, lstat, readdir, unlink } from 'node:fs/promises';
 import { join, posix, win32 } from 'node:path';
@@ -593,16 +594,10 @@ export class FileTransfers {
     res.end();
   }
 
-  async handle(kind, req, res) {
-    let rejection;
-    try {
-      rejection = this.ctx.connection.requestRejection(req);
-    } catch {
-      rejection = 503;
-    }
-    if (rejection !== undefined) {
-      const status = rejection === 401 || rejection === 403 ? rejection : 503;
-      json(req, res, status, { error: { code: 'access-denied', message: 'authentication required' } });
+  async handle(kind, req, res, peer) {
+    // WebServer 先核验来源和凭据。只认路由收到的 Peer，不对原始请求重复认证。
+    if (!isBrowserOwner(this.ctx.connection, peer)) {
+      json(req, res, 403, { error: { code: 'access-denied', message: 'browser owner required' } });
       return;
     }
     if (typeof this.ctx.waterfall === 'function') {
@@ -689,7 +684,8 @@ export function installFileTransfers(ctx) {
           releases.push(scope.webServer.register({
             kind: 'exact',
             path: BASE + kind,
-            handler: (req, res) => transfers.handle(kind, req, res),
+            auth: 'required',
+            handler: (req, res, peer) => transfers.handle(kind, req, res, peer),
           }));
         }
       } catch (error) {

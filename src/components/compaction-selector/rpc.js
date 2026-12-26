@@ -9,6 +9,7 @@
  * - `notices { sessionId }` -> `{ notices }` (ephemeral, allowlisted only)
  * Envelope: `{ type: 'client-request', rpcId, method, payload }` via POST.
  */
+import { admittedBrowserOwner } from '../../core/browser-owner.js';
 import { COMPACTION_EFFORTS, validateSelection } from "./store.js";
 import { awaitWithAbort } from "../route-attempt.js";
 
@@ -229,13 +230,7 @@ function fetchRouteFor(endpoint, deps, connection) {
       // they carry no prompt or session content, only the user's own choice,
       // the model catalog, and outcome metadata.
       if (endpoint === "set") {
-        let admission;
-        try {
-          admission = connection?.admit?.(request);
-        } catch {
-          admission = undefined;
-        }
-        if (admission?.peer?.principal?.kind !== "owner" || admission.peer !== connection?.browserPeer) {
+        if (!admittedBrowserOwner(connection, request)) {
           return serverResponse(envelope.rpcId, {
             ok: false,
             error: { code: "compaction/forbidden", message: "Only the authenticated browser owner can change the compaction selection.", details: {} },

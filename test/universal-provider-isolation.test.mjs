@@ -320,7 +320,7 @@ async function installRuntime(t, nativeOverrides = {}) {
   const providerObjects = new Map();
   const native = {
     getProvider: (name) => {
-      if (!providerObjects.has(name)) providerObjects.set(name, { name, prepareContinuable() {} });
+      if (!providerObjects.has(name)) providerObjects.set(name, { name, continuable: true });
       return providerObjects.get(name);
     },
     resolveMaxDepth: (value) => value ?? 1,

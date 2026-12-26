@@ -39,7 +39,8 @@ import {
   installFileTransfers,
 } from '../src/components/mobile/file-transfer.js';
 
-function stalledTransfer(transfers = new FileTransfers({ connection: { requestRejection() {} } }), id = 'a'.repeat(48)) {
+const browserPeer = { principal: { kind: 'owner' } };
+function stalledTransfer(transfers = new FileTransfers({ connection: { browserPeer } }), id = 'a'.repeat(48)) {
   const first = Promise.withResolvers();
   const req = Object.assign(new EventEmitter(), { method: 'GET', url: `/?id=${id}`, headers: { range: 'bytes=0-1' } });
   const res = Object.assign(new EventEmitter(), {
@@ -53,7 +54,7 @@ function stalledTransfer(transfers = new FileTransfers({ connection: { requestRe
   transfers.mark = async () => { transfers.isClosed = async () => true; };
   transfers.source = async () => ({});
   transfers.chunks = async function* () { yield Buffer.of(1); yield Buffer.of(2); };
-  const pending = transfers.handle('content', req, res);
+  const pending = transfers.handle('content', req, res, browserPeer);
   return { transfers, res, pending, first: first.promise, id };
 }
 
@@ -65,7 +66,7 @@ it('one release request can interrupt a download when both slots are full', asyn
     const res = Object.assign(new EventEmitter(), {
       writeHead(status) { this.status = status; }, end() { this.writableEnded = true; }, destroy() {},
     });
-    const pending = a.transfers.handle(kind, req, res);
+    const pending = a.transfers.handle(kind, req, res, browserPeer);
     req.emit('data', Buffer.from(JSON.stringify({ id })));
     req.emit('end');
     return pending.then(() => res.status);
@@ -288,7 +289,7 @@ function makeWebServerHarness() {
       res.end(JSON.stringify({ error: 'not-found' }));
       return;
     }
-    await fn(req, res);
+    await fn(req, res, browserPeer);
   };
   return { webServer, handler };
 }
@@ -299,7 +300,7 @@ async function installTransfers({ root, fs }) {
   const ctx = new Context();
   for (const [k, v] of [
     ['webServer', webServer],
-    ['connection', { requestRejection: () => undefined }],
+    ['connection', { browserPeer }],
     ['sessionPersistence', { config: { root }, stat: async () => undefined }],
     ['sandboxPolicy', { workspaceRoot: '/ws' }],
     ['sessions', { get: (id) => (id === 's1' ? { header: { id: 's1', cwd: '/ws' } } : undefined) }],

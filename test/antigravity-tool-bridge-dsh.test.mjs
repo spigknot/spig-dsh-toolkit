@@ -18,7 +18,7 @@ import { dshIntegrationRuntime, runDshIntegrationFile } from '../scripts/strict-
 import { createCliAdapter } from '../components/subscriptions/lib/antigravity-cli-adapter.js';
 import { createAgy } from '../components/subscriptions/lib/antigravity-cli-local.js';
 
-const packages = ['llm', 'agent', 'agent-loop', 'tools', 'system-prompt', 'session-projection', 'session', 'token-meter', 'tool-executor-native'];
+const packages = ['llm', 'agent', 'agent-loop', 'tools', 'system-prompt', 'session-projection', 'session-store', 'session-data-persisted', 'token-meter', 'tool-registry-native'];
 const { executable, requireDsh, skip } = dshIntegrationRuntime(['@deepseek-ai/cordis', ...packages.map(name => `@deepseek-ai/dsh-${name}`)]);
 
 if (executable) {

@@ -8,8 +8,8 @@ import { createCliAdapter } from '../components/subscriptions/lib/antigravity-cl
 import { dshIntegrationRuntime, runDshIntegrationFile } from '../scripts/strict-integration.mjs';
 import { installCompactionRouting, RECOVERY_AGY_MODEL, RECOVERY_AGY_EFFORT } from '../src/components/compaction-selector/routing.js';
 
-const packages = ['llm', 'agent', 'tools', 'system-prompt', 'session-projection', 'session', 'token-meter',
-	'tool-executor-native', 'agent-loop', 'compaction-basic'];
+const packages = ['llm', 'agent', 'tools', 'system-prompt', 'session-projection', 'session-store', 'session-data-persisted', 'token-meter',
+	'tool-registry-native', 'agent-loop', 'compaction-basic'];
 const { executable, requireDsh, skip } = dshIntegrationRuntime(['@deepseek-ai/cordis', ...packages.map(n => `@deepseek-ai/dsh-${n}`)]);
 const FACT = 'FACT=blue.';
 const CURRENT = 'Next: report the saved fact.';

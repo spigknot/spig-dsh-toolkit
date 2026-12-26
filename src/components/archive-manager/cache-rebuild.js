@@ -12,6 +12,37 @@ export function cacheIdentity(header) {
   ]);
 }
 
+/**
+ * DSH 0.3 split the persisted projection cache: `sessionData` decodes stored rows and opens
+ * a log, while the cache only stores checkpoints. Present both behind the two operations
+ * this component needs. Hosts that still own them are returned unchanged.
+ */
+export function adaptProjectionCache(cache, sessionData) {
+  if (!cache || typeof cache.cachedSnapshot === 'function') return cache;
+  if (typeof cache.write !== 'function' || typeof sessionData?.getStatesFromCache !== 'function'
+    || typeof sessionData.open !== 'function') return cache;
+  return {
+    requireTable: () => cache.requireTable(),
+    cachedSnapshot(header, keys) {
+      const decoded = sessionData.getStatesFromCache(header, keys);
+      return decoded && { asOfSeq: decoded.asOfSeq, values: decoded.states };
+    },
+    async coldSnapshot(sessionId) {
+      const data = await sessionData.open(sessionId, { mode: 'read' });
+      // A read appends in-memory closers to an interrupted turn. Never checkpoint past the stored log.
+      if (data.persistedEventCount !== undefined && Number(data.persistedEventCount) !== Number(data.seq)) {
+        throw new Error('The last turn was interrupted. Open the session once before rebuilding its list cache.');
+      }
+      await cache.write({
+        id: sessionId,
+        header: data.header,
+        inheritedEventCount: data.inheritedEventCount,
+        readonlyView: () => data,
+      });
+    },
+  };
+}
+
 function hasUsableCache(cache, header) {
   try {
     const snap = cache.cachedSnapshot?.(header);

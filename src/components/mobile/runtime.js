@@ -57,16 +57,7 @@ function failure(status, code, message) {
   return Response.json({ error: { code, message } }, { status });
 }
 
-function admittedBrowserOwner(connection, request) {
-  if (typeof connection?.admit !== 'function' || connection?.browserPeer === undefined) return true;
-  try {
-    const admission = connection.admit(request);
-    return admission?.peer === connection.browserPeer
-      && admission?.peer?.principal?.kind === 'owner';
-  } catch {
-    return false;
-  }
-}
+import { admittedBrowserOwner } from '../../core/browser-owner.js';
 
 async function deleteRequest(ctx, request) {
   // Browser admission is owned by Connection, not the raw Web server.

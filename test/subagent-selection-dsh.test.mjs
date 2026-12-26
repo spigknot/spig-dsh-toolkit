@@ -10,8 +10,8 @@ import { installSubagentSelection } from '../src/components/subagent-selection/r
 import { SubagentSelectionStore } from '../src/components/subagent-selection/store.js';
 
 const DSH_MODULES = [
-  'session', 'session-projection', 'system-prompt', 'agent', 'llm', 'tools', 'token-meter',
-  'tool-executor-native', 'session-persistence-jsonl', 'fs-local', 'working-directory', 'agent-loop', 'llm-retry',
+  'session-store', 'session-data-persisted', 'session-projection', 'system-prompt', 'agent', 'llm', 'tools', 'token-meter',
+  'tool-registry-native', 'session-persistence-jsonl', 'fs-local', 'working-directory', 'agent-loop', 'llm-retry',
   'subagent', 'subagent-spawn-in-process', 'subagent-fork-in-process',
 ];
 const { executable, requireDsh, skip } = dshIntegrationRuntime([

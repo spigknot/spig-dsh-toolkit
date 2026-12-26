@@ -246,7 +246,7 @@ test('Thinking lists only connected Subscriptions routes even without models, bu
     }}});
     return () => ({...mod, apply(ctx, options) {
       const get = ctx.get;
-      ctx.get = key => key === 'remote.session' ? {modelCatalog: async () => catalogAvailable ? {ok:true, value:{groups}} : {ok:false}} : get(key);
+      ctx.get = key => key === 'remote.models' ? {catalog: async () => catalogAvailable ? {ok:true, value:{groups}} : {ok:false}} : get(key);
       const effect = ctx.effect;
       ctx.effect = (fn, label) => label?.endsWith('settings panel breathing room') ? undefined : effect(fn, label);
       mod.apply(ctx, options);

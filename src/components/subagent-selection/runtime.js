@@ -117,11 +117,12 @@ export function installSubagentSelection(ctx, { store = new SubagentSelectionSto
     spigSubagentRouting: true,
     getProvider: (name) => native.getProvider(name),
     resolveMaxDepth: (value) => native.resolveMaxDepth(value),
+    get maxActiveSubagents() { return native.maxActiveSubagents; },
     async startActivation(spec) {
       lifetime.signal.throwIfAborted();
       if (!LOCAL_BACKENDS.has(spec.provider)) return native.startActivation(spec);
       const provider = native.getProvider(spec.provider);
-      if (!provider?.prepareContinuable) return native.startActivation(spec);
+      if (provider?.continuable !== true) return native.startActivation(spec);
       // §7.3: runtimes without native rootOf() cannot be routed. Forward the
       // original spec to the native service untouched, before any model
       // validation (inference-adjacent) work, instead of breaking delegation.

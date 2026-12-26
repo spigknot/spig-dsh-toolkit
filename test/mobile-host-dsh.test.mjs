@@ -14,7 +14,7 @@ import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { dshIntegrationRuntime, runDshIntegrationFile } from '../scripts/strict-integration.mjs';
 
-const sessionPkg = '@deepseek-ai/dsh-session';
+const sessionPkg = '@deepseek-ai/dsh-session-store';
 const persistencePkg = '@deepseek-ai/dsh-session-persistence-jsonl';
 const { executable, requireDsh, skip } = dshIntegrationRuntime([
   '@deepseek-ai/cordis', sessionPkg, persistencePkg,
@@ -105,6 +105,7 @@ if (executable) {
     ctx.reflect.provide('sandboxPolicy', Object.freeze({ workspaceRoot: home }));
 
     // Real installed DSH session stack.
+    await mount(await loadDshPlugin('@deepseek-ai/dsh-session-data-persisted'));
     const session = await mount(await loadDshPlugin(sessionPkg));
     const persistence = await mount(await loadDshPlugin(persistencePkg), {
       root: join(home, 'sessions'), compression: 'none',

@@ -161,7 +161,7 @@ test("formatNotice renders only outcome metadata as a discreet line", () => {
     formatNotice({ outcome: "primary", reasonCode: "ok", model: "p/m" }),
     "primary · ok · p/m",
   );
-  assert.doesNotMatch(line, /acting as a compaction engine/u);
+  assert.doesNotMatch(line, /CONTEXT CHECKPOINT COMPACTION/u);
 });
 
 test("compactionEndSeq validates the durable accepted end", () => {
@@ -857,7 +857,7 @@ test('compaction edits both model roles locally before Save, preserving scope an
 test('compaction reads rich session catalog without writing to chat or rediscovering providers on save', async () => {
   const calls=[];const groups=[{id:'p',models:[{id:'m',reasoning:{efforts:[{id:'custom'}]}}]}];
   const rpc={async call(_,m,p){calls.push([m,p]);return {ok:true,value:{selection:p?.value??null,providers:[],efforts:[]}};}};
-  const ctx={get:key=>key==='remote.session'?{async modelCatalog(){return {ok:true,value:{groups}};}}:undefined};
+  const ctx={get:key=>key==='remote.models'?{async catalog(){return {ok:true,value:{groups}};}}:undefined};
   const c=loadFactory().createCompactionSelectorController({rpc},ctx);
   assert.deepEqual((await c.refresh()).view.providers,groups);
   assert.deepEqual(calls,[['spig-compaction.get',{includeCatalog:false}]]);

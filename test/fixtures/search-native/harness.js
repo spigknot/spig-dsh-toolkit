@@ -43,6 +43,7 @@
       return undefined;
     },
   });
+  __spigMods['@deepseek-ai/dsh-client-ui-primitives/client'] = __spigMods['@deepseek-ai/dsh-client-ui-primitives'];
   __spigMods['@deepseek-ai/dsh-client-store'] = {
     createSnapshotStore: function (initial) {
       var state = initial;
@@ -149,9 +150,21 @@
     },
     on: function () { return function () {}; },
     effect: function (fn) { try { var off = fn(); if (typeof off === 'function') cleanups.push(off); } catch (e) {} return function () {}; },
-    shortcuts: { catalog: [] },
-    contextMenus: { active: null },
-    remoteAccess: { source: function () { return function () {}; } },
+    shortcuts: { catalog: [], register: function () { return function () {}; } },
+    contextMenus: { active: null, register: function () { return function () {}; }, opener: snapshotStore(null) },
+    layout: {
+      panelInfo: snapshotStore({ activePanelId: null }),
+      beginNavigation: function () { return new AbortController().signal; },
+      selectPanel: function () {},
+    },
+    uiSession: {
+      sessionStatus: Object.assign(snapshotStore({}), { mark: function () { return Promise.resolve(); } }),
+    },
+    remoteAccess: {
+      source: function () {
+        return { getSnapshot: function () { return false; }, subscribe: function () { return function () {}; } };
+      },
+    },
     logger: { warn: function () {}, info: function () {}, error: function () {} },
   };
 
@@ -207,7 +220,7 @@
     // 1. Mount the REAL WorkspaceBrowser.
     var factory = window.__spigEntry.factory;
     var bundleExports = factory(require);
-    bundleExports.apply(fakeCtx);
+    bundleExports.apply(fakeCtx, { recentViewLimit: snapshotStore(10) });
     if (!capturedSidebar) throw new Error('sidebar.workspaces was not registered by the real bundle');
     var dict = capturedLocales.workspace || { en: {} };
     var t = function (k) { return (dict.en && dict.en[k] !== undefined) ? dict.en[k] : k; };
@@ -242,6 +255,7 @@
       renderSlot: function () { return null; },
       renderFactorySlot: function () { return null; },
       useContextMenuTarget: function () { return null; },
+      useContextMenuOpener: function (sel) { return sel(null); },
       useContextMenu: function () { return { getTriggerProps: function () { return {}; } }; },
     };
     var props = Object.assign({}, shellHooks, injected);
@@ -267,7 +281,7 @@
         if (name === 'workspaces') return workspacesFake;
         return undefined;
       },
-      root: { get: function () { return undefined; } },
+      [Symbol.for('cordis.root')]: { get: function () { return undefined; } },
     };
     var pluginT = function (pt, en) { return en; };
     var stopPlugin = createSearchGlobal(pluginCtx, {

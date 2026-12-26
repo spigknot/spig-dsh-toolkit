@@ -1600,7 +1600,7 @@ function asModelDirectories(value) {
 * @returns Whether the session Remote generation is installed.
 */
 function hasSessionRemote(context) {
-	return hasMethods(context.get("remote.session"), ["modelCatalog"]);
+	return hasMethods(context.get("remote.models"), ["catalog"]);
 }
 /**
 * Build the exact Cordis dependencies for the official model-directory
@@ -1617,7 +1617,8 @@ function modelDirectoryCompatibility(context) {
 			"modelDirectories",
 			"sessions",
 			"remote",
-			"remote.session"
+			"remote.session",
+			"remote.models"
 		]
 	} : {
 		generation: "connection",
@@ -12025,7 +12026,7 @@ function apply$1(context, switches, selectAddressed, providerOrder) {
 	};
 	registerWhenReady();
 	context.on("internal/service", (serviceName) => {
-		if (serviceName === "modelDirectories" || serviceName === "remote.session") registerWhenReady();
+		if (serviceName === "modelDirectories" || serviceName === "remote.models") registerWhenReady();
 	});
 }
 //#endregion
@@ -12140,7 +12141,7 @@ function mountProviderOrder(context, registerSettingsTab, providerOrder) {
 	const loadProviders = async () => {
 		const loadRoutes = providerOrder.getSubscriptionRoutes?.();
 		const [models, subscriptions] = await Promise.allSettled([
-			Promise.resolve().then(() => context.get('remote.session')?.modelCatalog?.()),
+			Promise.resolve().then(() => context.get('remote.models')?.catalog?.()),
 			loadRoutes?.() ?? []
 		]);
 		const result = models.value;

@@ -27,8 +27,8 @@ import { installCompactionRouting, RECOVERY_MAX_CALLS, RECOVERY_PRESSURE_BYTES }
 import { apply as installPressure } from '../components/thinking-provider/lib/entries/compaction.js';
 import { buildPrompt, finalPrompt, MAX_AGY_PROMPT_BYTES } from '../components/subscriptions/lib/antigravity-cli-local.js';
 
-const packages = ['llm', 'agent', 'tools', 'system-prompt', 'session-projection', 'session', 'token-meter',
-	'tool-executor-native', 'agent-loop', 'compaction-basic'];
+const packages = ['llm', 'agent', 'tools', 'system-prompt', 'session-projection', 'session-store', 'session-data-persisted', 'token-meter',
+	'tool-registry-native', 'agent-loop', 'compaction-basic'];
 const { executable, requireDsh, skip } = dshIntegrationRuntime(['@deepseek-ai/cordis', ...packages.map(n => `@deepseek-ai/dsh-${n}`)]);
 
 const NEON = 'gemini-4-neon';
@@ -54,7 +54,7 @@ const renderedBytes = (messages, system) => {
 	// for measurement only (never stored or dispatched).
 	const probe = messages.at(-1)?.role === 'user' ? [] : [{
 		role: 'user',
-		content: [{ type: 'text', text: 'You are now acting as a compaction engine for this AI coding assistant.' }],
+		content: [{ type: 'text', text: 'You are performing a CONTEXT CHECKPOINT COMPACTION.' }],
 	}];
 	return Buffer.byteLength(finalPrompt(buildPrompt({ messages: [...messages, ...probe], system }, undefined), true, undefined), 'utf8');
 };
@@ -290,6 +290,13 @@ function assertTailPreserved(session, beforeNodes, firstSeq = 0) {
 	assert.deepEqual(session.surface.nodes.slice(-tail.length), tail, 'verbatim tail seqs must survive in order');
 }
 
+/** DSH 0.3 compacts for a model switch in the pre-step hook, inside the open turn. */
+function switchTo(ctx, agent, { provider, model }, signal) {
+	const turn = agent.session.snapshotEvents(0).findLast(e => e.type === 'turn/start').data.turn;
+	return ctx.waterfall('agent/pre-step', { agent, signal, turn, step: 1, messages: [], modelSelection: { provider, model } },
+		async () => ({ kind: 'enter', messages: [] }));
+}
+
 if (executable) {
 	test('agy regional compaction (installed DSH ASAR)', () => runDshIntegrationFile(executable, import.meta.url, 180_000));
 } else {
@@ -301,10 +308,8 @@ if (executable) {
 			const beforeNodes = [...agent.session.surface.nodes];
 			const callsBefore = fx.calls.length;
 			const target = { ...ASTRA, maxTokens: 8_192 };
-			const config = await withOpenTurn(agent.session, () => ctx.waterfall('agent/request',
-				{ agent, signal: new AbortController().signal }, async () => ({ ...target })));
-			assert.equal(config.provider, ASTRA.provider);
-			assert.equal(config.model, ASTRA.model, 'switch gate must admit the Astra target');
+			const decision = await withOpenTurn(agent.session, () => switchTo(ctx, agent, target, new AbortController().signal));
+			assert.equal(decision.kind, 'enter', 'switch gate must admit the Astra target');
 			const dispatches = assertRegionalLimits(fx, { from: callsBefore });
 			assert.ok(dispatches.filter(isExternal).length >= 2,
 				'the oversized span must be regionalized into multiple external dispatches');
@@ -386,8 +391,7 @@ if (executable) {
 			const beforeNodes = [...agent.session.surface.nodes];
 			const target = { ...ASTRA, maxTokens: 8_192 };
 			await assert.rejects(
-				withOpenTurn(agent.session, () => ctx.waterfall('agent/request',
-					{ agent, signal: new AbortController().signal }, async () => ({ ...target }))),
+				withOpenTurn(agent.session, () => switchTo(ctx, agent, target, new AbortController().signal)),
 				error => error?.code === 'MODEL_SWITCH_COMPACTION_FAILED');
 			assert.equal(fx.calls.filter(c => c.purpose === 'compaction' && isExternal(c)).length, 0,
 				'opt-out must never dispatch to an external summarizer');
@@ -493,8 +497,7 @@ if (executable) {
 			const agent = { session, options: { provider: 'antigravity', model: NEON } };
 			const beforeNodes = [...session.surface.nodes];
 			const target = { ...ASTRA, maxTokens: 8_192 };
-			const config = await fx.ctx.waterfall('agent/request',
-				{ agent, signal: new AbortController().signal }, async () => ({ ...target }));
+			const config = await fx.switchTo(ctx, agent, target, new AbortController().signal);
 			assert.equal(config.model, ASTRA.model, 'replay switch gate must admit Astra');
 			assert.equal(config.provider, ASTRA.provider);
 			assertRegionalLimits(fx);

@@ -8,7 +8,7 @@ import { dshIntegrationRuntime, runDshIntegrationFile } from '../scripts/strict-
 
 const packages = [
   'llm', 'agent', 'agent-loop', 'tools', 'system-prompt', 'session-projection',
-  'session', 'token-meter', 'tool-executor-native', 'compaction-basic',
+  'session-store', 'session-data-persisted', 'token-meter', 'tool-registry-native', 'compaction-basic',
 ];
 const { executable, requireDsh, skip } = dshIntegrationRuntime([
   '@deepseek-ai/cordis', ...packages.map((name) => `@deepseek-ai/dsh-${name}`),

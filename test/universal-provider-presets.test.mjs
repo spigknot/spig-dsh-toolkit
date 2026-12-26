@@ -4,10 +4,10 @@
  *
  * The overlay generator must mechanically prove, before anything is applied,
  * that only the native delegation rows move into the isolated routing group
- * and every other row — notably `tool-office` where rc.5 ships it — survives
+ * and every other row — notably `tool-document` where rc.5 ships it — survives
  * byte-semantically identical and outside that group. The shipped rc.5
  * `subagent-presets.patch.yml` is locked as-is (regenerating or trimming
- * `tool-office` to make an older runtime boot is explicitly out of scope).
+ * `tool-document` to make an older runtime boot is explicitly out of scope).
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -20,13 +20,13 @@ const parsed = (source) => parseDocument(source, { customTags: tags }).toJS();
 const load = () => import('../scripts/subagent-presets.mjs');
 
 function sourceFor(preset) {
-  // Mirrors the rc.5 shape: tool-office is a top-level plugin row (absent
+  // Mirrors the rc.5 shape: tool-document is a top-level plugin row (absent
   // only from the minimal cordis composition), delegation children are the
   // control tool, the two delegators, the workflow engine and its tool.
   const office = preset === 'cordis'
     ? ''
-    : `          - id: tool-office
-            name: '@deepseek-ai/dsh-tool-office'
+    : `          - id: tool-document
+            name: '@deepseek-ai/dsh-tool-document'
             config: { enabled: true }
 `;
   return `- insert:
@@ -78,22 +78,22 @@ test('generator covers exactly the three rc.5 presets', async () => {
 test('preset overlay is hard-pinned to engines.dsh: wrong version refused with no lock/install involved', async () => {
   const { assertPinnedPresetVersion } = await load();
   assert.equal(typeof assertPinnedPresetVersion, 'function', 'Toolkit must expose the version pin gate');
-  assert.equal(assertPinnedPresetVersion('0.2.2-rc.5', '0.2.2-rc.5'), true);
-  assert.throws(() => assertPinnedPresetVersion('0.2.1-rc.1', '0.2.2-rc.5'), /0\.2\.1-rc\.1/);
-  assert.throws(() => assertPinnedPresetVersion('0.2.1-rc.1', '0.2.2-rc.5'), /0\.2\.2-rc\.5/);
-  assert.throws(() => assertPinnedPresetVersion('0.2.2-rc.5', ''), /engines\.dsh/);
-  assert.throws(() => assertPinnedPresetVersion('0.2.2-rc.5', undefined), /engines\.dsh/);
+  assert.equal(assertPinnedPresetVersion('0.3.0-rc.5', '0.3.0-rc.5'), true);
+  assert.throws(() => assertPinnedPresetVersion('0.2.1-rc.1', '0.3.0-rc.5'), /0\.2\.1-rc\.1/);
+  assert.throws(() => assertPinnedPresetVersion('0.2.1-rc.1', '0.3.0-rc.5'), /0\.3\.0-rc\.5/);
+  assert.throws(() => assertPinnedPresetVersion('0.3.0-rc.5', ''), /engines\.dsh/);
+  assert.throws(() => assertPinnedPresetVersion('0.3.0-rc.5', undefined), /engines\.dsh/);
   // run()'s source of truth is package.json engines.dsh (set by the lead to
   // the exact pinned string); the script must read it from there.
   const script = readFileSync(new URL('../scripts/subagent-presets.mjs', import.meta.url), 'utf8');
   assert.match(script, /engines\?\.dsh/, 'run() reads the pin from package.json engines.dsh');
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.engines?.dsh, '0.2.2-rc.5', 'pin source carries the exact approved string (lead-owned)');
+  assert.equal(pkg.engines?.dsh, '0.3.0-rc.5', 'pin source carries the exact approved string (lead-owned)');
   assert.equal(assertPinnedPresetVersion(pkg.engines.dsh, pkg.engines.dsh), true);
 });
 
 for (const preset of ['standard', 'ptc', 'cordis']) {
-  test(`rc.5 ${preset}: only delegation rows move; every other row (incl. tool-office) is preserved`, async () => {
+  test(`0.3 ${preset}: only delegation rows move; every other row (incl. tool-document) is preserved`, async () => {
     const { adaptPreset } = await load();
     assert.equal(typeof adaptPreset, 'function');
     const source = sourceFor(preset);
@@ -145,22 +145,22 @@ for (const preset of ['standard', 'ptc', 'cordis']) {
     }
     assert.deepEqual(out.routing.isolate, { subagents: true });
 
-    const officeOriginal = orig.plugins.find((row) => row.id === 'tool-office');
-    const officeAdapted = out.plugins.find((row) => row.id === 'tool-office');
+    const officeOriginal = orig.plugins.find((row) => row.id === 'tool-document');
+    const officeAdapted = out.plugins.find((row) => row.id === 'tool-document');
     if (officeOriginal) {
-      assert.deepEqual(officeAdapted, officeOriginal, 'tool-office survives adaptation untouched');
+      assert.deepEqual(officeAdapted, officeOriginal, 'tool-document survives adaptation untouched');
       assert.equal(
-        out.routing.config.find((row) => row.id === 'tool-office'),
+        out.routing.config.find((row) => row.id === 'tool-document'),
         undefined,
-        'tool-office is never pulled into the routing group',
+        'tool-document is never pulled into the routing group',
       );
     } else {
-      assert.equal(officeAdapted, undefined, 'no tool-office is invented where upstream has none');
+      assert.equal(officeAdapted, undefined, 'no tool-document is invented where upstream has none');
     }
   });
 }
 
-test('verifyAdaptedPreset refuses an overlay that drops tool-office (pre-load gate)', async () => {
+test('verifyAdaptedPreset refuses an overlay that drops tool-document (pre-load gate)', async () => {
   const { adaptPreset, verifyAdaptedPreset } = await load();
   assert.equal(typeof verifyAdaptedPreset, 'function', 'Toolkit must expose the mechanical pre-load proof');
   const source = sourceFor('standard');
@@ -169,8 +169,8 @@ test('verifyAdaptedPreset refuses an overlay that drops tool-office (pre-load ga
 
   const tampered = parsed(adapted);
   const declaration = tampered[0].insert ? tampered[0].insert[0] : tampered[0];
-  declaration.config.plugins = declaration.config.plugins.filter((row) => row.id !== 'tool-office');
-  assert.throws(() => verifyAdaptedPreset(source, stringify(tampered), 'standard'), /tool-office/);
+  declaration.config.plugins = declaration.config.plugins.filter((row) => row.id !== 'tool-document');
+  assert.throws(() => verifyAdaptedPreset(source, stringify(tampered), 'standard'), /tool-document/);
 });
 
 test('verifyAdaptedPreset refuses rewired delegators and touched non-delegation rows', async () => {
@@ -201,7 +201,7 @@ test('an rc.1-shaped preset (pre-workflow contract) is refused pre-load, with no
   assert.throws(() => adaptPreset(rc1Shaped, 'standard'), /workflow/);
 });
 
-test('shipped rc.5 patch keeps tool-office (standard/ptc) and moves only delegation rows', () => {
+test('shipped 0.3 patch keeps tool-document (standard/ptc) and moves only delegation rows', () => {
   const patch = parsed(readFileSync(new URL('../subagent-presets.patch.yml', import.meta.url), 'utf8'));
   assert.deepEqual(patch.map((row) => row.id), ['preset-standard', 'preset-ptc', 'preset-cordis']);
   for (const declaration of patch) {
@@ -213,12 +213,12 @@ test('shipped rc.5 patch keeps tool-office (standard/ptc) and moves only delegat
       ['spig-subagent-routing-bridge', 'tool-subagent', 'tool-subagent-fork', 'workflow-ptc'],
       `${preset}: routing group holds bridge + native delegators only`,
     );
-    const offices = declaration.config.plugins.filter((row) => row.id === 'tool-office');
-    assert.equal(offices.length, preset === 'cordis' ? 0 : 1, `${preset}: tool-office count preserved`);
+    const offices = declaration.config.plugins.filter((row) => row.id === 'tool-document');
+    assert.equal(offices.length, preset === 'cordis' ? 0 : 1, `${preset}: tool-document count preserved`);
     assert.equal(
-      routing.config.find((row) => row.id === 'tool-office'),
+      routing.config.find((row) => row.id === 'tool-document'),
       undefined,
-      `${preset}: tool-office was not removed into the routing group`,
+      `${preset}: tool-document was not removed into the routing group`,
     );
     for (const id of ['tool-subagent', 'tool-subagent-fork', 'workflow-ptc']) {
       assert.equal(delegation.config.find((row) => row.id === id), undefined, `${preset}: ${id} moved exactly once`);

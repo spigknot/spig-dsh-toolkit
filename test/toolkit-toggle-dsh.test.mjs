@@ -8,7 +8,7 @@ import { dshIntegrationRuntime, runDshIntegrationFile } from '../scripts/strict-
 
 const sqlite = '@deepseek-ai/dsh-session-query-sqlite';
 const queryPkg = '@deepseek-ai/dsh-session-query';
-const { executable, requireDsh, skip } = dshIntegrationRuntime(['@deepseek-ai/cordis', '@deepseek-ai/dsh-session', '@deepseek-ai/dsh-llm', sqlite, queryPkg, '@deepseek-ai/dsh-client-connection']);
+const { executable, requireDsh, skip } = dshIntegrationRuntime(['@deepseek-ai/cordis', '@deepseek-ai/dsh-session-store', '@deepseek-ai/dsh-session-projection', '@deepseek-ai/dsh-session-data-persisted', '@deepseek-ai/dsh-llm', sqlite, queryPkg, '@deepseek-ai/dsh-client-connection']);
 if (executable) {
   test('toolkit host toggles offline under the installed DSH runtime', () => runDshIntegrationFile(executable, import.meta.url, 30_000));
 } else {
@@ -33,6 +33,13 @@ if (executable) {
 
     const { Context } = requireDsh('@deepseek-ai/cordis');
     const ctx = new Context();
+    // DSH 0.3: the data service owns the log; the store enters the Session built from it.
+    const createSession = async (id, { meta } = {}) => {
+      const session = ctx.sessions.prepare(await ctx.sessionData.create(id, meta), { mode: 'create' });
+      ctx.sessions.enter(session);
+      ctx.sessions.announce(session);
+      return session;
+    };
     async function mount(plugin, config) {
       const fiber = ctx.plugin(plugin, config);
       mounted.add(fiber);
@@ -101,7 +108,8 @@ if (executable) {
       assertConsumer();
     }
 
-    const session = await mount(requireDsh('@deepseek-ai/dsh-session').default);
+    await mount(requireDsh('@deepseek-ai/dsh-session-data-persisted').default);
+    const session = await mount(requireDsh('@deepseek-ai/dsh-session-store').default);
     ctx.reflect.provide('loader', { import: async name => {
       assert.ok([sqlite, queryPkg].includes(name), `unexpected loader import ${name}`);
       return requireDsh(name);

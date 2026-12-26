@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {planRecoveryBlocks} from '../src/components/compaction-selector/recovery-plan.js';
 const msg=(role,text)=>({role,content:[{type:'text',text}]});
-const tail=msg('user','You are now acting as a compaction engine for this AI coding assistant.');
+const tail=msg('user','You are performing a CONTEXT CHECKPOINT COMPACTION.');
 const head=msg('system','Summarize faithfully.');
 const size=x=>Buffer.byteLength(JSON.stringify(x));
 const fits=async x=>size(x)<=1500;

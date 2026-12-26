@@ -61,7 +61,7 @@ function switchWireFixture() {
 	const stock = [
 		{ role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'MAP=produção 🐈' }] },
 		{ role: 'assistant', content: [{ type: 'text', text: 'saved' }] },
-		{ role: 'user', content: [{ type: 'text', text: 'You are now acting as a compaction engine for this AI coding assistant.' }] }
+		{ role: 'user', content: [{ type: 'text', text: 'You are performing a CONTEXT CHECKPOINT COMPACTION.' }] }
 	];
 	const opts = { model: 'fake', purpose: 'compaction', sessionId: 'same', maxTokens: 1936, messages: stock };
 	return { run: agy.run, calls, events, stock, opts };

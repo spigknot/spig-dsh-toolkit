@@ -6,6 +6,7 @@
  * the plugin without it. All business outcomes are returned as RpcResult
  * values; handlers never throw.
  */
+import { admittedBrowserOwner } from '../../../../src/core/browser-owner.js';
 import { AttachmentId } from '@deepseek-ai/dsh-attachment';
 import { PROVIDER_IDS } from './store.js';
 import { agyFastMode, agyTransport, agyPromptGuard, agyToolBridge } from '../antigravity-cli-local.js';
@@ -89,12 +90,7 @@ function fetchRouteFor(endpoint, handler, connection) {
         requestBody: 'buffered',
         fetch: async (request) => {
             if (endpoint === 'agyMetrics' || endpoint === 'setAgyMetrics') {
-                let owner = false;
-                try {
-                    const peer = connection.admit(request).peer;
-                    owner = peer?.principal?.kind === 'owner' && peer === connection.browserPeer;
-                } catch {}
-                if (!owner) return new Response('Forbidden', { status: 403 });
+                if (!admittedBrowserOwner(connection, request)) return new Response('Forbidden', { status: 403 });
             }
             if (request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
                 return new Response('content type must be application/json', { status: 415 });

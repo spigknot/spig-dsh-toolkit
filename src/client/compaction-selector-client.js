@@ -581,7 +581,7 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
     let catalogGroups;
     async function readCatalog() {
       try {
-        const result = await ctx?.get("remote.session")?.modelCatalog?.();
+        const result = await ctx?.get("remote.models")?.catalog?.();
         if (result?.ok && Array.isArray(result.value?.groups)) return result.value.groups;
       } catch { /* Legacy deployments still expose provider names through the preference RPC. */ }
     }

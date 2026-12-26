@@ -178,9 +178,9 @@ function createSearchGlobal(ctx, deps) {
         try { sessions = snapOf(ctx.get('sessions')); } catch (_e) {}
         try { workspaces = snapOf(ctx.get('workspaces')); } catch (_e) {}
       }
-      if ((!sessions || !workspaces) && ctx && ctx.root && typeof ctx.root.get === 'function') {
-        try { if (!sessions) sessions = snapOf(ctx.root.get('sessions')); } catch (_e) {}
-        try { if (!workspaces) workspaces = snapOf(ctx.root.get('workspaces')); } catch (_e) {}
+      if ((!sessions || !workspaces) && ctx && ctx[Symbol.for('cordis.root')] && typeof ctx[Symbol.for('cordis.root')].get === 'function') {
+        try { if (!sessions) sessions = snapOf(ctx[Symbol.for('cordis.root')].get('sessions')); } catch (_e) {}
+        try { if (!workspaces) workspaces = snapOf(ctx[Symbol.for('cordis.root')].get('workspaces')); } catch (_e) {}
       }
     } catch (_e) {}
     var byId = (sessions && sessions.byId && typeof sessions.byId === 'object') ? sessions.byId : {};
@@ -221,7 +221,7 @@ function createSearchGlobal(ctx, deps) {
 
   function visibilityHost() {
     try {
-      var root = ctx && ctx.root ? ctx.root : ctx;
+      var root = ctx && ctx[Symbol.for('cordis.root')] ? ctx[Symbol.for('cordis.root')] : ctx;
       return root && typeof root === 'object' ? root : null;
     } catch (_e) { return null; }
   }
@@ -359,9 +359,9 @@ function createSearchGlobal(ctx, deps) {
         sessions = ctx.get('sessions');
         workspaces = ctx.get('workspaces');
       }
-      if ((!sessions || !workspaces) && ctx && ctx.root && typeof ctx.root.get === 'function') {
-        try { if (!sessions) sessions = ctx.root.get('sessions'); } catch (_e) {}
-        try { if (!workspaces) workspaces = ctx.root.get('workspaces'); } catch (_e) {}
+      if ((!sessions || !workspaces) && ctx && ctx[Symbol.for('cordis.root')] && typeof ctx[Symbol.for('cordis.root')].get === 'function') {
+        try { if (!sessions) sessions = ctx[Symbol.for('cordis.root')].get('sessions'); } catch (_e) {}
+        try { if (!workspaces) workspaces = ctx[Symbol.for('cordis.root')].get('workspaces'); } catch (_e) {}
       }
     } catch (_e) {}
     var lists = [storeListOf(sessions), storeListOf(workspaces)];

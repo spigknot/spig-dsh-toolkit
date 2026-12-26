@@ -7,7 +7,12 @@ import { installMobileHost } from '../src/components/mobile/runtime.js';
 function fixture() {
   const routes = new Map();
   let calls = 0;
-  const connection = { fetch: { register(value) { routes.set(value.path, value); } } };
+  const browserPeer = { principal: { kind: 'owner' } };
+  const connection = {
+    browserPeer,
+    admit: () => ({ peer: browserPeer }),
+    fetch: { register(value) { routes.set(value.path, value); } },
+  };
   installMobileHost({
     inject(keys, install) {
       if (keys.length === 1 && keys.includes('connection')) install({

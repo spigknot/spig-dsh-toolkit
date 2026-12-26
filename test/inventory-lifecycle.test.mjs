@@ -37,7 +37,7 @@ function makeHarness({ manager, timeoutMs, thinking = false } = {}) {
   const prefs = new Map([['mobile', true], ['general-configs', true], ['thinking-provider', true]]);
   const writes = [];
   const ctx = {
-    root: { registry },
+    [Symbol.for('cordis.root')]: { registry },
     logger: { info() {}, warn() {}, error() {} },
     get(key) {
       if (key !== 'pluginManager') return undefined;
@@ -98,8 +98,8 @@ for (const registry of ['present', 'absent', 'unreadable']) {
     } });
     t.after(() => h.lifecycle.disposeAll());
     if (registry === 'present') h.registry.set(() => {}, { name: 'dsh-web-mobile' });
-    if (registry === 'absent') delete h.ctx.root.registry;
-    if (registry === 'unreadable') h.ctx.root.registry = { entries() { throw new Error('unreadable'); } };
+    if (registry === 'absent') delete h.ctx[Symbol.for('cordis.root')].registry;
+    if (registry === 'unreadable') h.ctx[Symbol.for('cordis.root')].registry = { entries() { throw new Error('unreadable'); } };
     await h.lifecycle.mountEnabled();
     assert.deepEqual(h.log, ['mount:general-configs']);
     assert.equal(h.lifecycle.statusOf('mobile').active, false);
@@ -568,10 +568,10 @@ test('registry-only conflict clears after proven removal, not an unreadable regi
     await Promise.resolve();
     await h.lifecycle.changes;
   };
-  h.ctx.root.registry = { entries() { throw new Error('unreadable'); } };
+  h.ctx[Symbol.for('cordis.root')].registry = { entries() { throw new Error('unreadable'); } };
   await notify();
   assert.deepEqual(h.log, ['mount:general-configs']);
-  h.ctx.root.registry = h.registry;
+  h.ctx[Symbol.for('cordis.root')].registry = h.registry;
   h.registry.delete(legacy);
   await notify();
   assert.equal(h.lifecycle.statusOf('mobile').state, 'active');

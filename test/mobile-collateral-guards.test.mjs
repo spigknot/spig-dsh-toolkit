@@ -529,7 +529,7 @@ describe('Mobile core & host audit fixes — delete cascade, spill, events, tran
           return () => registered.delete(route.path);
         },
       },
-      connection: { requestRejection: () => undefined },
+      connection: { browserPeer: { principal: { kind: 'owner' } } },
       fs: {
         lstat: async () => ({ type: 'file' }),
         resolve: async (p) => ({ targetKey: 'tk:' + p }),
@@ -598,15 +598,23 @@ describe('Mobile core & host audit fixes — delete cascade, spill, events, tran
       return req;
     };
 
+    const login = { principal: { kind: 'owner' }, signal: new AbortController().signal,
+      ctx: { get: () => ({ lookup: peer => peer === login ? { id: 'device', kind: 'phone' } : undefined }) } };
+    for (const peer of [undefined, { ...login }, { principal: { kind: 'guest' } }]) {
+      const denied = makeRes();
+      await prepareRoute.handler(makeReq({}), denied, peer);
+      assert.equal(denied.out.status, 403);
+      assert.equal(waterfallCalls, 0);
+    }
     const r1 = makeRes();
-    await prepareRoute.handler(makeReq({ actionUrl: 'api/present.open?sessionId=s1&seq=1&index=0' }), r1);
+    await prepareRoute.handler(makeReq({ actionUrl: 'api/present.open?sessionId=s1&seq=1&index=0' }), r1, login);
     assert.equal(waterfallCalls, 1);
     assert.equal(r1.out.status, 503);
     assert.equal(r1.out.body, 'install-locked');
 
     blockWaterfall = false;
     const r2 = makeRes();
-    await prepareRoute.handler(makeReq({ actionUrl: 'api/present.open?sessionId=s1&seq=1&index=0' }), r2);
+    await prepareRoute.handler(makeReq({ actionUrl: 'api/present.open?sessionId=s1&seq=1&index=0' }), r2, login);
     assert.equal(waterfallCalls, 2);
     // Without sessionPersistence root, storeRoot throws 503 after resolving actionUrl & reading file.
     assert.notEqual(r2.out.status, 400);
@@ -862,7 +870,7 @@ describe('Mobile core & host audit fixes — delete cascade, spill, events, tran
           return () => registered.delete(route.path);
         },
       },
-      connection: { requestRejection: () => undefined },
+      connection: { browserPeer: { principal: { kind: 'owner' } } },
       fs: {
         lstat: async () => ({ type: 'file' }),
         resolve: async (p) => ({ targetKey: 'tk:' + p }),
@@ -903,7 +911,7 @@ describe('Mobile core & host audit fixes — delete cascade, spill, events, tran
         once(ev, fn) { if (ev === 'end') queueMicrotask(() => fn()); },
         off() {},
       };
-      await prepareRoute.handler(req, res);
+      await prepareRoute.handler(req, res, scope.connection.browserPeer);
       return { status: out.status, json: JSON.parse(out.body) };
     };
 

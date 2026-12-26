@@ -58,7 +58,7 @@ function createMockCordisContext({ activeLegacyPlugins = [] } = {}) {
   }
 
   const ctx = {
-    root: { registry },
+    [Symbol.for('cordis.root')]: { registry },
     logger: { info() {}, warn() {}, error() {} },
     on() { return () => {}; },
     plugin(pluginDef, config) {

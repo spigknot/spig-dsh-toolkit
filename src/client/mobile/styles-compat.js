@@ -939,11 +939,11 @@ const MOBILE_STYLE_COMPAT = `@media (max-width: 1023px) and (pointer: coarse) {
      left-anchors at left:12px, leaving 12/18px asymmetric gaps), add a
      drag-handle affordance, breathing room, and softer top radius; the
      inner viewport keeps scrolling. Scoped to the agent-preset item class
-     (cubgiG_*) so other role=menu dropdowns (model/access mode) are
+     (_5cW4aa_*) so other role=menu dropdowns (model/access mode) are
      untouched. Desktop ≥1024px is outside the media query, so it keeps the
      official large dropdown. */
-  /* agent-preset 菜单依赖 @deepseek-ai/dsh-client-ui-agent-preset 的 CSS Module 哈希 (cubgiG_*)，升级该包时需验证此选择器是否仍有效 */
-  [role="menu"]:has([class*="cubgiG_item"]) {
+  /* agent-preset 菜单依赖 @deepseek-ai/dsh-client-ui-agent-preset 的 CSS Module 哈希 (_5cW4aa_*)，升级该包时需验证此选择器是否仍有效 */
+  [role="menu"]:has([class*="_5cW4aa_item"]) {
     top: auto !important;
     left: 50% !important;
     right: auto !important;
@@ -955,7 +955,7 @@ const MOBILE_STYLE_COMPAT = `@media (max-width: 1023px) and (pointer: coarse) {
     padding: 30px 6px 10px !important;
     border-radius: 16px !important;
   }
-  [role="menu"]:has([class*="cubgiG_item"])::before {
+  [role="menu"]:has([class*="_5cW4aa_item"])::before {
     content: '';
     position: absolute;
     top: 10px;
@@ -970,18 +970,18 @@ const MOBILE_STYLE_COMPAT = `@media (max-width: 1023px) and (pointer: coarse) {
   /* 菜单内部滚动条：默认 WebKit 滚动条在竖屏太粗,会占 ~15px 宽度把文字描述
      挤窄,导致描述换行/截断不自然。压成 4px 细条(与表情网格一致),文字区域
      恢复自适应宽度。 */
-  [role="menu"]:has([class*="cubgiG_item"]) [class*="_viewport_"] {
+  [role="menu"]:has([class*="_5cW4aa_item"]) [class*="_viewport_"] {
     scrollbar-width: thin !important;
     scrollbar-color: var(--dsw-alias-label-tertiary, rgba(0, 0, 0, .3)) transparent !important;
   }
-  [role="menu"]:has([class*="cubgiG_item"]) [class*="_viewport_"]::-webkit-scrollbar {
+  [role="menu"]:has([class*="_5cW4aa_item"]) [class*="_viewport_"]::-webkit-scrollbar {
     width: 4px !important;
   }
-  [role="menu"]:has([class*="cubgiG_item"]) [class*="_viewport_"]::-webkit-scrollbar-thumb {
+  [role="menu"]:has([class*="_5cW4aa_item"]) [class*="_viewport_"]::-webkit-scrollbar-thumb {
     background: var(--dsw-alias-label-tertiary, rgba(0, 0, 0, .3)) !important;
     border-radius: 999px !important;
   }
-  [role="menu"]:has([class*="cubgiG_item"]) [class*="_viewport_"]::-webkit-scrollbar-track {
+  [role="menu"]:has([class*="_5cW4aa_item"]) [class*="_viewport_"]::-webkit-scrollbar-track {
     background: transparent !important;
   }
 

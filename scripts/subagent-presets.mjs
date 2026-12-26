@@ -195,7 +195,7 @@ export function assertPinnedPresetVersion(actual, expected) {
 // comparing a regenerated overlay with the pinned upstream via --check.
 export function checkPresetSnapshot(overlay, pin) {
   const digest = createHash('sha256').update(overlay.replaceAll('\r\n', '\n')).digest('hex');
-  if (pin !== '0.2.2-rc.5' || digest !== '7ebfbf74d065dd18d067d20471c40a25a0723ff2357b0a4fd2ede649600a5dd2') {
+  if (pin !== '0.3.0-rc.5' || digest !== 'ebef3b93ec65fef84ac8aef4c0b7d2c4c2eae10a68b727b8b89b2f06d6530c98') {
     throw new Error('Preset snapshot mismatch: verify the pinned upstream with scripts/subagent-presets.mjs --check before updating the reference.');
   }
 }

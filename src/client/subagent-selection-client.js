@@ -106,13 +106,13 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
           return;
         } catch (error) {
           if (!running || generation !== token) return;
-          if (typeof ctx.get("remote.session")?.modelCatalog !== "function") throw error;
+          if (typeof ctx.get("remote.models")?.catalog !== "function") throw error;
           bindInputs(false);
         }
       }
-      const remote = ctx.get("remote.session");
-      if (typeof remote?.modelCatalog !== "function") throw new Error("The Host model catalogue is unavailable");
-      const value = responseValue(await remote.modelCatalog());
+      const remote = ctx.get("remote.models");
+      if (typeof remote?.catalog !== "function") throw new Error("The Host model catalogue is unavailable");
+      const value = responseValue(await remote.catalog());
       if (!running || generation !== token) return;
       if (!Array.isArray(value?.groups)) throw new Error("Invalid model catalogue");
       defaultSelection = value.default ?? null;

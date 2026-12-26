@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { installCompactionRouting, RECOVERY_MAX_CALLS } from '../src/components/compaction-selector/routing.js';
 
-const tail = 'You are now acting as a compaction engine for this AI coding assistant. Condense.';
+const tail = 'You are performing a CONTEXT CHECKPOINT COMPACTION. Condense.';
 const text = (role, text, extra = {}) => ({role, content:[{type:'text', text}], ...extra});
 const frame = middle => [text('system','head'), ...middle, text('user',tail)];
 const meter = { estimateMessage: m => 3 + Math.ceil(JSON.stringify(m.content).length / 4) };

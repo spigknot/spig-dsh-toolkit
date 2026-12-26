@@ -1,3 +1,4 @@
+import { admittedBrowserOwner } from '../../../src/core/browser-owner.js';
 import { orderedAccounts, rotationCandidates, rotationQueue } from "./providers/pool-family.js";
 import { createCliAdapter } from "./antigravity-cli-adapter.js";
 import { createAcpTransport } from "./antigravity-acp-transport.js";
@@ -1820,12 +1821,7 @@ function fetchRouteFor(endpoint, handler, connection) {
 		requestBody: "buffered",
 		fetch: async (request) => {
 			if (endpoint === "agyMetrics" || endpoint === "setAgyMetrics") {
-				let owner = false;
-				try {
-					const peer = connection.admit(request).peer;
-					owner = peer?.principal?.kind === "owner" && peer === connection.browserPeer;
-				} catch {}
-				if (!owner) return new Response("Forbidden", { status: 403 });
+				if (!admittedBrowserOwner(connection, request)) return new Response("Forbidden", { status: 403 });
 			}
 			if (request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") return new Response("content type must be application/json", { status: 415 });
 			let body;

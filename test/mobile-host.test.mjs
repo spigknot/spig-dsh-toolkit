@@ -37,7 +37,8 @@ function startServer(handler) {
   });
 }
 
-function makeWebServerHarness() {
+const testOwner = { principal: { kind: 'owner' } };
+function makeWebServerHarness(authorize = () => ({peer: testOwner})) {
   const routes = new Map();
   const webServer = {
     register(route) {
@@ -55,7 +56,10 @@ function makeWebServerHarness() {
       res.end(JSON.stringify({ error: 'not-found' }));
       return;
     }
-    await fn(req, res);
+    let admission;
+    try { admission = authorize(req); } catch {}
+    if (!admission?.peer) return res.writeHead(admission?.rejection ?? 503).end();
+    await fn(req, res, admission.peer);
   };
   return { webServer, routes, handler };
 }
@@ -239,8 +243,11 @@ describe('Mobile host — delete-session', () => {
       ctx.provide('connection');
       let admitted = false;
       ctx.set('connection', {
-        requestRejection() { authChecked = true; return 401; },
+        browserPeer: testOwner,
+        admit() { authChecked = true; return admitted ? { peer: testOwner } : { rejection: 401 }; },
         fetch: { register(route) {
+          if (route.path === '/api/mobile-nav.host-files.list') return () => {};
+          assert.equal(route.path, '/api/mobile-nav.session.delete');
           assert.deepEqual(route.methods, ['POST']);
           assert.equal(route.requestBody, 'streaming');
           return webServer.register({ path: route.path, handler: async (req, res) => {
@@ -289,7 +296,7 @@ describe('Mobile host — delete-session', () => {
         body: JSON.stringify({ sessionId: 'missing-id' }),
       });
       assert.equal(notFound.status, 404);
-      assert.equal(authChecked, false, 'delete-session route must NOT call host connection.requestRejection');
+      assert.equal(authChecked, true, 'the Fetch handler must also verify the browser identity');
 
       await fork.dispose();
       const afterDispose = await httpRequest(srv.port, {
@@ -329,10 +336,10 @@ describe('Mobile host — native file transfer (/api/dsha/files/*)', () => {
   });
 
   it('fails closed before all file operations when admission cannot be verified', async () => {
-    const { webServer, handler } = makeWebServerHarness();
+    const connection = {};
+    const { webServer, handler } = makeWebServerHarness(req => connection.admit(req));
     const srv = await startServer(handler);
     const ctx = new Context();
-    const connection = {};
     let reads = 0;
     for (const [name, service] of Object.entries({ webServer, connection, fs: {}, sandboxPolicy: {},
       sessions: { get() { reads++; } },
@@ -346,9 +353,9 @@ describe('Mobile host — native file transfer (/api/dsha/files/*)', () => {
       await new Promise(setImmediate);
       for (const [authorize, expected] of [
         [undefined, 503], [() => { throw Error('not ready'); }, 503], [() => false, 503],
-        [() => 401, 401], [() => 403, 403],
+        [() => ({ rejection: 401 }), 401], [() => ({ rejection: 403 }), 403],
       ]) {
-        connection.requestRejection = authorize;
+        connection.admit = authorize;
         for (const route of ['prepare', 'resolve', 'release', 'content']) {
           const result = await httpRequest(srv.port, {
             method: route === 'content' ? 'GET' : 'POST', path: `/api/dsha/files/${route}`,
@@ -374,9 +381,9 @@ describe('Mobile host — native file transfer (/api/dsha/files/*)', () => {
 
   it('supports prepare, resolve, content (200/206/HEAD/416/409), release (410), and respects connection auth', async () => {
     const root = await mkdtemp(join(tmpdir(), 'spig-mobile-ft-'));
-    const { webServer, handler } = makeWebServerHarness();
-    const srv = await startServer(handler);
     let rejectAuth = false;
+    const { webServer, handler } = makeWebServerHarness(() => rejectAuth ? { rejection: 401 } : { peer: testOwner });
+    const srv = await startServer(handler);
     let fileContent = Buffer.from('Hello DSHA native transfer world! 0123456789');
     let fileVersion = 'v1';
 
@@ -385,7 +392,7 @@ describe('Mobile host — native file transfer (/api/dsha/files/*)', () => {
     try {
       for (const [k, v] of [
         ['webServer', webServer],
-        ['connection', { requestRejection: () => (rejectAuth ? 401 : undefined) }],
+        ['connection', { browserPeer: testOwner }],
         ['sessionPersistence', { config: { root }, stat: async () => undefined }],
         ['sandboxPolicy', { workspaceRoot: '/ws' }],
         ['sessions', { get: (id) => (id === 's1' ? { header: { id: 's1', cwd: '/ws' } } : undefined) }],

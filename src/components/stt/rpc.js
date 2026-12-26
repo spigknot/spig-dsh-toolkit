@@ -94,14 +94,7 @@ export async function dispatchSttRpc(deps, endpoint, payload) {
   }
 }
 
-function isOwner(connection, request) {
-  try {
-    const { peer } = connection.admit(request);
-    return peer?.principal?.kind === "owner" && peer === connection.browserPeer;
-  } catch {
-    return false;
-  }
-}
+import { admittedBrowserOwner as isOwner } from '../../core/browser-owner.js';
 
 function transcribeRoute(deps, connection) {
   const reply = (result) => Response.json(result, { headers: { "cache-control": "no-store" } });

@@ -7,7 +7,7 @@ import { planRecoveryBlocks } from '../src/components/compaction-selector/recove
 const packages = ['llm'];
 const { executable, requireDsh, skip } = dshIntegrationRuntime(['@deepseek-ai/cordis', ...packages.map(n => `@deepseek-ai/dsh-${n}`)]);
 const msg = (role, text) => ({ role, content: [{ type: 'text', text }] });
-const tail = msg('user', 'You are now acting as a compaction engine for this AI coding assistant.');
+const tail = msg('user', 'You are performing a CONTEXT CHECKPOINT COMPACTION.');
 
 if (executable) {
 	test('recovery planner blocks survive the installed DSH LLM runtime (installed DSH ASAR)', () => runDshIntegrationFile(executable, import.meta.url, 60_000));

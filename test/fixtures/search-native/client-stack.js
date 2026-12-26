@@ -47,6 +47,7 @@
       return undefined;
     },
   });
+  __spigMods['@deepseek-ai/dsh-client-ui-primitives/client'] = __spigMods['@deepseek-ai/dsh-client-ui-primitives'];
   function snapshotStore(initial) {
     var state = initial;
     var listeners = new Set();
@@ -168,7 +169,7 @@
         if (name === 'uiConversation') return { target: function () { return null; } };
         return undefined;
       },
-      root: { get: function () { return undefined; } },
+      [Symbol.for('cordis.root')]: { get: function () { return undefined; } },
       slots: {
         provideRoot: function () {},
         entries: function () { return []; },
@@ -190,8 +191,20 @@
       on: function () { return function () {}; },
       locale: localeFake,
       shortcuts: { catalog: [], register: function () { return function () {}; } },
-      contextMenus: { active: null, register: function () { return function () {}; } },
-      remoteAccess: { source: function () { return function () {}; } },
+      contextMenus: { active: null, register: function () { return function () {}; }, opener: snapshotStore(null) },
+      layout: {
+        panelInfo: snapshotStore({ activePanelId: null }),
+        beginNavigation: function () { return new AbortController().signal; },
+        selectPanel: function () {},
+      },
+      uiSession: {
+        sessionStatus: Object.assign(snapshotStore({}), { mark: function () { return Promise.resolve(); } }),
+      },
+      remoteAccess: {
+        source: function () {
+          return { getSnapshot: function () { return false; }, subscribe: function () { return function () {}; } };
+        },
+      },
       remote: { directoryPicker: {}, $host: { home: 'C:\\tmp' } },
       contextMenusTarget: null,
     };
@@ -264,7 +277,7 @@
 
     var factory = window.__spigEntry.factory;
     var bundleExports = factory(require);
-    bundleExports.apply(fakeCtx);
+    bundleExports.apply(fakeCtx, { recentViewLimit: snapshotStore(10) });
     if (!capturedSidebar) throw new Error('sidebar.workspaces was not registered by the real bundle');
     var dict = capturedLocales.workspace || { en: {} };
     var t = function (k) { return (dict.en && dict.en[k] !== undefined) ? dict.en[k] : k; };
@@ -299,6 +312,7 @@
       renderSlot: function () { return null; },
       renderFactorySlot: function () { return null; },
       useContextMenuTarget: function () { return null; },
+      useContextMenuOpener: function (sel) { return sel(null); },
       useContextMenu: function () { return { getTriggerProps: function () { return {}; } }; },
     };
     var props = Object.assign({}, shellHooks, injected);

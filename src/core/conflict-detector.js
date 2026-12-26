@@ -201,7 +201,7 @@ export function detectLegacyConflict(ctx, component, bundles = [], inventoryArg,
 
   // Cordis 4 maps apply callbacks to named runtimes. Older hosts expose forks.
   try {
-    const registry = ctx?.root?.registry;
+    const registry = ctx?.[Symbol.for('cordis.root')]?.registry;
     if (registry && typeof registry.entries === "function") {
       for (const [plugin, fork] of registry.entries()) {
         if (!fork || fork.disposed) continue;

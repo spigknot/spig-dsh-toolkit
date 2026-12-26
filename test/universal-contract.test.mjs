@@ -20,7 +20,7 @@ test('preset bridge survives removal of the selector and delegates once to nativ
   const spec = { parent: 'test' };
   bridge.apply({
     get: () => undefined,
-    root: { get: () => ({ startActivation(input) { calls++; return input; } }) },
+    [Symbol.for('cordis.root')]: { get: () => ({ startActivation(input) { calls++; return input; } }) },
     reflect: { provide(key, value) { assert.equal(key, 'subagents'); installed = value; } },
   });
   assert.equal(installed.spigSubagentRouting, false);
@@ -31,7 +31,7 @@ test('preset bridge survives removal of the selector and delegates once to nativ
 test('the loader sees an exact DSH contract before applying whole-preset replacements', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   const patch = readFileSync(new URL('../subagent-presets.patch.yml', import.meta.url), 'utf8');
-  assert.equal(pkg.engines.dsh, '0.2.2-rc.5');
+  assert.equal(pkg.engines.dsh, '0.3.0-rc.5');
   assert.ok(patch.split('\n').slice(0, 5).some(line => line.includes(pkg.engines.dsh)));
   assert.notEqual(pkg.version, '2.3.7', 'distinct identity from seven-component and Mobile baselines');
 });

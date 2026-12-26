@@ -71,7 +71,8 @@ test('the mounted Google, Codex, Claude, and Muse adapters share the same local 
 });
 
 test('metrics routes are owner-only, explicit and independent of account settings', async () => {
-	const {registerAuthRpc} = new Function(`${bundledRegion('auth/rpc')}\nreturn {registerAuthRpc};`)();
+	const { admittedBrowserOwner } = await import('../src/core/browser-owner.js');
+	const {registerAuthRpc} = new Function('admittedBrowserOwner', `${bundledRegion('auth/rpc')}\nreturn {registerAuthRpc};`)(admittedBrowserOwner);
 	const routes = new Map(), calls = [];
 	const browserPeer = {principal:{kind:'owner'}};
 	const connection = {browserPeer, fetch:{register: r => routes.set(r.path,r)},admit: req=>({peer:req.headers.get('role')==='browser' ? browserPeer : {principal:{kind:req.headers.get('role')}}})};

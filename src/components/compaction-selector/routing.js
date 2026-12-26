@@ -1,7 +1,7 @@
 import { declaresReasoningEffort, linkedController, awaitWithAbort, RESOLVE_TIMEOUT_MS } from '../route-attempt.js';
 import { isSwitchSummaryMessages, markSwitchSummaryMessages, switchSummaryHint } from '../../core/compaction-switch-wire.js';
 import { AGY_PROMPT_OVERHEAD_BYTES, MAX_AGY_PROMPT_BYTES, estimateMessageBytes, buildPrompt, finalPrompt, publicHistoryBytes } from '../../core/compaction-prompt.js';
-import { compatibleSummaryMessages, planRecoveryBlocks as recoveryPlanBlocks } from './recovery-plan.js';
+import { INSTRUCTION, compatibleSummaryMessages, planRecoveryBlocks as recoveryPlanBlocks } from './recovery-plan.js';
 import { planSummaryRegions } from './regional-plan.js';
 import { isCompactionEffortId } from './store.js';
 
@@ -134,7 +134,7 @@ function isStockSummaryTail(messages) {
 	const tail = messages?.at?.(-1);
 	const block = tail?.content?.[0];
 	return tail?.role === 'user' && !tail.source && tail?.content?.length === 1 && block?.type === 'text'
-		&& block.text.startsWith('You are now acting as a compaction engine for this AI coding assistant.');
+		&& block.text.startsWith(INSTRUCTION);
 }
 
 /** Size only the stock DSH summary envelope (ported from general-configs/compaction-model.js).
@@ -438,23 +438,24 @@ export function installCompactionRouting(ctx, { store, onWarn = () => {}, onOutc
 
 	const offStep = ctx.on('agent/pre-step', async ({ agent, modelSelection, signal, turn, step }, next) => {
 		const session = agent?.session;
-		if (session) {
-			const prior = pendingSwitch.get(session);
-			if (prior) { activeSwitch.delete(prior.signal); pendingSwitch.delete(session); }
-		}
-		const decision = await next();
-		const previous = agent?.session?.requestHeader?.()?.config;
-		if (decision?.kind === 'enter' && !signal?.aborted && previous && modelSelection?.provider && modelSelection.model
+		const close = () => {
+			const state = session && pendingSwitch.get(session);
+			if (state) { activeSwitch.delete(state.signal); pendingSwitch.delete(session); }
+		};
+		close();
+		// DSH 0.3 compacts for a model switch inside this hook, before the step starts.
+		// Open the window around the native listener and always close it afterwards.
+		const previous = session?.requestHeader?.()?.config;
+		if (!signal?.aborted && previous && modelSelection?.provider && modelSelection.model
 			&& (previous.provider !== modelSelection.provider || previous.model !== modelSelection.model)) {
-			if (session) pendingSwitch.set(session, { signal, turn, step, sessionId: session.id, admitted: false });
+			pendingSwitch.set(session, { signal, turn, step, sessionId: session.id });
 		}
-		return decision;
-	});
+		try { return await next(); } finally { close(); }
+	}, { prepend: true });
 	const offEvents = ctx.on('session/event', (session, { type, data } = {}) => {
 		const state = pendingSwitch.get(session);
 		if (state) {
-			if (type === 'step/start' && data?.turn === state.turn && data?.step === state.step) state.admitted = true;
-			if (type === 'compaction/start' && data?.turn === state.turn && state.admitted) activeSwitch.set(state.signal, state);
+			if (type === 'compaction/start' && data?.turn === state.turn) activeSwitch.set(state.signal, state);
 			if (type === 'compaction/end') activeSwitch.delete(state.signal);
 			if (type === 'request/header' || type === 'step/end' || type === 'turn/end') {
 				activeSwitch.delete(state.signal);

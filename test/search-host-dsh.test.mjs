@@ -5,7 +5,7 @@ import { dshIntegrationRuntime, runDshIntegrationFile } from '../scripts/strict-
 
 const sqlite = '@deepseek-ai/dsh-session-query-sqlite';
 const queryPkg = '@deepseek-ai/dsh-session-query';
-const { executable, requireDsh, skip } = dshIntegrationRuntime(['@deepseek-ai/cordis', '@deepseek-ai/dsh-session', '@deepseek-ai/dsh-llm', sqlite, queryPkg]);
+const { executable, requireDsh, skip } = dshIntegrationRuntime(['@deepseek-ai/cordis', '@deepseek-ai/dsh-session-store', '@deepseek-ai/dsh-session-projection', '@deepseek-ai/dsh-session-data-persisted', '@deepseek-ai/dsh-llm', sqlite, queryPkg]);
 
 if (executable) {
   test('exact session search on installed DSH', () => runDshIntegrationFile(executable, import.meta.url, 60_000));
@@ -15,6 +15,13 @@ if (executable) {
     const { createUserMessage, createAssistantMessage } = requireDsh('@deepseek-ai/dsh-llm');
     const { compileSessionTextFilter: nativePattern } = requireDsh(queryPkg);
     const ctx = new Context();
+    // DSH 0.3: the data service owns the log; the store enters the Session built from it.
+    const createSession = async (id, { meta } = {}) => {
+      const session = ctx.sessions.prepare(await ctx.sessionData.create(id, meta), { mode: 'create' });
+      ctx.sessions.enter(session);
+      ctx.sessions.announce(session);
+      return session;
+    };
     const mounted = [];
     t.after(async () => { for (const f of mounted.reverse()) await f.dispose(); });
 
@@ -34,9 +41,11 @@ if (executable) {
     }));
 
     const providerFibers = () => [...ctx.registry.keys()].filter((key) => key?.name === 'SqliteSessionQueryEngine').length;
-    const sessions = ctx.plugin(requireDsh('@deepseek-ai/dsh-session').default);
+    await ctx.plugin(requireDsh('@deepseek-ai/dsh-session-data-persisted').default);
+    const sessions = ctx.plugin(requireDsh('@deepseek-ai/dsh-session-store').default);
     mounted.push(sessions);
     await sessions.await();
+    await ctx.plugin(requireDsh('@deepseek-ai/dsh-session-projection').default);
     const provider = ctx.plugin(requireDsh(sqlite).default ?? requireDsh(sqlite), {
       path: ':memory:',
       openAt: 'never',
@@ -51,13 +60,13 @@ if (executable) {
       content: [{ type: 'text', text }],
       source: { provider: 'fixture-provider', model: 'fixture-model' },
     });
-    const s1 = ctx.sessions.create('spig-scan-s1', { meta: { cwd: process.cwd() } });
+    const s1 = await createSession('spig-scan-s1', { meta: { cwd: process.cwd() } });
     s1.append('user/message', user('the lighthouse keeper logged the storm'), { surfaceOp: 'append' });
     s1.append('assistant/message', { turn: 1, step: 0, message: assistant('noted the storm damage near the cliffs'), stream: [] }, { surfaceOp: 'append' });
     s1.append('user/message', user('runtime-context snapshot noise storm', { kind: 'runtime-context', form: 'snapshot', sections: [] }), { surfaceOp: 'append' });
-    const s2 = ctx.sessions.create('spig-scan-s2', { meta: { cwd: process.cwd() } });
+    const s2 = await createSession('spig-scan-s2', { meta: { cwd: process.cwd() } });
     s2.append('user/message', user('unrelated chatter about gardening'), { surfaceOp: 'append' });
-    const sub = ctx.sessions.create('spig-scan-sub', { meta: { cwd: process.cwd(), origin: 'subagent' } });
+    const sub = await createSession('spig-scan-sub', { meta: { cwd: process.cwd(), origin: 'subagent' } });
     sub.append('user/message', user('the subagent storm report'), { surfaceOp: 'append' });
 
     const fiber = ctx.plugin(sessionSearchComponent.hostPlugin);

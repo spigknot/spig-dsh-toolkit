@@ -39,7 +39,7 @@ import { dshIntegrationRuntime, runDshIntegrationFile } from '../scripts/strict-
 const sqlite = '@deepseek-ai/dsh-session-query-sqlite';
 const dshLlm = '@deepseek-ai/dsh-llm';
 const dshQuery = '@deepseek-ai/dsh-session-query';
-const { executable, requireDsh, skip } = dshIntegrationRuntime(['@deepseek-ai/cordis', '@deepseek-ai/dsh-session', dshLlm, dshQuery, sqlite]);
+const { executable, requireDsh, skip } = dshIntegrationRuntime(['@deepseek-ai/cordis', '@deepseek-ai/dsh-session-store', '@deepseek-ai/dsh-session-projection', '@deepseek-ai/dsh-session-data-persisted', dshLlm, dshQuery, sqlite]);
 const CHROME_BIN = process.env.SPIG_CHROME_BIN
   ?? 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const TERM = 'spigsearchbrowser';
@@ -849,9 +849,18 @@ if (executable) {
     const mounted = [];
     t.after(async () => { for (const f of [...mounted].reverse()) await f.dispose(); });
 
-    const sessions = ctx.plugin(requireDsh('@deepseek-ai/dsh-session').default);
+    // DSH 0.3: the data service owns the log; the store enters the Session built from it.
+    const createSession = async (id, { meta } = {}) => {
+      const session = ctx.sessions.prepare(await ctx.sessionData.create(id, meta), { mode: 'create' });
+      ctx.sessions.enter(session);
+      ctx.sessions.announce(session);
+      return session;
+    };
+    await ctx.plugin(requireDsh('@deepseek-ai/dsh-session-data-persisted').default);
+    const sessions = ctx.plugin(requireDsh('@deepseek-ai/dsh-session-store').default);
     mounted.push(sessions);
     await sessions.await();
+    await ctx.plugin(requireDsh('@deepseek-ai/dsh-session-projection').default);
     const sqliteMod = requireDsh(sqlite);
     const nativeProvider = ctx.plugin(sqliteMod.default ?? sqliteMod, { path: ':memory:', openAt: 'never' });
     mounted.push(nativeProvider);
@@ -862,7 +871,7 @@ if (executable) {
     const { createAssistantMessage } = requireDsh(dshLlm);
     const sessionHandles = {};
     for (const s of conversation.sessions) {
-      const handle = ctx.sessions.create(`spig-search-browser-${s.key}`, { meta: { cwd: process.cwd() } });
+      const handle = await createSession(`spig-search-browser-${s.key}`, { meta: { cwd: process.cwd() } });
       for (const pg of s.pages) {
         for (const m of pg.messages) {
           const text = m.text.replaceAll('{{TERM}}', TERM);

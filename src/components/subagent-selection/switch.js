@@ -59,24 +59,28 @@ export function createModelSwitch(ctx, pending, validate) {
       throw new AddressedModelError('session-not-found', 'Session not found.');
     }
     const archived = new Set(scope === 'self' ? [] : ctx.get('workspaceRegistry').archivedSessionIds);
+    // DSH 0.3 leases an immutable cut of a cold Session instead of handing out a Session.
+    async function coldSelection(id) {
+      const observed = await query.observeSession(id, { signal });
+      try {
+        const state = observed.projections?.values.modelSelection;
+        return state?.pending ?? state?.lastUsed ?? null;
+      } finally {
+        observed[Symbol.dispose]();
+      }
+    }
     async function current(header) {
       const { id, createdAt } = header;
       const agent = agents.get(id);
       if (agent) return agent.model.current() ?? null;
-      return pending.getPending(id, createdAt) ?? query.inspectSession(id, session => {
-        const state = ctx.get('sessionProjections').snapshot(session, ['modelSelection']).values.modelSelection;
-        return state?.pending ?? state?.lastUsed ?? null;
-      }, signal);
+      return pending.getPending(id, createdAt) ?? coldSelection(id);
     }
     // Durable recorded selection excluding the parked sidecar choice: the
     // baseline a cold park is validated against on resume (BUG-15).
     async function durableCurrent(header) {
       const agent = agents.get(header.id);
       if (agent) return agent.model.current() ?? null;
-      return query.inspectSession(header.id, session => {
-        const state = ctx.get('sessionProjections').snapshot(session, ['modelSelection']).values.modelSelection;
-        return state?.pending ?? state?.lastUsed ?? null;
-      }, signal);
+      return coldSelection(header.id);
     }
     let to = opts.to;
     if (!to) {

@@ -44,7 +44,7 @@ async function installFixture(t, extra = {}) {
   const calls = [];
   const models = new Map([[deep.provider, [{ id: deep.model }]], [normal.provider, [{ id: normal.model }]]]);
   const preflights = [];
-  const providers = new Map(["spawn", "fork"].map((name) => [name, { name, prepareContinuable() {} }]));
+  const providers = new Map(["spawn", "fork"].map((name) => [name, { name, continuable: true }]));
   const selections = [];
   const native = {
     getProvider: (name) => providers.get(name),
@@ -110,7 +110,11 @@ async function installFixture(t, extra = {}) {
     serviceCtx.provide('workspaceRegistry', { archivedSessionIds: extra.archived ?? [] });
     serviceCtx.provide('sessionQuery', {
       listSessions: async () => [...agents.values()].map(a => ({ header: a.session.header })).concat(extra.cold ?? []),
-      inspectSession: async (id, read) => read(extra.cold.find(row => row.header.id === id)),
+      observeSession: async (id) => {
+        const session = extra.cold.find(row => row.header.id === id);
+        if (session.broken) throw new Error('unreadable log');
+        return { projections: { values: { modelSelection: { pending: session.choice, lastUsed: normal } } }, [Symbol.dispose]() {} };
+      },
     });
     serviceCtx.provide('sessionProjections', { snapshot(session) {
       if (session.broken) throw new Error('unreadable log');

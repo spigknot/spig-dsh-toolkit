@@ -88,12 +88,12 @@ test('the bundle ships an isolated native control and its stylesheet', () => {
   const react = {
     useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
     useState: value => [value, () => {}], useEffect() {}, useLayoutEffect() {},
-    useMemo: compute => compute(), useRef: current => ({ current }), useId: () => ':sub:',
+    useMemo: compute => compute(), useCallback: fn => fn, useRef: current => ({ current }), useId: () => ':sub:',
   };
   const modules = {
     react, 'react/jsx-runtime': { jsx: element, jsxs: element },
     'react-dom': { createPortal() { assert.fail('closed picker must not portal'); } },
-    '@deepseek-ai/dsh-client-ui-primitives': { rankByName: models => models },
+    '@deepseek-ai/dsh-client-ui-primitives/client': { isMobileDevice: () => false },
   };
   const { ModelSelect, modelPickerCss } = nativeFactory(id => modules[id]);
   assert.equal(ModelSelect.name, 'ModelSelect');

@@ -372,7 +372,7 @@ test('non-shrinking summary fails the candidate and tries the next', async () =>
 		}
 	};
 	const msg = (role, text) => ({ role, content: [{ type: 'text', text }] });
-	const messages = [msg('system', 'h'), msg('user', 'r'.repeat(400)), msg('user', 'You are now acting as a compaction engine for this AI coding assistant.')];
+	const messages = [msg('system', 'h'), msg('user', 'r'.repeat(400)), msg('user', 'You are performing a CONTEXT CHECKPOINT COMPACTION.')];
 	await drain(hooks.get('llm/stream').call(runtime, { provider: 'codex', model: 'g', purpose: 'compaction', messages, sessionId: 's', signal: new AbortController().signal }, nextMarker));
 	assert.equal(runtime.calls.length, 2, 'bloated primary must be rejected before acceptance');
 	confirm(hooks, { id: 's' }, 'compaction/summary', { shadowedSeqs: [1] });
@@ -413,7 +413,7 @@ test('invalid store shape is treated as no-route session, never throws', async (
 });
 
 test('switch compaction without route gets a sized cap, confirmed via summary', async () => {
-	const instruction = 'You are now acting as a compaction engine for this AI coding assistant.';
+	const instruction = 'You are performing a CONTEXT CHECKPOINT COMPACTION.';
 	const msg = (role, text) => ({ role, content: [{ type: 'text', text }] });
 	const region = msg('user', `FACT ${'r'.repeat(5995)}`);
 	const tail = msg('user', instruction);
@@ -441,8 +441,9 @@ test('switch compaction without route gets a sized cap, confirmed via summary', 
 	await untouched(options);
 	confirm(hooks, session, 'compaction/summary', { shadowedSeqs: [0] });
 	const step = { agent: { session }, signal, turn: 2, step: 1, modelSelection: { provider: 'p', model: 'B' } };
-	await hooks.get('agent/pre-step')(step, async () => ({ kind: 'enter', messages: [region] }));
-	hooks.get('session/event')(session, { type: 'step/start', data: { turn: 2, step: 1 } });
+	let leave;
+	// DSH 0.3 compacts for the switch inside this hook, before the step starts.
+	const entered = hooks.get('agent/pre-step')(step, () => new Promise(resolve => { leave = () => resolve({ kind: 'enter', messages: [region] }); }));
 	hooks.get('session/event')(session, { type: 'compaction/start', data: { turn: 2 } });
 	outcomes.length = 0;
 	await drain(listener.call(runtime, options, nextMarker));
@@ -452,11 +453,14 @@ test('switch compaction without route gets a sized cap, confirmed via summary', 
 	assert.equal(outcomes.length, 1);
 	assert.equal(outcomes[0].outcome, 'session');
 	assert.equal(outcomes[0].reasonCode, 'no-route', 'the passed reason is preserved through the span-capped attempt');
+	leave();
+	assert.equal((await entered).kind, 'enter');
+	await untouched(options);
 	dispose();
 });
 
 test('post-failure last resort during a switch keeps the span cap and the reason', async () => {
-	const instruction = 'You are now acting as a compaction engine for this AI coding assistant.';
+	const instruction = 'You are performing a CONTEXT CHECKPOINT COMPACTION.';
 	const msg = (role, text) => ({ role, content: [{ type: 'text', text }] });
 	const region = msg('user', `FACT ${'r'.repeat(5995)}`);
 	const tail = msg('user', instruction);
@@ -485,8 +489,9 @@ test('post-failure last resort during a switch keeps the span cap and the reason
 		}
 	};
 	const step = { agent: { session }, signal, turn: 2, step: 1, modelSelection: { provider: 'codex', model: 'h' } };
-	await hooks.get('agent/pre-step')(step, async () => ({ kind: 'enter', messages: [region] }));
-	hooks.get('session/event')(session, { type: 'step/start', data: { turn: 2, step: 1 } });
+	let leave;
+	// DSH 0.3 compacts for the switch inside this hook, before the step starts.
+	const entered = hooks.get('agent/pre-step')(step, () => new Promise(resolve => { leave = () => resolve({ kind: 'enter', messages: [region] }); }));
 	hooks.get('session/event')(session, { type: 'compaction/start', data: { turn: 2 } });
 	await drain(hooks.get('llm/stream').call(runtime, { provider: 'codex', model: 'g', purpose: 'compaction', messages, sessionId: 's', signal }, nextMarker));
 	assert.deepEqual(runtime.calls.map((c) => c.provider), ['p1', 'p2', 'codex']);
@@ -496,7 +501,7 @@ test('post-failure last resort during a switch keeps the span cap and the reason
 });
 
 test('routed primary without a switch keeps the declaration cap', async () => {
-	const instruction = 'You are now acting as a compaction engine for this AI coding assistant.';
+	const instruction = 'You are performing a CONTEXT CHECKPOINT COMPACTION.';
 	const msg = (role, text) => ({ role, content: [{ type: 'text', text }] });
 	const region = msg('user', `FACT ${'r'.repeat(5995)}`);
 	const tail = msg('user', instruction);
@@ -516,7 +521,7 @@ test('routed primary without a switch keeps the declaration cap', async () => {
 });
 
 test('routed primary during a switch gets the span cap', async () => {
-	const instruction = 'You are now acting as a compaction engine for this AI coding assistant.';
+	const instruction = 'You are performing a CONTEXT CHECKPOINT COMPACTION.';
 	const msg = (role, text) => ({ role, content: [{ type: 'text', text }] });
 	const region = msg('user', `FACT ${'r'.repeat(5995)}`);
 	const tail = msg('user', instruction);
@@ -532,8 +537,9 @@ test('routed primary during a switch gets the span cap', async () => {
 	const runtime = fakeRuntime();
 	const messages = [msg('system', 'h'), region, tail];
 	const step = { agent: { session }, signal, turn: 2, step: 1, modelSelection: { provider: 'codex', model: 'h' } };
-	await hooks.get('agent/pre-step')(step, async () => ({ kind: 'enter', messages: [region] }));
-	hooks.get('session/event')(session, { type: 'step/start', data: { turn: 2, step: 1 } });
+	let leave;
+	// DSH 0.3 compacts for the switch inside this hook, before the step starts.
+	const entered = hooks.get('agent/pre-step')(step, () => new Promise(resolve => { leave = () => resolve({ kind: 'enter', messages: [region] }); }));
 	hooks.get('session/event')(session, { type: 'compaction/start', data: { turn: 2 } });
 	await drain(hooks.get('llm/stream').call(runtime, { provider: 'codex', model: 'g', purpose: 'compaction', messages, sessionId: 's', signal }, nextMarker));
 	assert.equal(runtime.calls[0].provider, 'deepseek');
@@ -548,7 +554,7 @@ test('timeouts are bounded per candidate and resolve', async () => {
 });
 
 test('switch-budget failure never calls next() again; wrapped error preserves the native cause', async () => {
-	const instruction = 'You are now acting as a compaction engine for this AI coding assistant.';
+	const instruction = 'You are performing a CONTEXT CHECKPOINT COMPACTION.';
 	const msg = (role, text) => ({ role, content: [{ type: 'text', text }] });
 	const region = msg('user', `FACT ${'r'.repeat(5995)}`);
 	const tail = msg('user', instruction);
@@ -570,8 +576,9 @@ test('switch-budget failure never calls next() again; wrapped error preserves th
 	};
 	const countingNext = () => { nextCalls += 1; return nextMarker(); };
 	const step = { agent: { session }, signal, turn: 2, step: 1, modelSelection: { provider: 'p', model: 'B' } };
-	await hooks.get('agent/pre-step')(step, async () => ({ kind: 'enter', messages: [region] }));
-	hooks.get('session/event')(session, { type: 'step/start', data: { turn: 2, step: 1 } });
+	let leave;
+	// DSH 0.3 compacts for the switch inside this hook, before the step starts.
+	const entered = hooks.get('agent/pre-step')(step, () => new Promise(resolve => { leave = () => resolve({ kind: 'enter', messages: [region] }); }));
 	hooks.get('session/event')(session, { type: 'compaction/start', data: { turn: 2 } });
 	let thrown = null;
 	try {

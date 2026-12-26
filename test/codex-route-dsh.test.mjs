@@ -105,7 +105,7 @@ async function mounted(t, { first = accounts[0], fastAllowed = true } = {}) {
   const stream = (id = model, signal) => Array.fromAsync(ctx.llm.stream({ provider, model: id, sessionId, signal,
     messages: [{ role: 'user', content: [{ type: 'text', text: 'fixture-prompt-not-for-logging' }] }] }));
   const createDefaultAgent = async () => {
-    for (const name of ['agent-default-model', 'agent', 'tools', 'system-prompt', 'session-projection', 'session', 'token-meter', 'tool-executor-native', 'agent-loop']) {
+    for (const name of ['agent-default-model', 'agent', 'tools', 'system-prompt', 'session-projection', 'session-store', 'session-data-persisted', 'token-meter', 'tool-registry-native', 'agent-loop']) {
       const plugin = requireDsh(`@deepseek-ai/dsh-${name}`);
       const fiber = ctx.plugin(plugin.default ?? plugin, name === 'agent-default-model' ? { provider, model } : undefined);
       mounted.push(fiber); await fiber.await();

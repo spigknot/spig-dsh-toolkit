@@ -43,16 +43,7 @@ function jsonResponse(body, status = 200) {
   });
 }
 
-function admittedBrowserOwner(connection, request) {
-  if (typeof connection?.admit !== 'function' || connection?.browserPeer === undefined) return true;
-  try {
-    const admission = connection.admit(request);
-    return admission?.peer === connection.browserPeer
-      && admission?.peer?.principal?.kind === 'owner';
-  } catch {
-    return false;
-  }
-}
+import { admittedBrowserOwner } from '../../core/browser-owner.js';
 
 /**
  * List one directory level of the Host filesystem: direct child names and

@@ -57,7 +57,7 @@ test("chat line shows the real recovery conclusion with nested routes + count", 
   assert.match(pt, /p\/a/u);
   assert.match(pt, /q\/b/u);
   assert.match(pt, /3/u);
-  assert.doesNotMatch(en, /acting as a compaction engine/u);
+  assert.doesNotMatch(en, /CONTEXT CHECKPOINT COMPACTION/u);
 });
 
 test("chat line falls back to the winner model when recovery is absent or empty", () => {
@@ -87,7 +87,7 @@ test("formatNotice renders nested recovery routes + counts without prompt text",
   assert.match(line, /ok/u);
   assert.match(line, /p\/a/u);
   assert.match(line, /2/u);
-  assert.doesNotMatch(line, /acting as a compaction engine/u);
+  assert.doesNotMatch(line, /CONTEXT CHECKPOINT COMPACTION/u);
 });
 
 test("effective chain appears only with include Antigravity + primary", () => {

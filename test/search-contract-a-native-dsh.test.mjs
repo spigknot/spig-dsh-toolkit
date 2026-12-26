@@ -6,7 +6,7 @@ import test from 'node:test';
 import { dshIntegrationRuntime, runDshIntegrationFile } from '../scripts/strict-integration.mjs';
 
 const dsh = name => `@deepseek-ai/dsh-${name}`;
-const packages = ['session', 'llm', 'session-title', 'session-persistence-jsonl', 'storage', 'storage-json',
+const packages = ['session-store', 'session-projection', 'session-data-persisted', 'llm', 'session-title', 'session-persistence-jsonl', 'storage', 'storage-json',
   'storage-domain', 'workspace', 'session-query-sqlite', 'session-query'].map(dsh);
 const { executable, requireDsh, skip } = dshIntegrationRuntime(['@deepseek-ai/cordis', ...packages]);
 const title = 'Contrato A: Search independente com registro durável no DSH instalado';
@@ -42,6 +42,13 @@ if (executable) {
     const { apply: applyToolkit } = await import('../lib/index.js');
     const { DEFAULT_COMPONENTS } = await import('../src/components/index.js');
     const ctx = new Context();
+    // DSH 0.3: the data service owns the log; the store enters the Session built from it.
+    const createSession = async (id, { meta } = {}) => {
+      const session = ctx.sessions.prepare(await ctx.sessionData.create(id, meta), { mode: 'create' });
+      ctx.sessions.enter(session);
+      ctx.sessions.announce(session);
+      return session;
+    };
     async function mount(entry, config) {
       const fiber = ctx.plugin(entry, config);
       mounted.push(fiber);
@@ -118,7 +125,9 @@ if (executable) {
       assert.deepEqual(components.filter(entry => entry.active).map(entry => entry.id).sort(), [...expected].sort());
     }
 
-    await mount(plugin('session'));
+    await mount(plugin('session-data-persisted'));
+    await mount(plugin('session-store'));
+    await mount(plugin('session-projection'));
     await mount(plugin('session-persistence-jsonl'), { root: join(home, 'sessions'), compression: 'none' });
     await mount(plugin('storage'));
     const storageRoot = join(home, 'storage');
@@ -140,7 +149,7 @@ if (executable) {
     const [eligible, archived, second] = ids;
     const archivedTitle = 'Native archival title only';
     for (const [id, sessionTitle] of [[eligible, 'Native eligible title'], [archived, archivedTitle], [second, 'Native second title']]) {
-      const session = ctx.sessions.create(id, { meta: { cwd: home } });
+      const session = await createSession(id, { meta: { cwd: home } });
       session.append('session/title', { title: sessionTitle, messageSeqs: [], source: { kind: 'user' } });
       session.append('user/message', createUserMessage({ content: [{ type: 'text', text: `${term} ${id}` }],
         source: { kind: 'user' } }), { surfaceOp: 'append' });

@@ -22,7 +22,7 @@ import { tmpdir } from 'node:os';
 
 const packages = [
 	'llm', 'agent', 'agent-loop', 'tools', 'system-prompt', 'session-projection',
-	'session', 'token-meter', 'tool-executor-native', 'compaction-basic'
+	'session-store', 'session-data-persisted', 'token-meter', 'tool-registry-native', 'compaction-basic'
 ];
 const { executable, requireDsh, skip } = dshIntegrationRuntime(['@deepseek-ai/cordis', ...packages.map(name => `@deepseek-ai/dsh-${name}`)]);
 const AGY_VISIBLE_BYTES = 192_000;
@@ -99,14 +99,14 @@ if (executable) {
 					// What agy 1.5.16 actually lets the model see.
 					const visible = bytes.subarray(0, AGY_VISIBLE_BYTES).toString('utf8');
 					let response;
-					if (quotaExhausted && visible.includes('acting as a compaction engine')) {
+					if (quotaExhausted && visible.includes('CONTEXT CHECKPOINT COMPACTION')) {
 						summaries.push({ bytes: bytes.length, current: text.includes(current) });
 						// What agy 1.5.16 prints for an exhausted quota (captured from a real run).
 						child.stdout.end(`${JSON.stringify({ event: 'result', result: { status: 'ERROR', response: '', error: 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 107h16m44s.', finished_reason: 'error' } })}\n`);
 						setImmediate(() => child.emit('close', 3));
 						return;
 					}
-					if (visible.includes('acting as a compaction engine')) {
+					if (visible.includes('CONTEXT CHECKPOINT COMPACTION')) {
 						summaries.push({ bytes: bytes.length, current: text.includes(current) });
 						response = `## Primary Request and Intent\n- ${factsIn(visible).join(' ') || '(none)'}`;
 					} else if (visible.includes(current)) {
