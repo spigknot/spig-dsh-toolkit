@@ -87,7 +87,7 @@ if (executable) {
       return result.value;
     }
     const toggle = async (id, enabled) => (await rpc('setComponent', { id, enabled })).component;
-    const hostRoutes = ['/api/spig-toolkit.events', '/api/spig-toolkit.setComponent', '/api/spig-toolkit.setProviderOrder', '/api/spig-toolkit.status'];
+    const hostRoutes = ['/api/spig-toolkit.checkVersions', '/api/spig-toolkit.events', '/api/spig-toolkit.setComponent', '/api/spig-toolkit.setProviderOrder', '/api/spig-toolkit.status'];
     const searchRoutes = ['/api/spig-search.scanSession', '/api/spig-search.scanGlobal'];
     async function waitForSearch() {
       await t.waitFor(() => assert.ok(searchRoutes.every((route) => routes.has(route))), { timeout: 3000, interval: 10 });

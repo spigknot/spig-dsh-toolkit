@@ -60,7 +60,7 @@ test('the Installed page renders one switch for every registry row, including ge
     }
   }
   visit(h.list.component(h.list.options.inject()));
-  assert.deepEqual(switches, ['Configurações gerais','Seleção de subagentes','other']);
+  assert.deepEqual(switches, ['Configurações gerais','Subagents','other']);
   h.dispose();
 });
 
@@ -214,7 +214,7 @@ test('General Configs mounts its features and its tab, and takes all of them awa
   assert.equal(h.slots.get('spig-todo-reminder').options.name, 'conversation.session.header.utilities');
   assert.deepEqual(h.tabs(), ['general']);
   await h.status();
-  assert.deepEqual([...h.slots.keys()].sort(), ['spig-dsh-toolkit', 'spig-toolkit']);
+  assert.deepEqual([...h.slots.keys()].sort(), ['spig-dsh-toolkit', 'spig-dsh-toolkit-versions', 'spig-toolkit']);
   assert.deepEqual(h.tabs(), []);
   h.dispose();
 });
@@ -395,7 +395,7 @@ test('suppress only the adjacent healthy, sole toolkit orchestrator row in its o
 test('optional settings and selector locales follow active components independently', async () => {
   const h = harness();
   await h.status();
-  assert.deepEqual([...h.slots.keys()].sort(), ['spig-dsh-toolkit', 'spig-toolkit']);
+  assert.deepEqual([...h.slots.keys()].sort(), ['spig-dsh-toolkit', 'spig-dsh-toolkit-versions', 'spig-toolkit']);
   assert.equal(h.calls.includes('spig-general.get'), false);
   assert.deepEqual([...h.locales], ['settings.spigToolkit']);
   await h.status(active('subagent-selection'));
@@ -587,4 +587,80 @@ test('disabled Thinking factory is not loaded for native settings pickers', asyn
   assert.deepEqual(h.tabs(), ['subagent', 'general']);
   assert.ok(h.slots.has('settings.launcher'));
   h.dispose();
+});
+
+test('openSettingsSection opens the closed Settings modal, selects Spig Toolkit, and activates the target tab', async t => {
+  const h = harness();
+  const clicked = [];
+  let modalOpen = false;
+  const doc = globalThis.document;
+  t.after(() => { if (doc) globalThis.document = doc; else delete globalThis.document; h.dispose(); });
+  globalThis.document = {
+    querySelector(selector) {
+      if (selector === '[data-spig-gear-btn="1"]') {
+        return { click() { modalOpen = true; } };
+      }
+      return null;
+    },
+    querySelectorAll(selector) {
+      assert.equal(selector, '[data-shortcut-modal="settings"] nav button');
+      if (!modalOpen) return [];
+      return [{ textContent: 'Spig Toolkit', click: () => clicked.push('Spig Toolkit') }];
+    },
+  };
+  await h.status({ ...active('compaction-selector'), settingsSectionId: 'spig-compaction-selector' });
+  function clickLinks(node) {
+    if (Array.isArray(node)) node.forEach(clickLinks);
+    else if (node?.children) {
+      if (node.type === 'button' && node.children.includes('Abrir configurações')) node.props.onClick();
+      else clickLinks(node.children);
+    }
+  }
+  clickLinks(h.list.component(h.list.options.inject()));
+  assert.equal(modalOpen, true, 'opens closed Settings modal');
+  assert.deepEqual(clicked, ['Spig Toolkit']);
+  const { controller } = h.list.options.inject();
+  assert.equal(controller.settingsTabs.getSelected(), 'compaction');
+});
+
+test('Settings tabs use 4-column two-row grid and aligned component labels', async t => {
+  const h = harness([], {}, {
+    'compaction-selector': factory('compaction-selector', 'createCompactionSelectorClient'),
+    'archive-manager': factory('archive-manager', 'createArchiveManagerClient'),
+    'stt': () => ({ apply(ctx, host) { ctx.effect(() => host.registerSettingsTab({ id: 'stt', order: 35, label: 'Spig STT', component: () => null })); } }),
+  });
+  t.after(h.dispose);
+  await h.status(
+    active('compaction-selector'),
+    active('subagent-selection'),
+    active('stt'),
+    active('archive-manager'),
+    active('general-configs'),
+  );
+  const { controller } = h.list.options.inject();
+  const labels = controller.settingsTabs.getSnapshot().map((tab) => tab.label);
+  assert.deepEqual(labels, ['Compaction', 'Subagents', 'Spig STT', 'Archive Manager', 'General settings']);
+  const page = h.slots.get('spig-toolkit');
+  const tree = page.component({ ...page.options.inject() });
+  const styleText = tree.children[0].children.join('');
+  assert.match(styleText, /grid-template-columns:repeat\(4,max-content\)/);
+});
+
+test('plugins.detail.section renders Versions only for spig-dsh-toolkit and calls checkVersions RPC', async t => {
+  const h = harness([], {
+    'spig-toolkit.checkVersions': async (payload) => ({
+      ok: true,
+      value: { status: 'listed', installed: '2.4.0-rc.2', checkedAt: 1000, repo: 'spigknot/spig-dsh-toolkit', source: 'github', versions: [] },
+    }),
+  });
+  t.after(h.dispose);
+  const versionsSlot = h.slots.get('spig-dsh-toolkit-versions');
+  assert.ok(versionsSlot, 'registers plugins.detail.section slot');
+  const injected = versionsSlot.options.inject();
+  assert.equal(versionsSlot.component({ ...injected, subject: { kind: 'bundle', pkg: { name: 'other-plugin' } } }), null);
+  const rendered = versionsSlot.component({ ...injected, subject: { kind: 'bundle', pkg: { name: 'spig-dsh-toolkit', version: '2.4.0-rc.2' } } });
+  assert.ok(rendered && rendered.props['data-spig-toolkit-versions'] === '');
+  const checked = await injected.controller.checkVersions({ force: true });
+  assert.equal(checked.status, 'listed');
+  assert.ok(h.calls.includes('spig-toolkit.checkVersions'));
 });

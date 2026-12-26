@@ -2682,7 +2682,7 @@ function createArchiveManagerClient(require) {
     ctx.effect(() => setupSidebarEntry(ctx, t), 'spig-dsh-toolkit: archive manager sidebar entry');
     if (host?.registerSettingsTab) {
       ctx.effect(() => host.registerSettingsTab({
-        id: 'archive', order: 40, label: 'Archive',
+        id: 'archive', order: 40, label: 'Archive Manager',
         inject: () => ({ ctx }), component: ArchiveManagerPanel,
       }), 'spig-dsh-toolkit: archive settings tab');
       return;

@@ -53,7 +53,7 @@ test('subagent settings switch to the native model control when Thinking stops',
   });
   const renderPicker = () => {
     const tab = controller.settingsTabs.getSnapshot().find(entry => entry.id === 'subagent');
-    assert.equal(tab?.label, 'Subagent', 'subagent settings live in the toolkit tab');
+    assert.equal(tab?.label, 'Subagents', 'subagent settings live in the toolkit tab');
     const node = tab.component({ ctx: stubCtx, connection });
     return node.props.useThinking;
   };

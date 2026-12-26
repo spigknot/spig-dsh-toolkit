@@ -37,7 +37,7 @@ import { registerCompactionRpc } from "./compaction-selector/rpc.js";
  */
 export const compactionSelectorComponent = {
   id: "compaction-selector",
-  title: "Compaction Selector",
+  title: "Compaction",
   description: "Model that summarizes history when a conversation is compacted. Primary with optional fallback, for all or Antigravity-only conversations.",
   defaultEnabled: true,
   settingsSectionId: "spig-compaction-selector",

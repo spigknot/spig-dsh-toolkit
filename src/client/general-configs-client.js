@@ -176,7 +176,7 @@ function createGeneralConfigsClient(require) {
       const preferences = createPreferences(ctx.get("connection"));
       ctx.effect(() => mountFeatures(ctx, preferences, t), "spig-dsh-toolkit:general-configs features");
       if (host?.registerSettingsTab) ctx.effect(() => host.registerSettingsTab({
-        id: "general", order: 50, label: "General", component: GeneralSettingsPage, inject: () => ({ preferences, t }),
+        id: "general", order: 50, label: "General settings", component: GeneralSettingsPage, inject: () => ({ preferences, t }),
       }), "spig-dsh-toolkit:general-configs settings tab");
       preferences.load();
     },

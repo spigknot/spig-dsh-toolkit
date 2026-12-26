@@ -4,8 +4,10 @@
  * browser client can call `rpc.call('/api', 'spig-toolkit.status', {})` and
  * `rpc.call('/api', 'spig-toolkit.setComponent', { id, enabled })`.
  */
+import { createVersionChecker } from "./versions.js";
+
 export const TOOLKIT_RPC_PREFIX = "spig-toolkit.";
-export const TOOLKIT_RPC_ENDPOINTS = ["status", "setComponent", "setProviderOrder"];
+export const TOOLKIT_RPC_ENDPOINTS = ["status", "setComponent", "setProviderOrder", "checkVersions"];
 
 function readEnvelope(body) {
   if (typeof body !== "object" || body === null) return undefined;
@@ -37,7 +39,7 @@ function serverResponse(rpcId, result) {
   return Response.json({ type: "server-response", rpcId, result: normalized });
 }
 
-export async function dispatchToolkitRpc(manager, endpoint, payload) {
+export async function dispatchToolkitRpc(manager, endpoint, payload, options = {}) {
   try {
     switch (endpoint) {
       case "status":
@@ -52,6 +54,13 @@ export async function dispatchToolkitRpc(manager, endpoint, payload) {
         const updated = await manager.setEnabled(payload.id, payload.enabled);
         return { ok: true, value: { component: updated, status: manager.status() } };
       }
+      case "checkVersions": {
+        const checker = options.versionChecker ?? createVersionChecker({
+          getInstalledVersion: () => manager.identity?.version,
+        });
+        const force = Boolean(payload && typeof payload === "object" && payload.force === true);
+        return { ok: true, value: await checker.check({ force }) };
+      }
       default:
         return rpcError("toolkit/not-found", `unknown endpoint "${endpoint}"`);
     }
@@ -60,7 +69,7 @@ export async function dispatchToolkitRpc(manager, endpoint, payload) {
   }
 }
 
-function fetchRouteFor(endpoint, manager) {
+function fetchRouteFor(endpoint, manager, options) {
   const method = `${TOOLKIT_RPC_PREFIX}${endpoint}`;
   return {
     path: `/api/${method}`,
@@ -90,7 +99,7 @@ function fetchRouteFor(endpoint, manager) {
           error: { code: "gateway/bad-request", message: `expected method ${method}, got ${envelope.method}` },
         });
       }
-      const result = await dispatchToolkitRpc(manager, endpoint, envelope.payload);
+      const result = await dispatchToolkitRpc(manager, endpoint, envelope.payload, options);
       return serverResponse(envelope.rpcId, result);
     },
   };
@@ -140,14 +149,18 @@ function eventsRouteFor(manager) {
   };
 }
 
-export function registerToolkitRpc(ctx, manager) {
+export function registerToolkitRpc(ctx, manager, options = {}) {
+  const versionChecker = options.versionChecker ?? createVersionChecker({
+    getInstalledVersion: () => manager.identity?.version || undefined,
+  });
+  const dispatchOptions = { ...options, versionChecker };
   ctx.inject(["connection"], (connCtx) => {
     const connection = connCtx.get("connection");
     const register = connection?.fetch?.register;
     if (typeof register !== "function") return;
     for (const endpoint of TOOLKIT_RPC_ENDPOINTS) {
       connCtx.effect(
-        () => register(fetchRouteFor(endpoint, manager)),
+        () => register(fetchRouteFor(endpoint, manager, dispatchOptions)),
         `spig-dsh-toolkit: /api/${TOOLKIT_RPC_PREFIX}${endpoint} route`,
       );
     }

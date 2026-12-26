@@ -779,7 +779,7 @@ function createSubagentSelectionClient(require, Slider, ModelSelect, { modelPick
     const t = ctx.locale.bind(namespace);
     if (host?.registerSettingsTab) {
       ctx.effect(() => host.registerSettingsTab({
-        id: "subagent", order: 30, label: "Subagent",
+        id: "subagent", order: 30, label: "Subagents",
         inject: () => ({ ctx, connection: ctx.get("connection") }), component: Section,
       }), "spig-dsh-toolkit: subagent settings tab");
     } else {

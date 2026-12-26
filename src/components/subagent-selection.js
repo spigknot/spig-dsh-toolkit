@@ -2,7 +2,7 @@ import { installSubagentSelection } from './subagent-selection/runtime.js';
 
 export const subagentSelectionComponent = {
   id: 'subagent-selection',
-  title: 'Subagent Selection',
+  title: 'Subagents',
   description: 'Choose a model and reasoning effort for delegations from a session.',
   defaultEnabled: true,
   settingsSectionId: 'spig-subagent-selection',
