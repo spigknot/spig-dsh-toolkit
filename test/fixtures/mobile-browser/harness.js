@@ -4,7 +4,7 @@
 // stubs (documented seams: slots renderer, locale, layout, sessions,
 // connection snapshot). No search/picker logic is stubbed — Mobile and
 // General Configs clients run verbatim.
-// Scenario selected by ?scenario=desktop|phone|tablet|header. Result is written
+// Scenario selected by ?scenario=desktop|phone|tablet|header|drawer. Result is written
 // encoded into <output id="mobile-e2e-output"> and exposed as
 // window.__MOBILE_E2E__ for the CDP driver.
 (async () => {
@@ -89,6 +89,7 @@
     'plugins.bundle.config': document.getElementById('slot-toolkit-config'),
   };
   let toolkitController = null;
+  let openSettings = () => {};
   function ctxFor(cleanups = []) {
     const slots = {
       inject(_name, fn) { const dispose = fn(); if (typeof dispose === 'function') cleanups.push(dispose); return dispose; },
@@ -101,7 +102,7 @@
           host.appendChild(div);
           root = ReactDOMClient.createRoot(div);
           const props = { ...(def.inject ? def.inject() : {}) };
-          if (def.name === 'settings.launcher') Object.assign(props, { openSettings: () => {}, wide: true });
+          if (def.name === 'settings.launcher') Object.assign(props, { openSettings: () => openSettings(), wide: true });
           if (def.name === 'plugins.bundle.config' && props.controller) toolkitController = props.controller;
           ReactDOM.flushSync(() => root.render(h(Comp, props)));
         }
@@ -276,6 +277,38 @@
       await waitFor(() => !styleTag(), 'mobile style removed on tablet');
       result.tablet.styleGoneAfterOff = !styleTag();
       result.tablet.focusRestored = HTMLElement.prototype.focus === origFocus;
+    } else if (scenario === 'drawer') {
+      // DSH 0.3: the Settings overlay is inside a display:contents DocumentPortal,
+      // NOT a direct body child. Use the real gear, swipe listeners, dim and hit layer.
+      document.body.style.margin = '0';
+      const frame = $('#frame');
+      const drawer = $('._sidebarCol');
+      const portal = document.createElement('div');
+      portal.dataset.documentPortal = '';
+      portal.style.display = 'contents';
+      portal.innerHTML = `<div role="presentation" style="position:fixed;inset:0;z-index:1000">
+        <div role="dialog" aria-modal="true" data-shortcut-modal="settings" style="position:absolute;inset:0">
+          <button id="settings-close" style="position:absolute;right:0;top:200px;width:70px;height:80px">Close</button>
+        </div></div>`;
+      portal.querySelector('button').onclick = () => portal.remove();
+      openSettings = () => document.body.append(portal);
+      layout.toggleSidebar = () => { layout.sidebar.open = !frame.toggleAttribute('data-sidebar-collapsed'); };
+      await setMobile(true);
+      await waitFor(() => $('[data-mobile-nav="hit"]') && styleTag(), 'drawer mounted');
+      window.drawerProbe = {
+        gear: async () => {
+          await waitFor(() => $('[data-mobile-nav="hit"][data-active]'), 'drawer hit layer active');
+          $('[data-spig-gear-btn]').click();
+          await sleep(300);
+        },
+        dismiss: () => $('#settings-close').click(),
+        status: () => ({ closed: frame.hasAttribute('data-sidebar-collapsed'), settings: portal.isConnected }),
+        foreground: on => { portal.firstElementChild.style.zIndex = on ? '1500' : '1000'; },
+        target: x => {
+          const el = document.elementFromPoint(x, 240);
+          return drawer.contains(el) ? 'drawer' : el.dataset.mobileNav || el.id;
+        },
+      };
     } else if (scenario === 'header') {
       // Header actions matrix: real host buttons (utilities, corner and a
       // third-party action inside _headerActions) must stay visible and
@@ -363,9 +396,8 @@
     result.consoleErrorsAfter = consoleErrors.slice();
     result.pageErrorsAfter = pageErrors.slice();
     finish(result);
-    // The header-matrix scenario stays mounted: the CDP driver flips the
-    // device emulation on this live page and calls teardown() at the end.
-    if (scenario !== 'header') rootFork.dispose();
+    // Keep these scenarios mounted for live CDP touch and viewport checks.
+    if (scenario !== 'header' && scenario !== 'drawer') rootFork.dispose();
   } catch (e) {
     finish({ fatal: String((e && e.stack) || e) });
   }

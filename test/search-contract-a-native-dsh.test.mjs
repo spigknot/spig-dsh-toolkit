@@ -64,6 +64,7 @@ if (executable) {
     // in-process; no listener, login, session logs or profile from outside home.
     const browserPeer = { principal: { kind: 'owner' } };
     const routes = new Map();
+    ctx.reflect.provide('connection.authentication', {});
     ctx.reflect.provide('connection', {
       browserPeer,
       admit: () => ({ peer: browserPeer }),

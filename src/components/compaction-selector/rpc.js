@@ -244,7 +244,7 @@ function fetchRouteFor(endpoint, deps, connection) {
 }
 
 export function registerCompactionRpc(ctx, deps, endpoints = COMPACTION_RPC_ENDPOINTS) {
-  ctx.inject(["connection"], (connCtx) => {
+  ctx.inject(["connection", "connection.authentication"], (connCtx) => {
     const connection = connCtx.get("connection");
     const register = connection?.fetch?.register;
     if (typeof register !== "function") return;

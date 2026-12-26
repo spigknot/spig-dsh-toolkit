@@ -149,7 +149,8 @@ function fetchRouteFor(endpoint, deps, connection) {
 }
 
 export function registerSttRpc(ctx, deps) {
-  ctx.inject(["connection"], (connCtx) => {
+  // DSH 0.3: connection.admit() reads the authentication service in this route's Cordis scope.
+  ctx.inject(["connection", "connection.authentication"], (connCtx) => {
     const connection = connCtx.get("connection");
     if (typeof connection?.fetch?.register !== "function") return;
     connCtx.effect(

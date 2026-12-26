@@ -95,7 +95,7 @@ export async function handleHostFilesList(ctx, request) {
 
 /** Register the host directory listing route on Connection Fetch. */
 export function installHostFilePickerRoute(ctx) {
-  ctx.inject(['connection'], (scope) => {
+  ctx.inject(['connection', 'connection.authentication'], (scope) => {
     const connection = scope.get('connection');
     if (typeof connection?.fetch?.register !== 'function') return;
     scope.effect(() => connection.fetch.register({

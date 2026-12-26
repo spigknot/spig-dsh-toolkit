@@ -15,7 +15,7 @@ function fixture() {
   };
   installMobileHost({
     inject(keys, install) {
-      if (keys.length === 1 && keys.includes('connection')) install({
+      if (keys.includes('connection') && keys.includes('connection.authentication')) install({
         effect: fn => fn(),
         get(key) {
           if (key === 'connection') return connection;

@@ -65,6 +65,7 @@ if (executable) {
     const fibers = [];
     t.after(async () => { for (const f of fibers.reverse()) { try { await f.dispose(); } catch {} } });
     const routes = new Map();
+    ctx.reflect.provide('connection.authentication', {});
     ctx.reflect.provide('connection', { fetch: { register(r) { routes.set(r.path, r); return () => routes.delete(r.path); } } });
     // Teardown cancels a pending loopback first: without it a failed test
     // leaves the listener server open and the child never exits (90s hang).

@@ -27,6 +27,7 @@ if (executable) {
 
     const browserPeer = { principal: { kind: 'owner' } };
     const routes = new Map();
+    ctx.reflect.provide('connection.authentication', {});
     ctx.reflect.provide('connection', {
       browserPeer,
       admit: () => ({ peer: browserPeer }),

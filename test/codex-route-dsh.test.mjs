@@ -90,6 +90,7 @@ async function mounted(t, { first = accounts[0], fastAllowed = true } = {}) {
   const { subscriptionsComponent } = await import('../src/components/subscriptions.js');
   ({ flushLifecycleLogs: flush } = await import('../components/subscriptions/lib/lifecycle-journal.js'));
   const ctx = new (requireDsh('@deepseek-ai/cordis').Context)();
+  ctx.reflect.provide('connection.authentication', {});
   ctx.reflect.provide('connection', { fetch: { register(route) { routeHandlers.set(route.path, route); return () => routeHandlers.delete(route.path); } } });
   for (const [plugin, config] of [[requireDsh('@deepseek-ai/dsh-llm').default], [subscriptionsComponent.hostPlugin,
     { providers: [provider], codexClientVersion: '0.153.4', pool: { strategy: 'ordered' } }]]) {

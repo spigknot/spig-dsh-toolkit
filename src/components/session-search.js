@@ -7,7 +7,7 @@ export const sessionSearchComponent = {
   defaultEnabled: false,
   hostPlugin: {
     name: 'spig-dsh-toolkit:session-search',
-    inject: ['sessionQuery', 'workspaceRegistry', 'connection', 'loader'],
+    inject: ['sessionQuery', 'workspaceRegistry', 'connection', 'connection.authentication', 'loader'],
     async apply(ctx) {
       // Read-only exact scan over the native session corpus. No search
       // provider is mounted, no index is opened, and the global sessionQuery

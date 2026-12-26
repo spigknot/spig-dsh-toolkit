@@ -222,9 +222,66 @@ function composerGeometry() {
   } finally { fixture.remove(); }
 }
 
+async function verifySettingsSwipe(send, evaluate) {
+  const touch = async (type, x) => {
+    const reply = await send('Input.dispatchTouchEvent', { type, touchPoints: x == null ? [] : [{ x, y: 240 }] });
+    assert.equal(reply.error, undefined);
+  };
+  const settle = () => new Promise(resolve => setTimeout(resolve, 500));
+  const swipe = async (x, direction = -1) => {
+    await touch('touchStart', x);
+    for (const dx of [20, 80, 170]) await touch('touchMove', x + direction * dx);
+    await touch('touchEnd');
+    await settle();
+  };
+  const open = async () => {
+    await swipe(30, 1);
+    assert.deepEqual(await evaluate('drawerProbe.status()'), { closed: false, settings: false }, 'open by swipe');
+    await evaluate('drawerProbe.gear()');
+    assert.deepEqual(await evaluate('drawerProbe.status()'), { closed: false, settings: true }, 'gear keeps drawer open');
+  };
+  await open();
+  assert.equal(await evaluate('drawerProbe.target(350)'), 'hit');
+  await touch('touchStart', 350);
+  await touch('touchEnd');
+  await settle();
+  assert.deepEqual(await evaluate('drawerProbe.status()'), { closed: true, settings: true },
+    'tapping the backdrop still closes only the drawer');
+  for (const [x, target] of [[230, 'drawer'], [350, 'hit']]) {
+    await evaluate('drawerProbe.dismiss()');
+    await open();
+    assert.equal(await evaluate(`drawerProbe.target(${x})`), target);
+    await swipe(x);
+    assert.deepEqual(await evaluate('drawerProbe.status()'), { closed: true, settings: true },
+      `swipe from ${target} must close only the drawer above Settings`);
+    assert.equal(await evaluate('drawerProbe.target(350)'), 'settings-close');
+  }
+  await swipe(30, 1);
+  assert.deepEqual(await evaluate('drawerProbe.status()'), { closed: true, settings: true },
+    'Settings owns horizontal gestures after close');
+  await evaluate('drawerProbe.dismiss()');
+  await open();
+  await evaluate('drawerProbe.foreground(true)');
+  assert.equal(await evaluate('drawerProbe.target(350)'), 'settings-close');
+  await swipe(350);
+  assert.deepEqual(await evaluate('drawerProbe.status()'), { closed: false, settings: true },
+    'a swipe on foreground Settings must not move the drawer behind it');
+  await evaluate('drawerProbe.foreground(false)');
+  await touch('touchStart', 230);
+  await touch('touchMove', 150);
+  await evaluate(`document.body.insertAdjacentHTML('beforeend', '<div id="confirm" role="dialog" aria-modal="true"></div>')`);
+  await touch('touchMove', 70);
+  await touch('touchEnd');
+  await settle();
+  assert.deepEqual(await evaluate('drawerProbe.status()'), { closed: false, settings: true },
+    'a new dialog interrupts a drawer gesture over Settings');
+  await evaluate('document.getElementById("confirm").remove()');
+}
+
 const SCENARIOS = [
   { name: 'desktop', width: 1280, height: 800, pointer: 'fine', hover: 'hover', touch: false },
   { name: 'phone', width: 390, height: 844, pointer: 'coarse', hover: 'none', touch: true },
+  { name: 'drawer', width: 390, height: 844, pointer: 'coarse', hover: 'none', touch: true },
   { name: 'tablet', width: 1024, height: 768, pointer: 'coarse', hover: 'none', touch: true },
 ];
 
@@ -289,6 +346,7 @@ test('Mobile client behaves per viewport in headless Chrome (desktop/phone/table
       assert.equal(result.fatal, undefined, `${s.name} fatal: ${result.fatal}`);
       assert.deepEqual(result.pageErrors, [], `${s.name} page errors`);
       assert.deepEqual(result.consoleErrors, [], `${s.name} console.error calls`);
+      if (s.name === 'drawer') await verifySettingsSwipe(send, evaluate);
       results[s.name] = result;
     }
     assert.deepEqual(cdpConsoleErrors, [], 'CDP console.error events');

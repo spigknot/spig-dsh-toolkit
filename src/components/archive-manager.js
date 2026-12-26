@@ -9,7 +9,7 @@ export const archiveManagerComponent = {
   settingsSectionId: 'spig-archive-manager',
   hostPlugin: {
     name: 'spig-dsh-toolkit:archive-manager',
-    inject: ['workspaceRegistry', 'sessionQuery', 'connection', 'loader'],
+    inject: ['workspaceRegistry', 'sessionQuery', 'connection', 'connection.authentication', 'loader'],
     async apply(ctx) {
       await installArchiveManager(ctx, { dshHomePath });
     },

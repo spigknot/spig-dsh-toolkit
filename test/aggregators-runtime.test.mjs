@@ -151,6 +151,7 @@ if (executable) {
       async deleteRecord(id) { records.delete(id); },
     });
     const routes = new Map();
+    ctx.reflect.provide('connection.authentication', {});
     ctx.reflect.provide('connection', { fetch: { register(r) { routes.set(r.path, r); return () => routes.delete(r.path); } } });
     for (const name of packages.filter((n) => !['agent-loop', 'compaction-basic'].includes(n))) {
       const fiber = ctx.plugin(dsh(name).default ?? dsh(name));

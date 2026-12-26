@@ -81,6 +81,7 @@ if (executable) {
     // Offline transports/doubles (same seams as toolkit-toggle-dsh).
     const routes = new Map();
     const duplicates = [];
+    ctx.reflect.provide('connection.authentication', {});
     ctx.reflect.provide('connection', { fetch: { register(route) {
       if (routes.has(route.path)) duplicates.push(route.path);
       routes.set(route.path, route);

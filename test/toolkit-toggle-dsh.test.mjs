@@ -8,10 +8,107 @@ import { dshIntegrationRuntime, runDshIntegrationFile } from '../scripts/strict-
 
 const sqlite = '@deepseek-ai/dsh-session-query-sqlite';
 const queryPkg = '@deepseek-ai/dsh-session-query';
-const { executable, requireDsh, skip } = dshIntegrationRuntime(['@deepseek-ai/cordis', '@deepseek-ai/dsh-session-store', '@deepseek-ai/dsh-session-projection', '@deepseek-ai/dsh-session-data-persisted', '@deepseek-ai/dsh-llm', sqlite, queryPkg, '@deepseek-ai/dsh-client-connection']);
+const { executable, requireDsh, skip } = dshIntegrationRuntime(['@deepseek-ai/cordis', '@deepseek-ai/dsh-session-store', '@deepseek-ai/dsh-session-projection', '@deepseek-ai/dsh-session-data-persisted', '@deepseek-ai/dsh-llm', sqlite, queryPkg, '@deepseek-ai/dsh-client-connection', '@deepseek-ai/dsh-device-hub']);
 if (executable) {
   test('toolkit host toggles offline under the installed DSH runtime', () => runDshIntegrationFile(executable, import.meta.url, 30_000));
 } else {
+  test('owner routes recheck DSH 0.3 browser admission in their own Cordis scopes', { skip, timeout: 15_000 }, async t => {
+    const { Context } = requireDsh('@deepseek-ai/cordis');
+    const ctx = new Context();
+    const dir = await mkdtemp(join(tmpdir(), 'spig-browser-owner-'));
+    const previousHome = process.env.DSH_HOME;
+    process.env.DSH_HOME = dir;
+    t.after(async () => {
+      try {
+        await ctx.fiber.dispose();
+        // Unmount enqueues journal writes; let them finish before removing the test home.
+        const { flushLifecycleLogs } = await import('../components/subscriptions/lib/lifecycle-journal.js');
+        await flushLifecycleLogs();
+      }
+      finally {
+        if (previousHome === undefined) delete process.env.DSH_HOME;
+        else process.env.DSH_HOME = previousHome;
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+    const { DEFAULT_COMPONENTS } = await import('../src/components/index.js');
+    let reads = 0;
+    ctx.reflect.provide('credentials', { async describe() { reads++; return { configured: false }; } });
+    // A plain connection double misses Cordis's access check inside connection.admit().
+    await ctx.plugin(requireDsh('@deepseek-ai/dsh-client-connection'), {}).await();
+    await ctx.plugin(requireDsh('@deepseek-ai/dsh-device-hub').default, {}).await();
+    const browser = ctx.connection.createPeer({ principal: { kind: 'owner' } });
+    const api = ctx.connection.createPeer({ principal: { kind: 'owner' } });
+    ctx.deviceHub.bindLogin(browser, { id: 'stt-test-phone', kind: 'phone', secure: false });
+    let admitted = browser;
+    ctx.connection.authentication.register({ authenticate: () => admitted });
+    await ctx.plugin(requireDsh('@deepseek-ai/dsh-llm').default).await();
+    const services = {
+      sessionQuery: { observeSession: () => assert.fail('no session reads'), filterSessions: async () => [] },
+      workspaceRegistry: { list: () => [], archivedSessionIds: [] },
+      loader: { import: async name => { assert.equal(name, queryPkg); return requireDsh(name); } },
+      subagents: {}, agents: { get: () => undefined }, agentPresets: { serviceFor: () => undefined },
+      sessionProjections: { snapshot: () => ({ values: {} }) },
+      settings: { writable: false, get: () => undefined, describe: () => [] },
+      timer: { setTimeout: () => () => {}, setInterval: () => () => {} },
+    };
+    for (const [name, value] of Object.entries(services)) ctx.reflect.provide(name, value);
+    for (const id of ['stt', 'mobile', 'session-search', 'archive-manager', 'compaction-selector', 'subagent-selection', 'subscriptions']) {
+      await ctx.plugin(DEFAULT_COMPONENTS.find(c => c.id === id).hostPlugin, {}).await();
+    }
+    const transport = ctx.connection.createSharedFetchHandler('/api');
+    const call = (method, origin = 'http://localhost:12345') => {
+      const list = method === 'mobile-nav.host-files.list';
+      const type = method.startsWith('subscriptions-auth.') ? 'text/plain' : 'application/json';
+      const payload = method === 'spig-subagent.get' ? { scope: 'global' } : {};
+      const request = new Request(`http://dsh.internal/api/${method}${list ? '?path=relative' : ''}`, {
+        method: list ? 'GET' : 'POST', headers: { host: 'localhost:12345', origin, 'content-type': type },
+        body: list ? undefined : JSON.stringify({ type: 'client-request', method, rpcId: 'offline', payload }),
+      });
+      return transport.fetch(request, admitted ?? browser);
+    };
+    const ticket = await call('spig-stt.ticket');
+    assert.equal(ticket.status, 200, 'an admitted browser must be able to start dictation');
+    assert.equal(ticket.headers.get('cache-control'), 'no-store');
+    assert.deepEqual((await ticket.json()).result, { ok: true, value: { provider: 'nemotron', language: 'pt', credential: null } });
+    // Reach input validation without deleting a session, saving a selection,
+    // reading a directory, sending audio or changing provider settings.
+    const checks = [
+      ['spig-stt.transcribe', 415, 403],
+      ['mobile-nav.session.delete', 400, 403],
+      ['mobile-nav.host-files.list', 400, 403],
+      ['spig-search.scanSession', 'search/bad-request', 'search/forbidden'],
+      ['spig-archive.capabilities', 'ok', 'archive/forbidden'],
+      ['spig-compaction.set', 'compaction/bad-request', 'compaction/forbidden'],
+      ['spig-subagent.get', 'ok', 'spig-subagent/forbidden'],
+      ['subscriptions-auth.agyMetrics', 415, 403],
+      ['subscriptions-auth.setAgyMetrics', 415, 403],
+    ];
+    async function checkRoutes(allowed) {
+      const actual = {}, expected = {};
+      for (const [method, success, denied] of checks) {
+        const response = await call(method);
+        const result = response.status === 200 ? (await response.json()).result : null;
+        actual[method] = result ? (result.ok ? 'ok' : result.error.code) : response.status;
+        expected[method] = allowed ? success : denied;
+      }
+      assert.deepEqual(actual, expected);
+    }
+    await checkRoutes(true);
+    const before = reads;
+    assert.ok(before > 0);
+    assert.equal((await call('spig-stt.ticket', 'https://other.invalid')).status, 403);
+    await browser.dispose();
+    for (const peer of [browser, api, undefined]) {
+      admitted = peer;
+      await checkRoutes(false);
+      for (const endpoint of ['get', 'update', 'setKey', 'ticket']) {
+        assert.equal((await call(`spig-stt.${endpoint}`)).status, 403, endpoint);
+      }
+    }
+    assert.equal(reads, before, 'denials precede all credential reads');
+  });
+
   test('toolkit RPC toggles isolate siblings and preserve an existing sessionQuery consumer across host remounts', { skip, timeout: 20_000 }, async t => {
     const home = await mkdtemp(join(tmpdir(), 'dsh-toolkit-toggle-'));
     const previousHome = process.env.DSH_HOME;
@@ -53,6 +150,7 @@ if (executable) {
     const routes = new Map();
     const duplicates = [];
     const browserPeer = { principal: { kind: 'owner' } };
+    ctx.reflect.provide('connection.authentication', {});
     ctx.reflect.provide('connection', { browserPeer, admit: () => ({ peer: browserPeer }), fetch: { register(route) {
       if (routes.has(route.path)) duplicates.push(route.path);
       routes.set(route.path, route);
@@ -176,6 +274,7 @@ if (executable) {
       assert.deepEqual(duplicates, []);
       assert.ok(adapters.size > 0, 'Subscriptions registered adapters with DSH');
       assert.ok(routes.has('/api/mobile-nav.session.delete'));
+      assert.ok(routes.has('/api/spig-stt.ticket'));
       assertConsumer();
     };
     await assertTogether();
@@ -252,6 +351,7 @@ if (executable) {
       } });
     }
     const bareRoutes = new Map();
+    bare.reflect.provide('connection.authentication', {});
     bare.reflect.provide('connection', { fetch: { register(route) {
       bareRoutes.set(route.path, route);
       return () => bareRoutes.delete(route.path);

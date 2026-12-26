@@ -114,7 +114,7 @@ export function installMobileHost(ctx) {
       'spig-dsh-toolkit:mobile: session deletion lifecycle',
     );
   });
-  ctx.inject(['connection'], (scope) => {
+  ctx.inject(['connection', 'connection.authentication'], (scope) => {
     const connection = scope.get('connection');
     if (typeof connection?.fetch?.register !== 'function') return;
     scope.effect(() => connection.fetch.register({

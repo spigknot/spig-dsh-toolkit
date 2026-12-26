@@ -240,6 +240,7 @@ describe('Mobile host — delete-session', () => {
       ctx.set('webServer', webServer);
       ctx.provide('sessionPersistence');
       ctx.set('sessionPersistence', { config: { root }, list: async () => [] });
+      ctx.provide('connection.authentication', {});
       ctx.provide('connection');
       let admitted = false;
       ctx.set('connection', {

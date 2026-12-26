@@ -457,6 +457,7 @@ function createSidebarSwipeCore(opts) {
   let openFollowArmed = false;
   let openFollowRefused = false;
   let strokeMode = 'drawer';
+  let coveredSettings = null;
   let lockFilesOpen = false;
   let cvDeferred = false;
   let armRevealRaf = 0;
@@ -476,7 +477,8 @@ function createSidebarSwipeCore(opts) {
     const frame = getFrame();
     return frame !== null && !frame.hasAttribute('data-sidebar-collapsed');
   };
-  const modalOpenNow = () => foreignModalOpen();
+  const modalOpenNow = () =>
+    (coveredSettings !== null && !drawerOpenNow()) || foreignModalOpen(coveredSettings);
   const takeoverActive = () =>
     document.documentElement.hasAttribute('data-dsh-taskboard-active') ||
     document.documentElement.hasAttribute('data-dsh-ssh-active') ||
@@ -709,6 +711,7 @@ function createSidebarSwipeCore(opts) {
     tracking = false;
     samples = [];
     strokeMode = 'drawer';
+    coveredSettings = null;
     lockFilesOpen = false;
     guard.clearStrokeLocked();
   }
@@ -756,15 +759,22 @@ function createSidebarSwipeCore(opts) {
 
   function beginStroke(event) {
     if (onCooldown()) return false;
-    if (modalOpenNow()) return false;
+    if (!(event.target instanceof Element)) return false;
+    const open = drawerOpenNow();
+    // DSH 0.3 can portal Settings behind the drawer. Trust the initial hit
+    // target, not a z-index or the moving pointer. Other dialogs still block.
+    const onDrawer = open && (getDrawer()?.contains(event.target) ||
+      (event.target.parentElement === getFrame() && event.target.matches('[data-mobile-nav="hit"][data-active]')));
+    const settings = onDrawer
+      ? document.querySelector('[role="dialog"][aria-modal="true"][data-shortcut-modal="settings"]')
+      : null;
+    if (foreignModalOpen(settings)) return false;
     if (takeoverActive()) return false;
     if (selectionOwnsStroke()) return false;
     if (dragMarkYields(event)) return false;
     if (floatingWidgetYields(event)) return false;
-    if (!(event.target instanceof Element)) return false;
     if (targetOwnsHorizontalGesture(event.target)) return false;
     if (findHorizontalScroller(chainFrom(event.target)) !== null) return false;
-    const open = drawerOpenNow();
     const panelOpen = filesPanelOpen();
     if (open || panelOpen) {
       const frame = getFrame();
@@ -777,6 +787,7 @@ function createSidebarSwipeCore(opts) {
     } else {
       strokeMode = 'pending';
     }
+    coveredSettings = settings;
     trackingPointer = event.pointerId;
     tracking = false;
     startX = event.clientX;
@@ -838,12 +849,12 @@ function createSidebarSwipeCore(opts) {
     const dx = event.clientX - startX;
     const dy = event.clientY - startY;
     const wasLockDrawerOpen = lockDrawerOpen;
+    const modal = wasTracking && modalOpenNow();
     resetStroke();
     if (!wasTracking) {
       if (armedOpen) commitFollowClose(ctx);
       return;
     }
-    const modal = modalOpenNow();
     const verdict = modal || (!armedOpen && onCooldown())
       ? 'none'
       : filesMode

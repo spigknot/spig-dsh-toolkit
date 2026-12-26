@@ -157,13 +157,14 @@ function getDrawer() {
  * INSIDE the _sidebarCol column, so a bare [aria-modal] probe would yield to
  * the drawer itself. Every match is checked (the drawer's own dialog may be
  * first in document order while a sheet opened on top of it is missed).
+ * A close stroke may exclude the exact Settings dialog it started above.
  */
-function foreignModalOpen() {
+function foreignModalOpen(coveredSettings = null) {
   const modals = document.querySelectorAll('[aria-modal="true"]');
   if (modals.length === 0) return false;
   const drawer = getDrawer();
   if (drawer === null) return true;
-  for (const modal of modals) if (!drawer.contains(modal)) return true;
+  for (const modal of modals) if (modal !== coveredSettings && !drawer.contains(modal)) return true;
   return false;
 }
 

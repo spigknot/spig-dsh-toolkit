@@ -2300,7 +2300,7 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
 * @param modelDefaults - optional per-model default-effort state backing `modelDefaults`/`setModelDefault`.
 */
 function registerAuthRpc(ctx, controller, speed, proxy = void 0, modelDefaults = void 0, providerSettings = void 0, providerInitFailures = void 0) {
-	ctx.inject(["connection"], (ctx$1) => {
+	ctx.inject(["connection", "connection.authentication"], (ctx$1) => {
 		const connection = ctx$1.get("connection");
 		const handler = async (endpoint, payload, signal) => {
 			try {

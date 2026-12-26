@@ -8,7 +8,7 @@ export const subagentSelectionComponent = {
   settingsSectionId: 'spig-subagent-selection',
   hostPlugin: {
     name: 'spig-dsh-toolkit:subagent-selection',
-    inject: ['subagents', 'llm', 'agents', 'agentPresets', 'connection', 'sessionQuery', 'sessionProjections', 'workspaceRegistry'],
+    inject: ['subagents', 'llm', 'agents', 'agentPresets', 'connection', 'connection.authentication', 'sessionQuery', 'sessionProjections', 'workspaceRegistry'],
     apply(ctx) { installSubagentSelection(ctx); },
   },
 };

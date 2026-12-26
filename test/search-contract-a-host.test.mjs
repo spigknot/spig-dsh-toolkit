@@ -79,6 +79,7 @@ async function mountSearch(t, { initial = [archived], staleTrash = false, missin
   const browserPeer = { principal: { kind: 'owner' } };
   let native = initial;
   const services = {
+    'connection.authentication': {},
     connection: {
       browserPeer,
       admit: () => ({ peer: browserPeer }),
@@ -117,7 +118,7 @@ async function mountSearch(t, { initial = [archived], staleTrash = false, missin
   const scope = {
     ...services,
     get(name) {
-      assert.ok(['sessionQuery', 'connection', 'loader', 'workspaceRegistry'].includes(name), `unexpected Search service: ${name}`);
+      assert.ok(['sessionQuery', 'connection', 'connection.authentication', 'loader', 'workspaceRegistry'].includes(name), `unexpected Search service: ${name}`);
       return services[name];
     },
     effect(fn) { const off = fn(); if (typeof off === 'function') cleanup.push(off); },
