@@ -299,6 +299,11 @@
         gear: async () => {
           await waitFor(() => $('[data-mobile-nav="hit"][data-active]'), 'drawer hit layer active');
           $('[data-spig-gear-btn]').click();
+          await sleep(500);
+        },
+        openSettings: async () => {
+          await waitFor(() => $('[data-mobile-nav="hit"][data-active]'), 'drawer hit layer active');
+          openSettings();
           await sleep(300);
         },
         dismiss: () => $('#settings-close').click(),

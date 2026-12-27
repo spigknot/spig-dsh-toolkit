@@ -234,11 +234,18 @@ async function verifySettingsSwipe(send, evaluate) {
     await touch('touchEnd');
     await settle();
   };
+  await swipe(30, 1);
+  assert.deepEqual(await evaluate('drawerProbe.status()'), { closed: false, settings: false }, 'open by swipe');
+  await evaluate('drawerProbe.gear()');
+  assert.deepEqual(await evaluate('drawerProbe.status()'), { closed: true, settings: true },
+    'clicking the gear automatically closes the drawer and opens Settings');
+  assert.equal(await evaluate('drawerProbe.target(350)'), 'settings-close');
+  await evaluate('drawerProbe.dismiss()');
   const open = async () => {
     await swipe(30, 1);
     assert.deepEqual(await evaluate('drawerProbe.status()'), { closed: false, settings: false }, 'open by swipe');
-    await evaluate('drawerProbe.gear()');
-    assert.deepEqual(await evaluate('drawerProbe.status()'), { closed: false, settings: true }, 'gear keeps drawer open');
+    await evaluate('drawerProbe.openSettings()');
+    assert.deepEqual(await evaluate('drawerProbe.status()'), { closed: false, settings: true }, 'settings opened behind drawer');
   };
   await open();
   assert.equal(await evaluate('drawerProbe.target(350)'), 'hit');

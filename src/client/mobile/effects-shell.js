@@ -1063,7 +1063,7 @@ function installDrawerLayer(ctx, reconciler, panelExit, deps) {
 const DRAWER_CLOSE_TAP_NAV_SLOP_PX = 12;
 
 const TAP_CLOSE_NAV_SELECTOR =
-  'button[data-dsh-taskboard-entry], button[data-dsh-ssh-entry], [class*="newSession"], [class*="sessionRow"], [class*="searchResultRow"], [class*="searchResultWorkspace"], [class*="panelRow"]';
+  'button[data-dsh-taskboard-entry], button[data-dsh-ssh-entry], [data-spig-gear-btn], [class*="newSession"], [class*="sessionRow"], [class*="searchResultRow"], [class*="searchResultWorkspace"], [class*="panelRow"]';
 
 /** Max-norm tap slop test (per-axis), ported from session-row-fiber.ts. */
 function shellIsTapWithinSlop(from, to, slopPx) {
@@ -2170,7 +2170,6 @@ function installDebugBadge(ctx) {
     if (cleanup !== null) cleanup();
   };
 }
-
 
 
 
