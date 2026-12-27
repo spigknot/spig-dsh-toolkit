@@ -17,13 +17,19 @@ export function defaultStatePath(dshHomePathFn) {
   return join(base, "plugins", "spig-dsh-toolkit", "components.json");
 }
 
+function isValidProviderIdList(ids) {
+  return Array.isArray(ids) && ids.length <= 4096 &&
+    !ids.some(id => typeof id !== 'string' || !id.trim() || id.length > 512) &&
+    new Set(ids).size === ids.length;
+}
+
 function parseProviderOrder(value) {
-  const { enabled, ids } = value ?? {};
-  if (typeof enabled !== 'boolean' || !Array.isArray(ids) || ids.length > 4096 ||
-      ids.some(id => typeof id !== 'string' || !id.trim() || id.length > 512) || new Set(ids).size !== ids.length) {
+  const { enabled, ids, hidden } = value ?? {};
+  if (typeof enabled !== 'boolean' || !isValidProviderIdList(ids) ||
+      (hidden !== undefined && !isValidProviderIdList(hidden))) {
     throw new Error('Invalid provider order');
   }
-  return { enabled, ids: [...ids] };
+  return hidden?.length ? { enabled, ids: [...ids], hidden: [...hidden] } : { enabled, ids: [...ids] };
 }
 
 export class ComponentStateStore {
@@ -102,6 +108,7 @@ export class ComponentStateStore {
     // Merge discoveries inside the same queue as Apply. A late catalogue
     // must never restore an old order or re-enable a disabled preference.
     const previous = this.providerOrder?.ids ?? [];
+    const previousHidden = this.providerOrder?.hidden ?? [];
     const append = value?.append === true;
     if (append && !this.providerOrder?.enabled) return;
     const next = parseProviderOrder(append ? { enabled: true, ids: value.ids } : value);
@@ -111,7 +118,17 @@ export class ComponentStateStore {
     const ids = append ? [...new Set([...previous, ...next.ids])]
       : previous.map(id => available.has(id) ? next.ids[cursor++] : id).concat(next.ids.slice(cursor));
     if (append && ids.length === previous.length) return;
-    const order = parseProviderOrder({ enabled: next.enabled, ids });
+    let hidden;
+    if (append || value?.hidden === undefined) {
+      hidden = previousHidden;
+    } else {
+      // Unavailable providers keep their hidden flag; visible rows reflect the submitted checkboxes.
+      hidden = [...new Set([
+        ...previousHidden.filter(id => !available.has(id)),
+        ...(next.hidden ?? []),
+      ])];
+    }
+    const order = parseProviderOrder({ enabled: next.enabled, ids, hidden });
     await this._persistState(this.state, order);
     this.providerOrder = order;
   }

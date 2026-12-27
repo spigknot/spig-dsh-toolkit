@@ -502,6 +502,36 @@ test('Thinking order is persisted before broadcast and survives component toggle
   assert.deepEqual(manager.status().providerOrder, disabled);
 });
 
+test('hidden providers persist independently of order, survive restarts, and preserve unavailable entries', async t => {
+  const dir = makeTempDir();
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const filePath = join(dir, 'components.json');
+  const registry = createComponentRegistry(createFakeComponents().components);
+  const store = new ComponentStateStore({filePath, defaults: registry.defaults()});
+  const manager = new ToolkitComponentManager(createMockCordisContext().ctx, {}, {registry, store});
+  t.after(() => manager.disposeAll());
+  await manager.mountEnabled();
+  const save = payload => dispatchToolkitRpc(manager, 'setProviderOrder', payload);
+  assert.equal((await save({enabled: false, ids: ['alpha', 'beta'], hidden: ['alpha']})).ok, true);
+  assert.deepEqual(new ComponentStateStore({filePath}).providerOrder, {enabled: false, ids: ['alpha', 'beta'], hidden: ['alpha']});
+  // Invalid hidden lists are rejected without mutating state.
+  assert.equal((await save({enabled: false, ids: ['alpha', 'beta'], hidden: ['dup', 'dup']})).ok, false);
+  assert.equal((await save({enabled: false, ids: ['alpha', 'beta'], hidden: 'alpha'})).ok, false);
+  assert.deepEqual(manager.status().providerOrder, {enabled: false, ids: ['alpha', 'beta'], hidden: ['alpha']});
+  // Saving a partial catalogue preserves the hidden flag of unavailable providers.
+  assert.equal((await save({enabled: true, ids: ['beta', 'gamma'], hidden: ['gamma']})).ok, true);
+  assert.deepEqual(manager.status().providerOrder, {enabled: true, ids: ['alpha', 'beta', 'gamma'], hidden: ['alpha', 'gamma']});
+  // Auto-discovered providers preserve hidden entries.
+  assert.equal((await save({append: true, ids: ['delta']})).ok, true);
+  assert.deepEqual(manager.status().providerOrder, {enabled: true, ids: ['alpha', 'beta', 'gamma', 'delta'], hidden: ['alpha', 'gamma']});
+  // Clearing visible hidden providers removes only visible ones, keeping unavailable ones.
+  assert.equal((await save({enabled: true, ids: ['beta', 'gamma', 'delta'], hidden: []})).ok, true);
+  assert.deepEqual(manager.status().providerOrder, {enabled: true, ids: ['alpha', 'beta', 'gamma', 'delta'], hidden: ['alpha']});
+  // Clearing the last hidden provider drops the empty hidden property.
+  assert.equal((await save({enabled: false, ids: ['alpha', 'beta', 'gamma', 'delta'], hidden: []})).ok, true);
+  assert.deepEqual(new ComponentStateStore({filePath}).providerOrder, {enabled: false, ids: ['alpha', 'beta', 'gamma', 'delta']});
+});
+
 test("dispatchToolkitRpc handles status, setComponent, and invalid requests", async () => {
   const dir = makeTempDir();
   const filePath = join(dir, "components.json");

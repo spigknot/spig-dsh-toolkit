@@ -13,7 +13,7 @@ function loadThinkingClient(reactStub) {
       load(entry) { loaded = entry; },
     },
   };
-  new Function('window', source.replace('exports.apply = apply;', 'exports.ProviderOrderTab = ProviderOrderTab; exports.resolver = createModelDirectoryFaceResolver; exports.rememberProviders = rememberProviders; exports.reorderProviders = reorderProviders; exports.orderedProviders = orderedProviders; exports.composerMenuRoom = composerMenuRoom; exports.apply = apply;'))(win);
+  new Function('window', source.replace('exports.apply = apply;', 'exports.ProviderOrderTab = ProviderOrderTab; exports.resolver = createModelDirectoryFaceResolver; exports.rememberProviders = rememberProviders; exports.reorderProviders = reorderProviders; exports.orderedProviders = orderedProviders; exports.visibleProviders = visibleProviders; exports.composerMenuRoom = composerMenuRoom; exports.apply = apply;'))(win);
   assert.ok(loaded && typeof loaded.factory === 'function', 'client bundle registers factory');
   return loaded.factory((specifier) => {
     if (specifier === 'react') return reactStub;
@@ -84,6 +84,53 @@ test('provider order is stable across refreshes without mutating model or reason
   assert.equal(orderedProviders([...native].reverse(), order)[0], native[3]);
   assert.equal(orderedProviders(native, {...order, enabled: false}), native);
   assert.equal(orderedProviders(native), native);
+});
+
+test('visibleProviders hides checked providers even when custom ordering is off', () => {
+  const { visibleProviders } = loadThinkingClient({ createElement() {} });
+  const native = Object.freeze(['b', 'z', 'a', 'c'].map(id => ({ id, models: [{id: 'same'}] })));
+  assert.equal(typeof visibleProviders, 'function');
+  assert.equal(visibleProviders(native), native);
+  assert.equal(visibleProviders(native, { enabled: false, ids: ['c', 'b'], hidden: [] }), native);
+  assert.deepEqual(visibleProviders(native, { enabled: false, ids: ['c', 'b'], hidden: ['z', 'missing'] }).map(g => g.id), ['b', 'a', 'c']);
+  assert.deepEqual(visibleProviders(native, { enabled: true, ids: ['c', 'b'], hidden: ['b'] }).map(g => g.id), ['c', 'z', 'a']);
+});
+
+test('ProviderOrderTab Hide checkbox works independently of ordering and retries failures', async () => {
+  const rows = [{id:'a', name:'Zulu'}, {id:'b', name:'Beta'}, {id:'c', name:'Alpha'}];
+  const state = [{rows}, 0, null, ''];
+  let cursor, nodes, saved = { enabled: false, ids: [] }, fail = false;
+  const { ProviderOrderTab } = loadThinkingClient({
+    createElement(type, props, ...children) { nodes.push({type, props, children}); },
+    useState() { const i = cursor++; return [state[i], value => { state[i] = value; }]; },
+    useEffect() {}, useSyncExternalStore: () => saved,
+  });
+  const writes = [];
+  const providerOrder = { async save(next) { writes.push(next); if (fail) throw Error('offline'); saved = next; } };
+  const render = () => {
+    nodes = []; cursor = 0;
+    ProviderOrderTab({ providerOrder, t: key => key });
+    return key => nodes.find(n => n.type === key || n.children.includes(key) || n.props?.['aria-label'] === key).props;
+  };
+  const hideBeta = render()('hide: Beta');
+  assert.equal(hideBeta.disabled, false);
+  assert.equal(hideBeta.checked, false);
+  await hideBeta.onChange({ target: { checked: true } });
+  assert.deepEqual(saved, { enabled: false, ids: ['a', 'b', 'c'], hidden: ['b'] });
+  assert.equal(render()('hide: Beta').checked, true);
+  // Enabling custom order and sorting preserves hidden providers.
+  await render()('input').onChange({ target: { checked: true } });
+  assert.deepEqual(saved, { enabled: true, ids: ['a', 'b', 'c'], hidden: ['b'] });
+  await render()('sort').onClick();
+  assert.deepEqual(saved, { enabled: true, ids: ['c', 'b', 'a'], hidden: ['b'] });
+  // Retrying a failed unhide sends the empty hidden array to clear it.
+  fail = true;
+  await render()('hide: Beta').onChange({ target: { checked: false } });
+  assert.deepEqual(saved.hidden, ['b']);
+  fail = false;
+  await render()('retry').onClick();
+  assert.deepEqual(saved, { enabled: true, ids: ['c', 'b', 'a'], hidden: [] });
+  assert.equal(writes.length, 5);
 });
 
 test('only new IDs from the complete composer directory are appended, never when disabled', async () => {

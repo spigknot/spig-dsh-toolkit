@@ -183,5 +183,49 @@
   assert(document.activeElement!==main.querySelector('[data-seat-model-search]'),'touch opened the keyboard');
   window.matchMedia=originalMedia;
   assert(orders.length===2 && !unexpected.length,'reopening triggered a write');
+  // Hide Alpha in Model Picker settings: composer must hide it while keeping the active
+  // session label/slider functional, and compaction/subagents must still show it.
+  root.render(h(thinking.component,thinking.inject()));
+  const hideAlpha=await wait(()=>main.querySelector('input[type=checkbox][aria-label="Hide: Alpha"]'),'Hide checkbox for Alpha');
+  hideAlpha.click();
+  await wait(()=>orders.length===3 && main.textContent.includes('Order saved.'),'hide autosaved');
+  assert(orders[2].hidden?.join(',')==='a','wrong hidden providers saved');
+  // Disable custom ordering: Hide must still apply in the composer.
+  main.querySelector('input[type=checkbox]').click();
+  await wait(()=>orders.length===4 && main.textContent.includes('Order saved.'),'order off with hidden autosaved');
+  assert(!orders[3].enabled && orders[3].hidden?.join(',')==='a','disabling order dropped hidden providers');
+  const hiddenActive = Object.freeze({provider:'a',model:'beta',reasoningEffort:'low'});
+  catalog.current = hiddenActive;
+  root.render(h(slot.C,slot.entry.inject('s')));
+  const hiddenTrigger = await wait(()=>main.querySelector('[data-seat-trigger]'),'composer trigger on hidden active provider');
+  assert(hiddenTrigger.textContent.includes('Alpha') && hiddenTrigger.textContent.includes('BETA'),'hidden active provider lost seat label');
+  hiddenTrigger.click();
+  assert(await wait(()=>main.querySelector('[data-seat-input]'),'hidden active provider lost effort slider'), 'missing effort slider');
+  (await wait(()=>main.querySelector('button[aria-haspopup=listbox]'),'Model row with hidden provider')).click();
+  const hiddenMenu = await wait(()=>main.querySelector('[data-composer-menu]'),'composer list with hidden provider');
+  assert(!hiddenMenu.textContent.includes('Alpha') && hiddenMenu.textContent.includes('Provider'),'composer still showed hidden provider Alpha');
+  // Compaction and Subagent pickers must NOT be affected by composer Hide.
+  catalog.current = chat;
+  compact = {...compact, providers: providerGroups};
+  main.style.cssText = '';
+  await mount();
+  for (const box of [comp(), subPanel()]) {
+    const seat = await field(box, 'primary');
+    (await wait(()=>seat.querySelector('[data-seat-trigger]:not(:disabled)'), box.id + ' primary trigger')).click();
+    (await wait(()=>seat.querySelector('button[aria-haspopup=listbox]'), box.id + ' model list trigger')).click();
+    const settingsMenu = await wait(()=>seat.querySelector('[data-seat-model-menu]'), box.id + ' model menu');
+    assert(settingsMenu.textContent.includes('Alpha') && settingsMenu.textContent.includes('Provider'), box.id + ' hid provider Alpha');
+  }
+  // Unhiding Alpha restores it in the composer picker.
+  root.render(h(thinking.component,thinking.inject()));
+  (await wait(()=>main.querySelector('input[type=checkbox][aria-label="Hide: Alpha"]'),'Hide checkbox to uncheck')).click();
+  await wait(()=>orders.length===5 && main.textContent.includes('Order saved.'),'unhide autosaved');
+  assert(Array.isArray(orders[4].hidden) && orders[4].hidden.length===0,'unhide did not clear hidden array');
+  main.style.cssText='position:fixed;bottom:20px;right:20px;width:360px';
+  root.render(h(slot.C,slot.entry.inject('s')));
+  (await wait(()=>main.querySelector('[data-seat-trigger]'),'reopen composer after unhide')).click();
+  (await wait(()=>main.querySelector('button[aria-haspopup=listbox]'),'Model row after unhide')).click();
+  const restoredMenu = await wait(()=>main.querySelector('[data-composer-menu]'),'composer list after unhide');
+  assert(restoredMenu.textContent.includes('Alpha') && restoredMenu.textContent.includes('Provider'),'unhidden provider Alpha did not reappear');
   finish(null);
 })().catch(error=>finish(String(error.stack??error)));
