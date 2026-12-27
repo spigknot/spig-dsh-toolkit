@@ -13,7 +13,7 @@ export const PROVIDER_TOOLS = {
     antigravity: [],
     muse: [],
     typesafe: ['systemone_decide'],
-    aistudio: [],
+    aistudio: ['systemone_decide'],
     liquid: ['systemone_decide'],
     commandcode: [],
     opencode: [],

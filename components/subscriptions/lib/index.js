@@ -13302,7 +13302,7 @@ const PROVIDER_TOOLS = {
 	antigravity: [],
 	muse: [],
 	typesafe: ["systemone_decide"],
-	aistudio: [],
+	aistudio: ["systemone_decide"],
 	liquid: ["systemone_decide"],
 	commandcode: [],
 	opencode: [],
@@ -14571,6 +14571,7 @@ function apply(ctx, config) {
 	let claudeTokens;
 	let grokTokens;
 	let typesafeTokens;
+	let aistudioTokens;
 	let liquidTokens;
 	const gateway = openGatewayAccounts(ctx, proxiedFetch);
 	const usageFetchers = {};
@@ -15110,6 +15111,7 @@ function apply(ctx, config) {
 					authChanged("aistudio", account);
 				}
 			});
+			aistudioTokens = tokens;
 			accountTokens.set("aistudio", tokens);
 			usageFetchers.aistudio = async () => fetchAiStudioUsage();
 			const AiStudioAdapter = createAiStudioAdapterClass(aggregatorTranslatorDeps);
@@ -15191,6 +15193,7 @@ function apply(ctx, config) {
 			if (provider === "grok") grokTokens = void 0;
 			if (provider === "copilot") copilotAdapter = void 0;
 			if (provider === "typesafe") typesafeTokens = void 0;
+			if (provider === "aistudio") aistudioTokens = void 0;
 			if (provider === "liquid") liquidTokens = void 0;
 			// Fixed diagnosis only: never log or echo arbitrary error text
 			// or codes (they can embed credentials, paths or bodies).
@@ -15452,10 +15455,15 @@ function apply(ctx, config) {
 			}
 			const models = await fullCatalogs.get(provider)(provider);
 			const accounts = await accountTokens.get(provider)?.list() ?? [];
-			const accountCatalogs = await Promise.all(accounts.map(async (account) => ({
-				account: account.key,
-				models: await withTimeout((signal) => adapter.listOwnModels(provider, account.key, signal, !force), DISCOVERY_TIMEOUT_MS).catch(() => void 0)
-			})));
+			const [accountCatalogs, decisionModels] = await Promise.all([
+				Promise.all(accounts.map(async (account) => ({
+					account: account.key,
+					models: await withTimeout((signal) => adapter.listOwnModels(provider, account.key, signal, !force), DISCOVERY_TIMEOUT_MS).catch(() => void 0)
+				}))),
+				typeof adapter.listDecisionModels === "function"
+					? withTimeout((signal) => adapter.listDecisionModels(void 0, signal, !force), DISCOVERY_TIMEOUT_MS).catch(() => [])
+					: Promise.resolve(void 0)
+			]);
 			const tierIds = new Set((await poolAdapter?.modelsForProvider(provider).catch(() => []) ?? []).map((model) => model.id));
 			const fastModels = new Set(provider === "codex" ? await codexAdapter?.fastCapableModels() ?? [] : []);
 			const rows = await Promise.all(models.map(async (model) => {
@@ -15491,6 +15499,15 @@ function apply(ctx, config) {
 				provider,
 				settings: preferences.get(provider),
 				models: rows,
+				...decisionModels !== void 0 ? {
+					decisionModels: decisionModels.map((model) => ({
+						id: model.id,
+						name: model.name ?? model.id,
+						...model.contextWindow !== void 0 ? { contextWindow: model.contextWindow } : {},
+						...model.description ? { description: model.description } : {},
+						...model.releaseDate ? { releaseDate: model.releaseDate } : {}
+					}))
+				} : {},
 				tools: PROVIDER_TOOLS[provider],
 				...provider === "claude" ? { promptCacheTtlDefault: claudePromptCacheTtl, claudeDeferToolsDefault: claudeDeferTools } : {},
 				accounts: accounts.map(({ key, session }) => {
@@ -15570,9 +15587,10 @@ function apply(ctx, config) {
 			}));
 			if (result !== void 0) registeredNames.set("image_generate", result.name);
 		}
-		if (typesafeTokens !== void 0 || liquidTokens !== void 0) {
+		if (typesafeTokens !== void 0 || aistudioTokens !== void 0 || liquidTokens !== void 0) {
 			const result = registerWithAlias(toolsCtx.tools, createSystemOneTool({
 				...typesafeTokens === void 0 ? {} : { typesafeTokens },
+				...aistudioTokens === void 0 ? {} : { aistudioTokens },
 				...liquidTokens === void 0 ? {} : { liquidTokens },
 				providerEnabled: (provider, createdAt) => preferences.toolEnabled(provider, "systemone_decide", createdAt)
 			}));
@@ -15589,7 +15607,7 @@ function apply(ctx, config) {
 				const registered = registeredNames.get("image_generate");
 				if (registered !== void 0) deny.push(registered);
 			}
-			if ((typesafeTokens !== void 0 || liquidTokens !== void 0) && !(typesafeTokens !== void 0 && preferences.toolEnabled("typesafe", "systemone_decide", at)) && !(liquidTokens !== void 0 && preferences.toolEnabled("liquid", "systemone_decide", at))) {
+			if ((typesafeTokens !== void 0 || aistudioTokens !== void 0 || liquidTokens !== void 0) && !(typesafeTokens !== void 0 && preferences.toolEnabled("typesafe", "systemone_decide", at)) && !(aistudioTokens !== void 0 && preferences.toolEnabled("aistudio", "systemone_decide", at)) && !(liquidTokens !== void 0 && preferences.toolEnabled("liquid", "systemone_decide", at))) {
 				const registered = registeredNames.get("systemone_decide");
 				if (registered !== void 0) deny.push(registered);
 			}

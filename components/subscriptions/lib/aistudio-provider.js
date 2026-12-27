@@ -21,6 +21,10 @@ export const AISTUDIO_DISPLAY_NAME = 'Google AI Studio';
 export const AISTUDIO_API_KEY_SENTINEL = 'aistudio-api-key';
 
 export const AISTUDIO_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+export const AISTUDIO_DECISIONS_PATH = '/decisions';
+export const AISTUDIO_DEFAULT_DECISION_MODEL = 'gemini-decision-2';
+export const AISTUDIO_DECISION_CONTEXT_WINDOW = 262_144;
+export const AISTUDIO_KNOWN_DECISION_MODELS = ['gemini-decision-2', 'gemini-decision-1'];
 export const AISTUDIO_CONTEXT_WINDOW = 1_048_576;
 export const AISTUDIO_DEFAULT_MAX_TOKENS = 65_536;
 /** API keys do not expire: no proactive refresh. */
@@ -139,9 +143,45 @@ export function isAiStudioChatModel(row) {
   if (!methods.includes('generateContent')) return false;
   const id = stripAiStudioModelPrefix(row.name ?? row.id);
   if (!id) return false;
+  if (/^gemini-decision(?:[.-]|$)/iu.test(id)) return false;
   if (/^(?:embedding|text-embedding|gemini-embedding|aqa|imagen|veo|lyria)/iu.test(id)) return false;
   if (/(?:-tts(?:-|$)|-robotics(?:-|$))/iu.test(id)) return false;
   return true;
+}
+
+/** Whether a `ListModels` or `GetModel` entry is a Gemini Decisions API model. */
+export function isAiStudioDecisionModel(row) {
+  if (!isRecord(row)) return false;
+  const id = stripAiStudioModelPrefix(row.name ?? row.id);
+  if (!id) return false;
+  const methods = Array.isArray(row.supportedGenerationMethods) ? row.supportedGenerationMethods : [];
+  if (methods.includes('generateContent')) return false;
+  if (methods.some(m => typeof m === 'string' && /^(?:decisions?|createDecision|generateDecision)$/iu.test(m))) {
+    return true;
+  }
+  return /^gemini-decision(?:[.-]|$)/iu.test(id);
+}
+
+export function parseAiStudioDecisionModelsPayload(payload) {
+  const rawList = isRecord(payload) && Array.isArray(payload.models)
+    ? payload.models
+    : isRecord(payload) && (payload.name || payload.id) ? [payload] : [];
+  const models = [];
+  const seen = new Set();
+  for (const row of rawList) {
+    if (!isAiStudioDecisionModel(row)) continue;
+    const id = stripAiStudioModelPrefix(row.name ?? row.id);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    models.push({
+      id,
+      name: text(row.displayName) ?? id,
+      contextWindow: finitePositive(row.inputTokenLimit) ?? AISTUDIO_DECISION_CONTEXT_WINDOW,
+      inputModalities: ['text', 'image', 'audio', 'video', 'document'],
+      ...(text(row.description) ? { description: text(row.description) } : {}),
+    });
+  }
+  return models;
 }
 
 export function aiStudioReasoning(id, row, ReasoningEffortId = (value) => value) {
@@ -224,6 +264,138 @@ export async function fetchAiStudioModels(session, fetchFn, signal, ReasoningEff
     pageToken = next;
   }
   return all;
+}
+
+/**
+ * Discover Gemini Decisions API models (`gemini-decision-2`, `gemini-decision-1`, …).
+ * Reads paginated `GET /v1beta/models` first; if known decision models are
+ * omitted from `ListModels`, probes `GET /v1beta/models/{id}` directly so
+ * accessible decision models still appear.
+ */
+export async function fetchAiStudioDecisionModels(session, fetchFn, signal) {
+  const all = [];
+  const seen = new Set();
+  let pageToken;
+  for (let page = 0; page < MAX_CATALOG_PAGES; page++) {
+    const query = pageToken ? `?pageSize=100&pageToken=${encodeURIComponent(pageToken)}` : '?pageSize=100';
+    const response = await fetchFn(`${AISTUDIO_API_BASE}/models${query}`, {
+      method: 'GET',
+      headers: buildAiStudioHeaders(session.accessToken),
+      redirect: 'error',
+      ...(signal === undefined ? {} : { signal }),
+    });
+    if (response.status === 400 || response.status === 401 || response.status === 403) {
+      await response.body?.cancel?.().catch(() => undefined);
+      throw new AiStudioPermanentAuthError('Google AI Studio API key is invalid or unauthorized.', response.status);
+    }
+    if (!response.ok) {
+      await response.body?.cancel?.().catch(() => undefined);
+      throw new Error(`Google AI Studio decision model discovery failed (HTTP ${response.status}).`);
+    }
+    const payload = await response.json();
+    for (const model of parseAiStudioDecisionModelsPayload(payload)) {
+      if (seen.has(model.id)) continue;
+      seen.add(model.id);
+      all.push(model);
+    }
+    const next = text(payload?.nextPageToken);
+    if (!next) break;
+    pageToken = next;
+  }
+  const missingKnown = AISTUDIO_KNOWN_DECISION_MODELS.filter(id => !seen.has(id));
+  if (missingKnown.length > 0) {
+    const probed = await Promise.all(missingKnown.map(async (id) => {
+      try {
+        const response = await fetchFn(`${AISTUDIO_API_BASE}/models/${encodeURIComponent(id)}`, {
+          method: 'GET',
+          headers: buildAiStudioHeaders(session.accessToken),
+          redirect: 'error',
+          ...(signal === undefined ? {} : { signal }),
+        });
+        if (!response.ok) {
+          await response.body?.cancel?.().catch(() => undefined);
+          return [];
+        }
+        return parseAiStudioDecisionModelsPayload(await response.json());
+      } catch {
+        return [];
+      }
+    }));
+    for (const rows of probed) {
+      for (const model of rows) {
+        if (seen.has(model.id)) continue;
+        seen.add(model.id);
+        all.push(model);
+      }
+    }
+  }
+  all.sort((a, b) => b.id.localeCompare(a.id, undefined, { numeric: true, sensitivity: 'base' }));
+  return all;
+}
+
+function parseImageDataUrl(raw) {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const match = /^data:([^;,]+);base64,([\s\S]+)$/i.exec(trimmed);
+  if (match) {
+    return { type: 'image', mime_type: match[1].trim(), data: match[2].trim() };
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    return { type: 'image', uri: trimmed };
+  }
+  return undefined;
+}
+
+function isDecisionContentBlock(value) {
+  return isRecord(value) && typeof value.type === 'string' && value.type.trim().length > 0;
+}
+
+/** Convert System One `state` + optional `images` into Google Decisions API `input`. */
+export function buildAiStudioDecisionInput(state, images) {
+  const imageBlocks = Array.isArray(images)
+    ? images.map(parseImageDataUrl).filter(Boolean)
+    : [];
+  if (imageBlocks.length === 0) {
+    if (typeof state === 'string') return state;
+    if (Array.isArray(state) && state.length > 0 && state.every(isDecisionContentBlock)) {
+      return state;
+    }
+    return JSON.stringify(state);
+  }
+  const blocks = [];
+  if (typeof state === 'string') {
+    if (state.length > 0) blocks.push({ type: 'text', text: state });
+  } else if (Array.isArray(state) && state.length > 0 && state.every(isDecisionContentBlock)) {
+    blocks.push(...state);
+  } else if (state !== undefined && state !== null) {
+    blocks.push({ type: 'text', text: JSON.stringify(state) });
+  }
+  blocks.push(...imageBlocks);
+  return blocks;
+}
+
+/** Execute one `POST https://generativelanguage.googleapis.com/v1beta/decisions` call. */
+export async function callAiStudioDecision({ apiKey, body, fetchFn, signal }) {
+  if (isRecord(body?.questions)) {
+    for (const [name, q] of Object.entries(body.questions)) {
+      if (isRecord(q) && q.type === 'box') {
+        throw new Error(`Google AI Studio Decisions API does not support "box" question ${JSON.stringify(name)} (supported types: noul, choice, score).`);
+      }
+    }
+  }
+  const payload = {
+    model: text(body?.model) ?? AISTUDIO_DEFAULT_DECISION_MODEL,
+    input: body?.input !== undefined ? body.input : buildAiStudioDecisionInput(body?.state, body?.images),
+    questions: body?.questions ?? {},
+  };
+  return fetchFn(`${AISTUDIO_API_BASE}${AISTUDIO_DECISIONS_PATH}`, {
+    method: 'POST',
+    headers: buildAiStudioHeaders(apiKey),
+    body: JSON.stringify(payload),
+    redirect: 'error',
+    ...(signal === undefined ? {} : { signal }),
+  });
 }
 
 /** Gemini Developer API publishes no public balance/quota endpoint. */
@@ -538,6 +710,7 @@ export async function* streamAiStudio(body, deps, attachments, signal, onActivit
 export function createAiStudioAdapterClass(deps) {
   const {
     LlmError, httpLlmError, idleWatchdog, mapFetchFailure,
+    ModelCatalogCache, unionAccountCatalogs, DISCOVERY_TIMEOUT_MS,
     proxiedFetch, resolveImages, ReasoningEffortId,
   } = deps;
   const Base = createAggregatorAdapterClass(deps, {
@@ -547,6 +720,41 @@ export function createAiStudioAdapterClass(deps) {
     fetchModels: (session, fetchFn, signal) => fetchAiStudioModels(session, fetchFn, signal, ReasoningEffortId),
   });
   return class AiStudioAdapter extends Base {
+    constructor(options) {
+      super(options);
+      this.decisionCatalogs = new Map();
+    }
+    decisionCatalogFor(account) {
+      if (!this.decisionCatalogs.has(account)) {
+        this.decisionCatalogs.set(account, new ModelCatalogCache());
+      }
+      return this.decisionCatalogs.get(account);
+    }
+    clearAccountCatalog(account) {
+      super.clearAccountCatalog(account);
+      if (account !== undefined) {
+        this.decisionCatalogs.get(account)?.invalidate();
+      } else {
+        for (const cache of this.decisionCatalogs.values()) cache.invalidate();
+      }
+    }
+    async listDecisionModels(account, signal, preferCached = false) {
+      if (account === undefined) {
+        const accounts = (await this.options.tokens.list()).map(({ key }) => key);
+        return unionAccountCatalogs(
+          accounts,
+          (key, childSignal) => this.listDecisionModels(key, childSignal, preferCached),
+          { timeoutMs: DISCOVERY_TIMEOUT_MS, signal },
+        );
+      }
+      signal?.throwIfAborted();
+      const session = await this.options.tokens.peek(account);
+      if (!session) return [];
+      return this.decisionCatalogFor(account).get(
+        async () => fetchAiStudioDecisionModels(await this.options.tokens.session(account), this.options.fetchFn ?? proxiedFetch, signal),
+        preferCached,
+      );
+    }
     async *streamCore(options, account) {
       const fetchFn = this.options.fetchFn ?? proxiedFetch;
       const session = await this.options.tokens.session(account);

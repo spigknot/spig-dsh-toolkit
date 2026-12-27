@@ -1,15 +1,17 @@
 /**
  * `systemone_decide` tool: run calibrated System One decisions (noul, choice,
- * score, box) against TypeSafe Jev (`https://api.typesafe.ai/v1/systemone`)
+ * score, box) against TypeSafe Jev (`https://api.typesafe.ai/v1/systemone`),
+ * Google AI Studio (`https://generativelanguage.googleapis.com/v1beta/decisions`),
  * or Liquid AI d1 (`https://api.liquid.ai/decisions/v1/systemone`).
  */
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { httpLlmError } from '../providers/common.js';
 import { proxiedFetch } from '../http.js';
 import { callTypeSafeSystemOne, TYPESAFE_DEFAULT_MODEL } from '../typesafe-provider.js';
+import { callAiStudioDecision, buildAiStudioDecisionInput, AISTUDIO_DEFAULT_DECISION_MODEL } from '../aistudio-provider.js';
 import { callLiquidSystemOne, LIQUID_DEFAULT_DECISION_MODEL } from '../liquid-provider.js';
 
-const VALID_PROVIDERS = new Set(['typesafe', 'liquid']);
+const VALID_PROVIDERS = new Set(['typesafe', 'aistudio', 'liquid']);
 const VALID_QUESTION_TYPES = new Set(['noul', 'choice', 'score', 'box']);
 
 function isRecord(value) {
@@ -21,7 +23,7 @@ export function buildSystemOneRequest(args) {
   if (!isRecord(args)) throw new Error('systemone_decide: arguments must be an object');
   const provider = args.provider === undefined ? undefined : String(args.provider).trim().toLowerCase();
   if (provider !== undefined && !VALID_PROVIDERS.has(provider)) {
-    throw new Error('systemone_decide: provider must be "typesafe" or "liquid"');
+    throw new Error('systemone_decide: provider must be "typesafe", "aistudio", or "liquid"');
   }
   if (args.state === undefined || args.state === null) {
     throw new Error('systemone_decide: state is required');
@@ -47,57 +49,71 @@ export function buildSystemOneRequest(args) {
   return { provider, model, state: args.state, questions: args.questions, longContext, assets, images };
 }
 
-export function parseSystemOneResponse(provider, payload) {
+export function parseSystemOneResponse(provider, payload, fallbackModel = '') {
   const body = isRecord(payload) ? payload : {};
+  let usage = { input_tokens: 0, output_tokens: 0 };
+  if (isRecord(body.usage)) {
+    usage = { ...body.usage };
+    if (typeof usage.input_tokens !== 'number' && typeof usage.total_input_tokens === 'number') {
+      usage.input_tokens = usage.total_input_tokens;
+    }
+    if (typeof usage.output_tokens !== 'number') {
+      usage.output_tokens = typeof usage.total_output_tokens === 'number' ? usage.total_output_tokens : 0;
+    }
+  }
   return {
     provider,
-    model: typeof body.model === 'string' ? body.model : '',
+    model: typeof body.model === 'string' && body.model.length > 0 ? body.model : fallbackModel,
     answers: isRecord(body.answers) ? body.answers : {},
-    usage: isRecord(body.usage) ? body.usage : { input_tokens: 0, output_tokens: 0 },
+    usage,
   };
 }
 
 function inferProviderFromModel(model) {
   if (typeof model !== 'string') return undefined;
   if (/^jev(?:[-:]|$)/iu.test(model)) return 'typesafe';
+  if (/^gemini-decision(?:[.-]|$)/iu.test(model)) return 'aistudio';
   if (/^d1(?:[.:-]|$)/iu.test(model)) return 'liquid';
   return undefined;
 }
 
-async function pickProvider({ requested, model, typesafeTokens, liquidTokens, providerEnabled }) {
+async function pickProvider({ requested, model, typesafeTokens, aistudioTokens, liquidTokens, providerEnabled }) {
   const isAllowed = (id) => providerEnabled === undefined || providerEnabled(id) !== false;
+  const tokensByProvider = { typesafe: typesafeTokens, aistudio: aistudioTokens, liquid: liquidTokens };
+  const inferred = inferProviderFromModel(model);
   const candidates = requested !== undefined
     ? [requested]
-    : inferProviderFromModel(model) === 'liquid'
-      ? ['liquid', 'typesafe']
-      : ['typesafe', 'liquid'];
+    : inferred !== undefined
+      ? [inferred]
+      : ['typesafe', 'aistudio', 'liquid'];
   for (const id of candidates) {
     if (!isAllowed(id)) continue;
-    const tokens = id === 'typesafe' ? typesafeTokens : liquidTokens;
+    const tokens = tokensByProvider[id];
     if (!tokens) continue;
     const accounts = await tokens.list();
     if (accounts.length > 0) return { id, tokens };
   }
-  if (requested !== undefined) {
-    throw new Error(`systemone_decide: no active ${requested} account configured (add an API key in Settings → Subscriptions → Direct)`);
+  const target = requested ?? inferred;
+  if (target !== undefined) {
+    throw new Error(`systemone_decide: no active ${target} account configured (add an API key in Settings → Subscriptions → Direct)`);
   }
-  throw new Error('systemone_decide: no TypeSafe Jev or Liquid AI account configured (add an API key in Settings → Subscriptions → Direct)');
+  throw new Error('systemone_decide: no TypeSafe Jev, Google AI Studio, or Liquid AI account configured (add an API key in Settings → Subscriptions → Direct)');
 }
 
 export function createSystemOneTool(options) {
   const fetchFn = options.fetchFn ?? proxiedFetch;
   return defineTool({
     name: 'systemone_decide',
-    description: 'Run fast, calibrated System One structured decisions (yes/no noul, choice, score, or bounding box) via TypeSafe Jev or Liquid AI d1.',
+    description: 'Run fast, calibrated System One structured decisions (yes/no noul, choice, score, or bounding box) via TypeSafe Jev, Google AI Studio (gemini-decision-2), or Liquid AI d1.',
     parameters: {
       provider: {
         type: 'string',
-        enum: ['typesafe', 'liquid'],
-        description: 'Optional backend provider: "typesafe" (TypeSafe Jev) or "liquid" (Liquid AI d1). Auto-selected when omitted.',
+        enum: ['typesafe', 'aistudio', 'liquid'],
+        description: 'Optional backend provider: "typesafe" (TypeSafe Jev), "aistudio" (Google AI Studio Decisions), or "liquid" (Liquid AI d1). Auto-selected when omitted.',
       },
       model: {
         type: 'string',
-        description: 'Optional model ID (e.g. "jev-latest", "jev-1.16.0", "d1", "d1.3", "d1.3-ultra"). Defaults to the provider default.',
+        description: 'Optional model ID (e.g. "jev-latest", "jev-1.16.0", "gemini-decision-2", "d1", "d1.3", "d1.3-ultra"). Defaults to the provider default.',
       },
       state: {
         type: 'json',
@@ -116,7 +132,7 @@ export function createSystemOneTool(options) {
       images: {
         type: 'array',
         items: { type: 'string' },
-        description: 'Optional Liquid AI image data URLs (base64).',
+        description: 'Optional image data URLs (base64) for Liquid AI or Google AI Studio Decisions.',
       },
       long_context: {
         type: 'boolean',
@@ -155,11 +171,28 @@ export function createSystemOneTool(options) {
         requested: req.provider,
         model: req.model,
         typesafeTokens: options.typesafeTokens,
+        aistudioTokens: options.aistudioTokens,
         liquidTokens: options.liquidTokens,
         providerEnabled: options.providerEnabled,
       });
       const session = await chosen.tokens.session();
-      const model = req.model ?? (chosen.id === 'typesafe' ? TYPESAFE_DEFAULT_MODEL : LIQUID_DEFAULT_DECISION_MODEL);
+      const model = req.model ?? (
+        chosen.id === 'typesafe' ? TYPESAFE_DEFAULT_MODEL
+          : chosen.id === 'aistudio' ? AISTUDIO_DEFAULT_DECISION_MODEL
+            : LIQUID_DEFAULT_DECISION_MODEL
+      );
+      if (chosen.id === 'aistudio') {
+        const body = {
+          model,
+          input: buildAiStudioDecisionInput(req.state, req.images),
+          questions: req.questions,
+        };
+        const response = await callAiStudioDecision({ apiKey: session.accessToken, body, fetchFn, signal: exec.signal });
+        if (!response.ok) {
+          throw await httpLlmError(response, 'Google AI Studio');
+        }
+        return parseSystemOneResponse('aistudio', await response.json(), model);
+      }
       const body = {
         model,
         state: req.state,
@@ -173,7 +206,7 @@ export function createSystemOneTool(options) {
       if (!response.ok) {
         throw await httpLlmError(response, chosen.id === 'typesafe' ? 'TypeSafe Jev' : 'Liquid AI');
       }
-      return parseSystemOneResponse(chosen.id, await response.json());
+      return parseSystemOneResponse(chosen.id, await response.json(), model);
     },
   });
 }

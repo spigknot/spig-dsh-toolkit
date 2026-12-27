@@ -24,6 +24,7 @@ export const LIQUID_CHAT_PATH = '/openai/v1/chat/completions';
 export const LIQUID_DECISIONS_MODELS_PATH = '/decisions/v1/models';
 export const LIQUID_DECISIONS_PATH = '/decisions/v1/systemone';
 export const LIQUID_DEFAULT_DECISION_MODEL = 'd1';
+export const LIQUID_DECISION_CONTEXT_WINDOW = 65_536;
 
 export const LIQUID_CONTEXT_WINDOW = 128_000;
 /** API keys do not expire: no proactive refresh. */
@@ -180,7 +181,30 @@ export async function fetchLiquidModels(session, fetchFn, signal) {
   return parseLiquidChatModelsPayload(await response.json());
 }
 
-export async function fetchLiquidDecisionModels(session, fetchFn, signal) {
+export function parseLiquidDecisionModelsPayload(payload) {
+  const rawList = isRecord(payload) && Array.isArray(payload.models)
+    ? payload.models
+    : isRecord(payload) && Array.isArray(payload.data) ? payload.data : [];
+  const seen = new Set();
+  const models = [];
+  for (const row of rawList) {
+    if (!isRecord(row)) continue;
+    const id = text(row.name) ?? text(row.id);
+    if (id === undefined || seen.has(id)) continue;
+    seen.add(id);
+    models.push({
+      id,
+      name: text(row.display_name) ?? id,
+      contextWindow: finitePositive(row.context_window ?? row.context_length ?? row.max_context_length) ?? LIQUID_DECISION_CONTEXT_WINDOW,
+      inputModalities: ['text', 'image'],
+      ...(text(row.description) ? { description: text(row.description) } : {}),
+      ...(text(row.release_date) ? { releaseDate: text(row.release_date) } : {}),
+    });
+  }
+  return models;
+}
+
+export async function fetchLiquidDecisionCatalog(session, fetchFn, signal) {
   const response = await fetchFn(`${LIQUID_API_BASE}${LIQUID_DECISIONS_MODELS_PATH}`, {
     method: 'GET',
     headers: buildLiquidHeaders(session.accessToken),
@@ -195,13 +219,12 @@ export async function fetchLiquidDecisionModels(session, fetchFn, signal) {
     await response.body?.cancel?.().catch(() => undefined);
     throw new Error(`Liquid AI decision model discovery failed (HTTP ${response.status}).`);
   }
-  const payload = await response.json();
-  const rawList = isRecord(payload) && Array.isArray(payload.models)
-    ? payload.models
-    : isRecord(payload) && Array.isArray(payload.data) ? payload.data : [];
-  return rawList
-    .map(row => isRecord(row) ? (text(row.name) ?? text(row.id)) : undefined)
-    .filter(Boolean);
+  return parseLiquidDecisionModelsPayload(await response.json());
+}
+
+export async function fetchLiquidDecisionModels(session, fetchFn, signal) {
+  const rows = await fetchLiquidDecisionCatalog(session, fetchFn, signal);
+  return rows.map(row => row.id);
 }
 
 /** Liquid AI publishes no public account-balance API endpoint. */
@@ -243,6 +266,7 @@ export function liquidChatRequestBody(options, messages, deps) {
 export function createLiquidAdapterClass(deps) {
   const {
     LlmError, QUOTA_EXCEEDED_CODE, httpLlmError, idleWatchdog, mapFetchFailure,
+    ModelCatalogCache, unionAccountCatalogs, DISCOVERY_TIMEOUT_MS,
     proxiedFetch, resolveImages, streamChatCompletions,
   } = deps;
   const Base = createAggregatorAdapterClass(deps, {
@@ -251,6 +275,41 @@ export function createLiquidAdapterClass(deps) {
     fetchModels: (session, fetchFn, signal) => fetchLiquidModels(session, fetchFn, signal),
   });
   return class LiquidAdapter extends Base {
+    constructor(options) {
+      super(options);
+      this.decisionCatalogs = new Map();
+    }
+    decisionCatalogFor(account) {
+      if (!this.decisionCatalogs.has(account)) {
+        this.decisionCatalogs.set(account, new ModelCatalogCache());
+      }
+      return this.decisionCatalogs.get(account);
+    }
+    clearAccountCatalog(account) {
+      super.clearAccountCatalog(account);
+      if (account !== undefined) {
+        this.decisionCatalogs.get(account)?.invalidate();
+      } else {
+        for (const cache of this.decisionCatalogs.values()) cache.invalidate();
+      }
+    }
+    async listDecisionModels(account, signal, preferCached = false) {
+      if (account === undefined) {
+        const accounts = (await this.options.tokens.list()).map(({ key }) => key);
+        return unionAccountCatalogs(
+          accounts,
+          (key, childSignal) => this.listDecisionModels(key, childSignal, preferCached),
+          { timeoutMs: DISCOVERY_TIMEOUT_MS, signal },
+        );
+      }
+      signal?.throwIfAborted();
+      const session = await this.options.tokens.peek(account);
+      if (!session) return [];
+      return this.decisionCatalogFor(account).get(
+        async () => fetchLiquidDecisionCatalog(await this.options.tokens.session(account), this.options.fetchFn ?? proxiedFetch, signal),
+        preferCached,
+      );
+    }
     async *streamCore(options, account) {
       const fetchFn = this.options.fetchFn ?? proxiedFetch;
       const session = await this.options.tokens.session(account);

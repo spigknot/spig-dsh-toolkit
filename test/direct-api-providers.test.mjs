@@ -30,9 +30,13 @@ import {
 } from '../components/subscriptions/lib/typesafe-provider.js';
 import {
   AISTUDIO_API_BASE,
+  AISTUDIO_DECISIONS_PATH,
   createAiStudioApiKeySession,
   fetchAiStudioModels,
+  fetchAiStudioDecisionModels,
   fetchAiStudioUsage,
+  buildAiStudioDecisionInput,
+  callAiStudioDecision,
   toAiStudioRequest,
   streamAiStudio,
   createAiStudioAdapterClass,
@@ -42,6 +46,7 @@ import {
   createLiquidApiKeySession,
   fetchLiquidModels,
   fetchLiquidDecisionModels,
+  fetchLiquidDecisionCatalog,
   fetchLiquidUsage,
   liquidChatRequestBody,
   createLiquidAdapterClass,
@@ -143,8 +148,14 @@ describe('Direct UI layout: Antigravity rename and 2nd Direct tab row', () => {
     assert.equal(LLM_ROUTE_FOR.typesafe, undefined);
     assert.deepEqual(PROVIDER_TOOLS.typesafe, ['systemone_decide']);
     assert.deepEqual(PROVIDER_TOOLS.liquid, ['systemone_decide']);
-    assert.deepEqual(PROVIDER_TOOLS.aistudio, []);
+    assert.deepEqual(PROVIDER_TOOLS.aistudio, ['systemone_decide']);
     assert.equal(TOOL_ALIASES.systemone_decide, 'dsh_subscriptions_systemone_decide');
+    assert.ok(clientBundle.includes('modelsDecisionSection'));
+    assert.ok(clientBundle.includes('modelsChatSection'));
+    assert.ok(clientBundle.includes('"data-model-group": "decisions"'));
+    assert.ok(clientBundle.includes('"data-model-group": "chat"'));
+    assert.ok(clientBundle.includes('dsh-subscription-model-box'));
+    assert.ok(hostBundle.includes('listDecisionModels'));
     assert.equal(validatePreferences('aistudio', { rotationAllowed: true }).rotationAllowed, true);
     assert.equal(validatePreferences('liquid', { rotationAllowed: true }).rotationAllowed, true);
     assert.throws(() => validatePreferences('typesafe', { rotationAllowed: true }));
@@ -282,6 +293,83 @@ describe('Google AI Studio provider', () => {
     assert.equal(postedUrl, `${AISTUDIO_API_BASE}/models/gemini-3.5-flash:streamGenerateContent?alt=sse`);
     assert.ok(out.some(c => c.type === 'block-delta' && c.delta === 'OK'));
   });
+
+  it('discovers gemini-decision-2 separately from chat models (including direct GetModel probe) and calls POST /v1beta/decisions', async () => {
+    let listCalls = 0;
+    const probeUrls = [];
+    const fetchFn = async (url, init) => {
+      const parsedUrl = new URL(url);
+      if (parsedUrl.pathname === '/v1beta/models') {
+        listCalls++;
+        return new Response(JSON.stringify({
+          models: [
+            { name: 'models/gemini-3.8-flash', displayName: 'Gemini 3.8 Flash', supportedGenerationMethods: ['generateContent'], inputTokenLimit: 1048576 },
+            { name: 'models/gemini-decision-1', displayName: 'Gemini Decision 1', supportedGenerationMethods: ['decisions'], inputTokenLimit: 262144 },
+          ],
+        }), { status: 200 });
+      }
+      if (parsedUrl.pathname === '/v1beta/models/gemini-decision-2') {
+        probeUrls.push(url);
+        return new Response(JSON.stringify({
+          name: 'models/gemini-decision-2',
+          displayName: 'Gemini Decision 2',
+          description: 'Frontier multimodal decision model.',
+          supportedGenerationMethods: ['decisions'],
+          inputTokenLimit: 262144,
+        }), { status: 200 });
+      }
+      if (parsedUrl.pathname === '/v1beta/decisions') {
+        assert.equal(init.headers['x-goog-api-key'], 'AQ.Ab8RN6-secret1234');
+        const req = JSON.parse(init.body);
+        assert.equal(req.model, 'gemini-decision-2');
+        assert.equal(req.input, 'The mug arrived cracked.');
+        return new Response(JSON.stringify({
+          answers: { is_damaged: { type: 'noul', noul: 0.99, confidence: 0.99 } },
+          usage: { total_input_tokens: 42, total_output_tokens: 0, total_tokens: 42 },
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response('Not found', { status: 404 });
+    };
+
+    const session = { accessToken: 'AQ.Ab8RN6-secret1234', account: 'Personal' };
+    const chatModels = await fetchAiStudioModels(session, fetchFn, undefined, ReasoningEffortId);
+    assert.deepEqual(chatModels.map(m => m.id), ['gemini-3.8-flash']);
+
+    const decisionModels = await fetchAiStudioDecisionModels(session, fetchFn);
+    assert.deepEqual(decisionModels.map(m => m.id), ['gemini-decision-2', 'gemini-decision-1']);
+    assert.equal(decisionModels[0].contextWindow, 262144);
+    assert.equal(probeUrls.length, 1, 'probes gemini-decision-2 when omitted from ListModels');
+
+    const AiStudioAdapter = createAiStudioAdapterClass(sharedDeps);
+    const adapter = new AiStudioAdapter({ tokens: fakeTokens(session), discovery: true, fetchFn });
+    const cachedFirst = await adapter.listDecisionModels(undefined, undefined, true);
+    assert.deepEqual(cachedFirst.map(m => m.id), ['gemini-decision-2', 'gemini-decision-1']);
+    const callsBeforeInvalidate = listCalls;
+    await adapter.listDecisionModels(undefined, undefined, true);
+    assert.equal(listCalls, callsBeforeInvalidate, 'reuses cached decision catalog when preferCached is true');
+    adapter.clearAccountCatalog();
+    await adapter.listDecisionModels(undefined, undefined, false);
+    assert.ok(listCalls > callsBeforeInvalidate, 're-fetches decision catalog after clearAccountCatalog');
+
+    assert.deepEqual(
+      buildAiStudioDecisionInput('Check image', ['data:image/png;base64,AAAA']),
+      [{ type: 'text', text: 'Check image' }, { type: 'image', mime_type: 'image/png', data: 'AAAA' }],
+    );
+    await assert.rejects(
+      () => callAiStudioDecision({
+        apiKey: 'AQ.Ab8RN6-secret1234',
+        body: { model: 'gemini-decision-2', state: 'img', questions: { b: { type: 'box', instructions: 'box' } } },
+        fetchFn,
+      }),
+      /does not support "box"/i,
+    );
+    const res = await callAiStudioDecision({
+      apiKey: 'AQ.Ab8RN6-secret1234',
+      body: { model: 'gemini-decision-2', state: 'The mug arrived cracked.', questions: { is_damaged: { type: 'noul', instructions: 'Damaged?' } } },
+      fetchFn,
+    });
+    assert.equal(res.status, 200);
+  });
 });
 
 describe('Liquid AI provider', () => {
@@ -307,6 +395,9 @@ describe('Liquid AI provider', () => {
     assert.deepEqual(chatModels.map(m => m.id), ['lfm3-1.7b', 'lfm2.5-24b-a2b']);
     const decisionModels = await fetchLiquidDecisionModels(session, fetchFn);
     assert.deepEqual(decisionModels, ['d1', 'd1.3-ultra']);
+    const decisionCatalog = await fetchLiquidDecisionCatalog(session, fetchFn);
+    assert.deepEqual(decisionCatalog.map(m => m.id), ['d1', 'd1.3-ultra']);
+    assert.equal(decisionCatalog[1].contextWindow, 65536);
     assert.deepEqual(await fetchLiquidUsage(), { supported: false, windows: [] });
 
     const reqBody = liquidChatRequestBody(
@@ -333,11 +424,16 @@ describe('Liquid AI provider', () => {
       },
       (err) => err instanceof LlmError && err.code === QUOTA_EXCEEDED_CODE,
     );
+
+    const discoveryAdapter = new LiquidAdapter({ tokens: fakeTokens(session), discovery: true, fetchFn });
+    const adapterDecisions = await discoveryAdapter.listDecisionModels(undefined, undefined, true);
+    assert.deepEqual(adapterDecisions.map(m => m.id), ['d1', 'd1.3-ultra']);
+    discoveryAdapter.clearAccountCatalog();
   });
 });
 
 describe('systemone_decide tool', () => {
-  it('validates questions and routes to TypeSafe Jev or Liquid AI d1', async () => {
+  it('validates questions and routes to TypeSafe Jev, Google AI Studio, or Liquid AI d1', async () => {
     assert.throws(() => buildSystemOneRequest({ state: 'hi', questions: {} }));
     assert.throws(() => buildSystemOneRequest({ state: 'hi', questions: { a: { type: 'choice' } } }));
     const parsed = parseSystemOneResponse('typesafe', { model: 'jev-1.16.0', answers: { ok: { type: 'noul', noul: 0.95 } }, usage: { input_tokens: 12, output_tokens: 0 } });
@@ -345,15 +441,23 @@ describe('systemone_decide tool', () => {
 
     const called = [];
     const fetchFn = async (url, init) => {
-      called.push({ url, body: JSON.parse(init.body) });
+      const body = JSON.parse(init.body);
+      called.push({ url, headers: init.headers, body });
+      if (url.endsWith(AISTUDIO_DECISIONS_PATH)) {
+        return new Response(JSON.stringify({
+          answers: { spam: { type: 'noul', noul: 0.01, confidence: 0.99 } },
+          usage: { total_input_tokens: 33, total_output_tokens: 0, total_tokens: 33 },
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
       return new Response(JSON.stringify({
-        model: JSON.parse(init.body).model,
+        model: body.model,
         answers: { spam: { type: 'noul', noul: 0.02 } },
         usage: { input_tokens: 20, output_tokens: 0 },
       }), { status: 200, headers: { 'content-type': 'application/json' } });
     };
     const tool = createSystemOneTool({
       typesafeTokens: fakeTokens({ accessToken: 'ts_live_12345678' }),
+      aistudioTokens: fakeTokens({ accessToken: 'AQ.Ab8RN6-secret1234' }),
       liquidTokens: fakeTokens({ accessToken: 'liquid_12345678' }),
       fetchFn,
     });
@@ -366,11 +470,24 @@ describe('systemone_decide tool', () => {
     assert.equal(called[0].body.model, 'jev-latest');
 
     const liqResult = await tool.execute(
-      { model: 'd1.3', state: 'Hello team', questions: { spam: { type: 'noul', instructions: 'Is this spam?' } } },
+      { model: 'd1.3-ultra', state: 'Hello team', questions: { spam: { type: 'noul', instructions: 'Is this spam?' } } },
       { signal: undefined },
     );
     assert.equal(liqResult.provider, 'liquid');
     assert.equal(called[1].url, `${LIQUID_API_BASE}/decisions/v1/systemone`);
-    assert.equal(called[1].body.model, 'd1.3');
+    assert.equal(called[1].body.model, 'd1.3-ultra');
+
+    const aisResult = await tool.execute(
+      { model: 'gemini-decision-2', state: 'Hello team', questions: { spam: { type: 'noul', instructions: 'Is this spam?' } } },
+      { signal: undefined },
+    );
+    assert.equal(aisResult.provider, 'aistudio');
+    assert.equal(aisResult.model, 'gemini-decision-2');
+    assert.equal(aisResult.usage.input_tokens, 33);
+    assert.equal(aisResult.usage.output_tokens, 0);
+    assert.equal(called[2].url, `${AISTUDIO_API_BASE}${AISTUDIO_DECISIONS_PATH}`);
+    assert.equal(called[2].headers['x-goog-api-key'], 'AQ.Ab8RN6-secret1234');
+    assert.equal(called[2].body.model, 'gemini-decision-2');
+    assert.equal(called[2].body.input, 'Hello team');
   });
 });
