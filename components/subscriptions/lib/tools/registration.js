@@ -3,6 +3,7 @@ export const TOOL_ALIASES = {
     x_search: 'dsh_subscriptions_x_search',
     video_generate: 'dsh_subscriptions_video_generate',
     image_generate: 'dsh_subscriptions_image_generate',
+    systemone_decide: 'dsh_subscriptions_systemone_decide',
 };
 /** Register a tool under its canonical name, then a plugin-scoped alias. */
 export function registerWithAlias(registry, definition, warn = message => console.warn(message)) {

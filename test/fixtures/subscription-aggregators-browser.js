@@ -156,8 +156,8 @@
   };
   const categoryTabs = () => [...document.querySelectorAll('[role="tablist"][aria-label="Subscription providers"] button[role="tab"]')];
   const providerTabs = () => {
-    const list = document.querySelector('[role="tablist"][aria-label="Direct"], [role="tablist"][aria-label="Providers"]');
-    return list ? [...list.querySelectorAll('button[role="tab"]')] : [];
+    const lists = [...document.querySelectorAll('[role="tablist"][aria-label="Direct"], [role="tablist"][aria-label="Providers"]')];
+    return lists.flatMap((list) => [...list.querySelectorAll('button[role="tab"]')]);
   };
   const providerTablistLabel = () => document.querySelector('[role="tablist"][aria-label="Direct"], [role="tablist"][aria-label="Providers"]')?.getAttribute('aria-label');
   const panel = (id) => document.querySelector(`[role="tabpanel"][data-subscription-provider="${id}"]`);
@@ -196,7 +196,7 @@
   assert(providerTablistLabel() === 'Direct', 'initial provider tablist is Direct');
   let tabs = providerTabs();
   const directLabels = tabs.map((b) => b.textContent.replace(/●|○/g, '').trim());
-  assert(JSON.stringify(directLabels) === JSON.stringify(['Codex', 'Claude', 'Google', 'Muse', 'Grok', 'Copilot']), 'Direct order/labels, got ' + JSON.stringify(directLabels));
+  assert(JSON.stringify(directLabels) === JSON.stringify(['Codex', 'Claude', 'Antigravity', 'Muse', 'Grok', 'Copilot', 'TypeSafe Jev', 'Google AI Studio', 'Liquid AI']), 'Direct order/labels, got ' + JSON.stringify(directLabels));
   assert(tabs[0].getAttribute('aria-selected') === 'true', 'initial Direct/Codex selected');
   assert(visiblePanel('codex'), 'initial Codex panel visible');
 

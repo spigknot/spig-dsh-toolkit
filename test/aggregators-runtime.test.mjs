@@ -226,7 +226,11 @@ if (executable) {
           const expected = reset ? undefined : `Custom ${provider}`;
           assert.equal(fast.providers[provider].displayName, expected);
           assert.equal(full.providers[provider].displayName, expected);
-          assert.equal(composer[route], expected ?? original[route]);
+          if (provider === 'typesafe') {
+            assert.equal(composer[route], undefined, 'typesafe is System One only and must not register a chat route');
+          } else {
+            assert.equal(composer[route], expected ?? original[route]);
+          }
         }
       }
     });

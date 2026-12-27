@@ -44,7 +44,7 @@ test('standalone subscription cards match bundled provider order, names and cate
 		return new Function(`return ${rows[1]}`)();
 	};
 	const bundled = cards('./client.js');
-	assert.equal(bundled.length, 9);
+	assert.equal(bundled.length, 12);
 	assert.deepEqual(cards('./client/SubscriptionsSection.js'), bundled);
 });
 

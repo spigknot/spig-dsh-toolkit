@@ -94,6 +94,9 @@ const PROVIDER_NAMES = {
     copilot: "Copilot",
     antigravity: "Antigravity",
     muse: "Muse",
+    typesafe: "TypeSafe Jev",
+    aistudio: "Google AI Studio",
+    liquid: "Liquid AI",
     commandcode: "CommandCode",
     opencode: "OpenCode",
     opengateway: "OpenGateway"
@@ -116,10 +119,12 @@ export const PROVIDER_ROUTE_ALIASES = {
     muse: "muse",
     "spig-commandcode": "commandcode",
     "spig-opencode": "opencode",
-    "spig-opengateway": "opengateway"
+    "spig-opengateway": "opengateway",
+    "spig-aistudio": "aistudio",
+    "spig-liquid": "liquid"
 };
 /** Bare LLM route ids owned by external plugins; never Toolkit quota. */
-const EXTERNAL_BARE_ROUTES = new Set(["commandcode", "opencode", "opengateway"]);
+const EXTERNAL_BARE_ROUTES = new Set(["commandcode", "opencode", "opengateway", "aistudio", "liquid"]);
 const ACCOUNT_ROUTE_PREFIX = "~account:";
 /** Unwrap an independent `~account:account:model` model id to its underlying model. */
 export function accountRouteModel(model) {

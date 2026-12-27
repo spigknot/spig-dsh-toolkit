@@ -269,8 +269,8 @@ function readAccountRotationProvider(payload) {
     if (typeof payload !== 'object' || payload === null)
         throw new BadRequest('payload must be an object');
     const provider = payload.provider;
-    if (provider !== 'commandcode' && provider !== 'opencode' && provider !== 'opengateway')
-        throw new BadRequest('payload.provider must be commandcode, opencode or opengateway (codex rotation stays on setCodexRotation)');
+    if (provider !== 'commandcode' && provider !== 'opencode' && provider !== 'opengateway' && provider !== 'aistudio' && provider !== 'liquid')
+        throw new BadRequest('payload.provider must be commandcode, opencode, opengateway, aistudio or liquid (codex rotation stays on setCodexRotation)');
     return provider;
 }
 /**
@@ -422,7 +422,7 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
                                 rotationAllowed: providerSettings?.codexRotationAllowed?.() === true } : {}),
                             ...(provider === 'antigravity' ? {
                                 agyTransport: agyTransport(), agyPromptGuard: agyPromptGuard(), agyToolBridge: agyToolBridge(), agyFastMode: agyFastMode() } : {}),
-                            ...(provider === 'commandcode' || provider === 'opencode' || provider === 'opengateway' ? {
+                            ...(provider === 'commandcode' || provider === 'opencode' || provider === 'opengateway' || provider === 'aistudio' || provider === 'liquid' ? {
                                 rotationAllowed: providerSettings?.rotationAllowedFor?.(provider) === true } : {}) }];
                 })) });
         }
@@ -456,8 +456,8 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
         }
         case 'loginApiKey': {
             const provider = readProvider(payload);
-            if (provider !== 'muse' && provider !== 'commandcode' && provider !== 'opencode' && provider !== 'opengateway')
-                throw new BadRequest('API key login is only supported for muse, commandcode, opencode and opengateway');
+            if (provider !== 'muse' && provider !== 'commandcode' && provider !== 'opencode' && provider !== 'opengateway' && provider !== 'typesafe' && provider !== 'aistudio' && provider !== 'liquid')
+                throw new BadRequest('API key login is only supported for muse, commandcode, opencode, opengateway, typesafe, aistudio and liquid');
             const apiKey = readString(payload, 'apiKey');
             let label;
             if (payload.label !== undefined) {

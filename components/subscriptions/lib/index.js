@@ -13,6 +13,10 @@ import { COMMANDCODE_DISPLAY_NAME, COMMANDCODE_PREEMPT_MS, createCommandCodeAdap
 import { fetchOpenGatewayUsage, openGatewayAccounts } from "./opengateway-account.js";
 import { createOpenGatewayAdapterClass } from "./opengateway-provider.js";
 import { OPENCODE_DISPLAY_NAME, OPENCODE_PREEMPT_MS, createOpenCodeAdapterClass, createOpenCodeApiKeySession, fetchOpenCodeModels, fetchOpenCodeUsage } from "./opencode-provider.js";
+import { TYPESAFE_DISPLAY_NAME, TYPESAFE_PREEMPT_MS, createTypeSafeApiKeySession, createTypeSafeCatalogAdapterClass, fetchTypeSafeUsage, isTypeSafePermanentAuthError, refreshTypeSafe } from "./typesafe-provider.js";
+import { AISTUDIO_DISPLAY_NAME, AISTUDIO_PREEMPT_MS, createAiStudioAdapterClass, createAiStudioApiKeySession, fetchAiStudioUsage, isAiStudioPermanentAuthError, refreshAiStudio } from "./aistudio-provider.js";
+import { LIQUID_DISPLAY_NAME, LIQUID_PREEMPT_MS, createLiquidAdapterClass, createLiquidApiKeySession, fetchLiquidUsage, isLiquidPermanentAuthError, refreshLiquid } from "./liquid-provider.js";
+import { createSystemOneTool } from "./tools/systemone.js";
 import z from "@deepseek-ai/schemastery";
 import * as llm from "@deepseek-ai/dsh-llm";
 import { CONTEXT_WINDOW_EXCEEDED_CODE, EMPTY_RESPONSE_CODE, LlmAdapter, LlmError, QUOTA_EXCEEDED_CODE, ReasoningEffortId, attributionHeaders, errorChain, isContextWindowExceededError, isQuotaExceededError, resolveRetryPolicy } from "@deepseek-ai/dsh-llm";
@@ -1120,6 +1124,9 @@ const PROVIDER_IDS = [
 	"copilot",
 	"antigravity",
 	"muse",
+	"typesafe",
+	"aistudio",
+	"liquid",
 	"commandcode",
 	"opencode",
 	"opengateway"
@@ -1133,7 +1140,9 @@ const PROVIDER_IDS = [
 const LLM_ROUTE_FOR = {
 	commandcode: "spig-commandcode",
 	opencode: "spig-opencode",
-	opengateway: "spig-opengateway"
+	opengateway: "spig-opengateway",
+	aistudio: "spig-aistudio",
+	liquid: "spig-liquid"
 };
 /** Internal provider id for one LLM route (inverse of `LLM_ROUTE_FOR`). */
 function internalProviderForRoute(route) {
@@ -1219,6 +1228,21 @@ function accountKeyOf(provider, session) {
 			// never merges distinct credentials. Relogin with the same key and
 			// lane lands on the same entry.
 			if (typeof session.accessToken === "string" && session.accessToken.length > 0) return `oc-${sha256Hex(JSON.stringify([laneKeyOf(session), session.accessToken])).slice(0, 16)}`;
+			return session.account ?? tokenHash(session.refreshToken);
+		}
+		case "typesafe": {
+			const fingerprint = credentialFingerprint(session.accessToken);
+			if (fingerprint !== void 0) return `ts-${fingerprint}`;
+			return session.account ?? tokenHash(session.refreshToken);
+		}
+		case "aistudio": {
+			const fingerprint = credentialFingerprint(session.accessToken);
+			if (fingerprint !== void 0) return `ais-${fingerprint}`;
+			return session.account ?? tokenHash(session.refreshToken);
+		}
+		case "liquid": {
+			const fingerprint = credentialFingerprint(session.accessToken);
+			if (fingerprint !== void 0) return `liq-${fingerprint}`;
 			return session.account ?? tokenHash(session.refreshToken);
 		}
 	}
@@ -1993,7 +2017,7 @@ function readToggleValue(payload, field) {
 function readAccountRotationProvider(payload) {
 	if (typeof payload !== "object" || payload === null) throw new BadRequest("payload must be an object");
 	const provider = payload.provider;
-	if (provider !== "commandcode" && provider !== "opencode" && provider !== "opengateway") throw new BadRequest("payload.provider must be commandcode, opencode or opengateway (codex rotation stays on setCodexRotation)");
+	if (provider !== "commandcode" && provider !== "opencode" && provider !== "opengateway" && provider !== "aistudio" && provider !== "liquid") throw new BadRequest("payload.provider must be commandcode, opencode, opengateway, aistudio or liquid (codex rotation stays on setCodexRotation)");
 	return provider;
 }
 /**
@@ -2192,7 +2216,7 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
 						fastAllowed: providerSettings?.codexFastAllowed?.() === true,
 						rotationAllowed: providerSettings?.codexRotationAllowed?.() === true
 					} : {},
-					...provider === "commandcode" || provider === "opencode" || provider === "opengateway" ? {
+					...provider === "commandcode" || provider === "opencode" || provider === "opengateway" || provider === "aistudio" || provider === "liquid" ? {
 						rotationAllowed: providerSettings?.rotationAllowedFor?.(provider) === true
 					} : {},
 					...provider === "antigravity" ? { agyTransport: agyTransport(), agyPromptGuard: agyPromptGuard(), agyToolBridge: agyToolBridge(), agyFastMode: agyFastMode() } : {}
@@ -2231,7 +2255,7 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
 		}
 		case "loginApiKey": {
 			const provider = readProvider(payload);
-			if (provider !== "muse" && provider !== "commandcode" && provider !== "opencode" && provider !== "opengateway") throw new BadRequest("API key login is only supported for muse, commandcode, opencode and opengateway");
+			if (provider !== "muse" && provider !== "commandcode" && provider !== "opencode" && provider !== "opengateway" && provider !== "typesafe" && provider !== "aistudio" && provider !== "liquid") throw new BadRequest("API key login is only supported for muse, commandcode, opencode, opengateway, typesafe, aistudio and liquid");
 			const apiKey = readString(payload, "apiKey");
 			let label;
 			if (payload.label !== void 0) {
@@ -8736,7 +8760,8 @@ var ImageAccountPool = class {
 const TOOL_ALIASES = {
 	x_search: "dsh_subscriptions_x_search",
 	video_generate: "dsh_subscriptions_video_generate",
-	image_generate: "dsh_subscriptions_image_generate"
+	image_generate: "dsh_subscriptions_image_generate",
+	systemone_decide: "dsh_subscriptions_systemone_decide"
 };
 /** Register a tool under its canonical name, then a plugin-scoped alias. */
 function registerWithAlias(registry, definition, warn = (message) => console.warn(message)) {
@@ -13276,6 +13301,9 @@ const PROVIDER_TOOLS = {
 	copilot: [],
 	antigravity: [],
 	muse: [],
+	typesafe: ["systemone_decide"],
+	aistudio: [],
+	liquid: ["systemone_decide"],
 	commandcode: [],
 	opencode: [],
 	opengateway: []
@@ -13371,7 +13399,7 @@ function validatePreferences(provider, input) {
 		result[field] = raw[field];
 	}
 	if (raw.rotationAllowed !== void 0) {
-		if (provider !== "codex" && provider !== "commandcode" && provider !== "opencode" && provider !== "opengateway") throw new Error("rotationAllowed is currently supported only for Codex, CommandCode, OpenCode and OpenGateway");
+		if (provider !== "codex" && provider !== "commandcode" && provider !== "opencode" && provider !== "opengateway" && provider !== "aistudio" && provider !== "liquid") throw new Error("rotationAllowed is currently supported only for Codex, CommandCode, OpenCode, OpenGateway, Google AI Studio and Liquid AI");
 		if (typeof raw.rotationAllowed !== "boolean") throw new Error("rotationAllowed must be a boolean");
 		result.rotationAllowed = raw.rotationAllowed;
 	}
@@ -13643,6 +13671,9 @@ const providerIdSchema = z.union([
 	"copilot",
 	"antigravity",
 	"muse",
+	"typesafe",
+	"aistudio",
+	"liquid",
 	"commandcode",
 	"opencode",
 	"opengateway"
@@ -13668,6 +13699,9 @@ const Config = z.object({
 		"copilot",
 		"antigravity",
 		"muse",
+		"typesafe",
+		"aistudio",
+		"liquid",
 		"commandcode",
 		"opencode",
 		"opengateway"
@@ -13687,6 +13721,9 @@ const Config = z.object({
 		copilot: z.array(modelEntrySchema),
 		antigravity: z.array(modelEntrySchema),
 		muse: z.array(modelEntrySchema),
+		typesafe: z.array(modelEntrySchema),
+		aistudio: z.array(modelEntrySchema),
+		liquid: z.array(modelEntrySchema),
 		commandcode: z.array(modelEntrySchema),
 		opencode: z.array(modelEntrySchema),
 		opengateway: z.array(modelEntrySchema)
@@ -13818,6 +13855,9 @@ const DEFAULT_MODELS = {
 		}
 	],
 	muse: MUSE_DEFAULT_MODELS,
+	typesafe: [],
+	aistudio: [],
+	liquid: [],
 	commandcode: [],
 	opencode: [],
 	opengateway: []
@@ -13835,6 +13875,9 @@ function resolveCatalog(models) {
 		copilot: resolve$1("copilot"),
 		antigravity: resolve$1("antigravity"),
 		muse: resolve$1("muse"),
+		typesafe: resolve$1("typesafe"),
+		aistudio: resolve$1("aistudio"),
+		liquid: resolve$1("liquid"),
 		commandcode: resolve$1("commandcode"),
 		opencode: resolve$1("opencode"),
 		opengateway: resolve$1("opengateway")
@@ -13857,7 +13900,10 @@ function accountOf(provider, session) {
 		// masked key tail the provider module stored — never key material.
 		case "commandcode": return session.account;
 		case "opengateway":
-		case "opencode": return session.account;
+		case "opencode":
+		case "typesafe":
+		case "aistudio":
+		case "liquid": return session.account;
 	}
 }
 /** The plan name a stored session carries, when the provider told us. */
@@ -13872,7 +13918,10 @@ function planOf(provider, session) {
 		// Go/Zen entitlement is lane-scoped, not a plan name; lanes ride along
 		// separately so quota windows never park the wrong lane.
 		case "opengateway":
-		case "opencode": return;
+		case "opencode":
+		case "typesafe":
+		case "aistudio":
+		case "liquid": return;
 	}
 }
 /** Lane scope of a stored session for the Settings page (`opencode` only).
@@ -14122,6 +14171,9 @@ var SubscriptionsAuthController = class {
 			return this.loginCommandCode(this.claim(provider));
 		}
 		if (provider === "opencode") throw new BadRequest("opencode uses API-key login: save a Console key via loginApiKey with mode \"go\" or \"zen\".");
+		if (provider === "typesafe") throw new BadRequest("typesafe uses API-key login: save an API key from console.typesafe.ai via loginApiKey.");
+		if (provider === "aistudio") throw new BadRequest("aistudio uses API-key login: save an API key from aistudio.google.com via loginApiKey.");
+		if (provider === "liquid") throw new BadRequest("liquid uses API-key login: save an API key from console.liquid.ai via loginApiKey.");
 		if (provider === "claude" && method !== "oauth") {
 			const imported = this.readClaudeCreds();
 			if (imported !== void 0) {
@@ -14205,6 +14257,20 @@ var SubscriptionsAuthController = class {
 				refreshToken: created.accessToken,
 				expiresAt: Number.MAX_SAFE_INTEGER
 			};
+			this.claim(provider);
+			this.deviceFlows.pending(provider)?.cancel();
+			await this.persist(provider, session);
+			this.lastError.delete(provider);
+			this.onAuthChanged(provider, accountKeyOf(provider, session));
+			return;
+		}
+		if (provider === "typesafe" || provider === "aistudio" || provider === "liquid") {
+			if (mode !== void 0) throw new BadRequest(`payload.mode is not supported for ${provider}`);
+			const session = provider === "typesafe"
+				? await createTypeSafeApiKeySession(apiKey, label, proxiedFetch, signal)
+				: provider === "aistudio"
+					? await createAiStudioApiKeySession(apiKey, label, proxiedFetch, signal)
+					: await createLiquidApiKeySession(apiKey, label, proxiedFetch, signal);
 			this.claim(provider);
 			this.deviceFlows.pending(provider)?.cancel();
 			await this.persist(provider, session);
@@ -14504,6 +14570,8 @@ function apply(ctx, config) {
 	let codexTokens;
 	let claudeTokens;
 	let grokTokens;
+	let typesafeTokens;
+	let liquidTokens;
 	const gateway = openGatewayAccounts(ctx, proxiedFetch);
 	const usageFetchers = {};
 	const modelSpeeds = new ModelSpeeds();
@@ -14597,7 +14665,13 @@ function apply(ctx, config) {
 		subscriptionRetryPolicy,
 		DEFAULT_RETRY,
 		DEFAULT_RATE_LIMIT_WAIT,
-		DISCOVERY_TIMEOUT_MS
+		DISCOVERY_TIMEOUT_MS,
+		ToolCallId,
+		parseSse,
+		toAntigravityTools,
+		mapAntigravityUsage,
+		AntigravityOutputImages,
+		withToolResultImages
 	};
 	for (const provider of providers) {
 		try {
@@ -14996,6 +15070,102 @@ function apply(ctx, config) {
 			handles.set(llmRouteFor("opencode"), registerRouted("opencode", adapter));
 			break;
 		}
+		case "typesafe": {
+			const tokens = new AccountTokenManager({
+				provider: "typesafe",
+				displayName: TYPESAFE_DISPLAY_NAME,
+				makeOptions: () => ({
+					preemptMs: TYPESAFE_PREEMPT_MS,
+					refresh: (session) => refreshTypeSafe(session),
+					isPermanent: isTypeSafePermanentAuthError
+				}),
+				onAccountRemoved: (account) => {
+					authChanged("typesafe", account);
+				}
+			});
+			typesafeTokens = tokens;
+			accountTokens.set("typesafe", tokens);
+			usageFetchers.typesafe = async () => fetchTypeSafeUsage();
+			const TypeSafeCatalogAdapter = createTypeSafeCatalogAdapterClass(aggregatorTranslatorDeps);
+			const adapter = new TypeSafeCatalogAdapter({
+				models: catalog.typesafe,
+				tokens,
+				discovery: !overridden.has("typesafe"),
+				onCatalogChanged: catalogChanged,
+				accountCatalogStore: (account) => accountCatalogStore("typesafe", account)
+			});
+			adapters.set("typesafe", adapter);
+			break;
+		}
+		case "aistudio": {
+			const tokens = new AccountTokenManager({
+				provider: "aistudio",
+				displayName: AISTUDIO_DISPLAY_NAME,
+				makeOptions: () => ({
+					preemptMs: AISTUDIO_PREEMPT_MS,
+					refresh: (session) => refreshAiStudio(session),
+					isPermanent: isAiStudioPermanentAuthError
+				}),
+				onAccountRemoved: (account) => {
+					authChanged("aistudio", account);
+				}
+			});
+			accountTokens.set("aistudio", tokens);
+			usageFetchers.aistudio = async () => fetchAiStudioUsage();
+			const AiStudioAdapter = createAiStudioAdapterClass(aggregatorTranslatorDeps);
+			const adapter = new AiStudioAdapter({
+				models: catalog.aistudio,
+				streamIdleTimeoutMs,
+				rateLimit,
+				tokens,
+				discovery: !overridden.has("aistudio"),
+				onWarn,
+				resolveAttachments,
+				catalogStore: catalogStore("aistudio"),
+				onCatalogChanged: catalogChanged,
+				accountCatalogStore: (account) => accountCatalogStore("aistudio", account),
+				defaultEffortOf: (model) => defaultEffortOf("aistudio", model),
+				pool: () => preferences.rotationAllowedFor("aistudio") ? poolAdapter : void 0
+			});
+			adapters.set("aistudio", adapter);
+			handles.set(llmRouteFor("aistudio"), registerRouted("aistudio", adapter));
+			break;
+		}
+		case "liquid": {
+			const tokens = new AccountTokenManager({
+				provider: "liquid",
+				displayName: LIQUID_DISPLAY_NAME,
+				makeOptions: () => ({
+					preemptMs: LIQUID_PREEMPT_MS,
+					refresh: (session) => refreshLiquid(session),
+					isPermanent: isLiquidPermanentAuthError
+				}),
+				onAccountRemoved: (account) => {
+					authChanged("liquid", account);
+				}
+			});
+			liquidTokens = tokens;
+			accountTokens.set("liquid", tokens);
+			usageFetchers.liquid = async () => fetchLiquidUsage();
+			const LiquidAdapter = createLiquidAdapterClass(aggregatorTranslatorDeps);
+			const adapter = new LiquidAdapter({
+				models: catalog.liquid,
+				streamIdleTimeoutMs,
+				rateLimit,
+				tokens,
+				discovery: !overridden.has("liquid"),
+				onWarn,
+				resolveAttachments,
+				catalogStore: catalogStore("liquid"),
+				onCatalogChanged: catalogChanged,
+				accountCatalogStore: (account) => accountCatalogStore("liquid", account),
+				defaultEffortOf: (model) => defaultEffortOf("liquid", model),
+				pool: () => preferences.rotationAllowedFor("liquid") ? poolAdapter : void 0
+			});
+			adapters.set("liquid", adapter);
+			handles.set(llmRouteFor("liquid"), registerRouted("liquid", adapter));
+			break;
+		}
 		}
 		} catch (error) {
 			// Provider isolation: one provider failing to construct or register
@@ -15020,6 +15190,8 @@ function apply(ctx, config) {
 			if (provider === "claude") claudeTokens = void 0;
 			if (provider === "grok") grokTokens = void 0;
 			if (provider === "copilot") copilotAdapter = void 0;
+			if (provider === "typesafe") typesafeTokens = void 0;
+			if (provider === "liquid") liquidTokens = void 0;
 			// Fixed diagnosis only: never log or echo arbitrary error text
 			// or codes (they can embed credentials, paths or bodies).
 			// Status surfaces this fixed code per failed provider.
@@ -15062,6 +15234,9 @@ function apply(ctx, config) {
 					windows: await readAgyUsage({ signal: AbortSignal.timeout(POOL_USAGE_TIMEOUT_MS) })
 				});
 				case "copilot": return;
+				case "typesafe":
+				case "aistudio":
+				case "liquid": return;
 			}
 		};
 		poolHealth = new PoolHealthRegistry();
@@ -15072,6 +15247,7 @@ function apply(ctx, config) {
 				const sources = {};
 				await Promise.all([...adapters].map(async ([provider, adapter]) => {
 					try {
+						if (!memberAdapters.has(provider)) return;
 						const accounts = (await accountTokens.get(provider)?.list() ?? []).map((entry) => entry.key);
 						if (accounts.length === 0) return;
 						const catalogs = (await Promise.all(accounts.map(async (account) => {
@@ -15394,6 +15570,14 @@ function apply(ctx, config) {
 			}));
 			if (result !== void 0) registeredNames.set("image_generate", result.name);
 		}
+		if (typesafeTokens !== void 0 || liquidTokens !== void 0) {
+			const result = registerWithAlias(toolsCtx.tools, createSystemOneTool({
+				...typesafeTokens === void 0 ? {} : { typesafeTokens },
+				...liquidTokens === void 0 ? {} : { liquidTokens },
+				providerEnabled: (provider, createdAt) => preferences.toolEnabled(provider, "systemone_decide", createdAt)
+			}));
+			if (result !== void 0) registeredNames.set("systemone_decide", result.name);
+		}
 		toolsCtx.on("agent/created", ({ agent: agent$1 }) => {
 			const at = agent$1.session.header.createdAt;
 			const deny = [];
@@ -15403,6 +15587,10 @@ function apply(ctx, config) {
 			}
 			if ((codexTokens !== void 0 || grokTokens !== void 0) && !(codexTokens !== void 0 && preferences.toolEnabled("codex", "image_generate", at)) && !(grokTokens !== void 0 && preferences.toolEnabled("grok", "image_generate", at))) {
 				const registered = registeredNames.get("image_generate");
+				if (registered !== void 0) deny.push(registered);
+			}
+			if ((typesafeTokens !== void 0 || liquidTokens !== void 0) && !(typesafeTokens !== void 0 && preferences.toolEnabled("typesafe", "systemone_decide", at)) && !(liquidTokens !== void 0 && preferences.toolEnabled("liquid", "systemone_decide", at))) {
+				const registered = registeredNames.get("systemone_decide");
 				if (registered !== void 0) deny.push(registered);
 			}
 			if (deny.length) agent$1.ctx.tools.restrict({ deny });

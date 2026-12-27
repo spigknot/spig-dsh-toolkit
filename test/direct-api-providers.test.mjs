@@ -1,0 +1,376 @@
+/**
+ * Unit & contract tests for the 2nd-row Direct providers (TypeSafe Jev,
+ * Google AI Studio, Liquid AI), the Google -> Antigravity tab rename, the
+ * two-row Direct tab layout, and the shared `systemone_decide` tool.
+ */
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { LlmAdapter, LlmError, EMPTY_RESPONSE_CODE, QUOTA_EXCEEDED_CODE, ReasoningEffortId } from '@deepseek-ai/dsh-llm';
+import { parseSse } from '../components/subscriptions/lib/translate/sse.js';
+import { toChatMessages, toChatTools, streamChatCompletions } from '../components/subscriptions/lib/translate/chat-completions.js';
+import { toAntigravityTools, mapAntigravityUsage } from '../components/subscriptions/lib/translate/antigravity.js';
+import { withToolResultImages } from '../components/subscriptions/lib/translate/resolved.js';
+import { ToolCallId } from '../components/subscriptions/lib/compat.js';
+import { ModelCatalogCache, httpLlmError, idleWatchdog, mapFetchFailure, mergeReasoning } from '../components/subscriptions/lib/providers/common.js';
+import { unionAccountCatalogs, DISCOVERY_TIMEOUT_MS } from '../components/subscriptions/lib/providers/accounts.js';
+import { DEFAULT_RATE_LIMIT_WAIT, DEFAULT_RETRY, subscriptionRetryPolicy } from '../components/subscriptions/lib/providers/rate-limit.js';
+import { PROVIDER_IDS, LLM_ROUTE_FOR, accountKeyOf, llmRouteFor } from '../components/subscriptions/lib/auth/store.js';
+import { PROVIDER_TOOLS, validatePreferences } from '../components/subscriptions/lib/provider-settings.js';
+import { TOOL_ALIASES } from '../components/subscriptions/lib/tools/registration.js';
+import {
+  TYPESAFE_API_BASE,
+  createTypeSafeApiKeySession,
+  fetchTypeSafeModels,
+  fetchTypeSafeUsage,
+  callTypeSafeSystemOne,
+  createTypeSafeCatalogAdapterClass,
+} from '../components/subscriptions/lib/typesafe-provider.js';
+import {
+  AISTUDIO_API_BASE,
+  createAiStudioApiKeySession,
+  fetchAiStudioModels,
+  fetchAiStudioUsage,
+  toAiStudioRequest,
+  streamAiStudio,
+  createAiStudioAdapterClass,
+} from '../components/subscriptions/lib/aistudio-provider.js';
+import {
+  LIQUID_API_BASE,
+  createLiquidApiKeySession,
+  fetchLiquidModels,
+  fetchLiquidDecisionModels,
+  fetchLiquidUsage,
+  liquidChatRequestBody,
+  createLiquidAdapterClass,
+} from '../components/subscriptions/lib/liquid-provider.js';
+import {
+  buildSystemOneRequest,
+  parseSystemOneResponse,
+  createSystemOneTool,
+} from '../components/subscriptions/lib/tools/systemone.js';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const clientBundle = readFileSync(join(root, 'components', 'subscriptions', 'lib', 'client.js'), 'utf8');
+const hostBundle = readFileSync(join(root, 'components', 'subscriptions', 'lib', 'index.js'), 'utf8');
+
+function sseResponse(events) {
+  const text = events.map(ev => `data: ${typeof ev === 'string' ? ev : JSON.stringify(ev)}\n\n`).join('');
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(text));
+      controller.close();
+    },
+  });
+  return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+}
+
+function fakeTokens(session, key = 'acct-1') {
+  return {
+    async list() { return session ? [{ key, session }] : []; },
+    async peek() { return session; },
+    async session() {
+      if (!session) throw new Error('missing session');
+      return session;
+    },
+    async defaultAccount() { return session ? key : undefined; },
+  };
+}
+
+const sharedDeps = {
+  LlmAdapter,
+  LlmError,
+  EMPTY_RESPONSE_CODE,
+  QUOTA_EXCEEDED_CODE,
+  ReasoningEffortId,
+  ModelCatalogCache,
+  unionAccountCatalogs,
+  DISCOVERY_TIMEOUT_MS,
+  httpLlmError,
+  idleWatchdog,
+  mapFetchFailure,
+  mergeReasoning,
+  subscriptionRetryPolicy,
+  DEFAULT_RETRY,
+  DEFAULT_RATE_LIMIT_WAIT,
+  ToolCallId,
+  parseSse,
+  toChatMessages,
+  toChatTools,
+  streamChatCompletions,
+  toAntigravityTools,
+  mapAntigravityUsage,
+  withToolResultImages,
+};
+
+describe('Direct UI layout: Antigravity rename and 2nd Direct tab row', () => {
+  it('renames Google to Antigravity and puts TypeSafe Jev, Google AI Studio, Liquid AI on Direct row 2', () => {
+    const match = clientBundle.match(/const PROVIDERS = (\[[\s\S]*?\n\]);/u);
+    assert.ok(match, 'PROVIDERS array found in client bundle');
+    const providers = new Function(`return ${match[1]}`)();
+    const directRow1 = providers.filter(p => p.category === 'direct' && (p.row ?? 1) === 1);
+    const directRow2 = providers.filter(p => p.category === 'direct' && p.row === 2);
+    const agg = providers.filter(p => p.category === 'providers');
+    assert.deepEqual(directRow1.map(p => [p.id, p.name]), [
+      ['codex', 'Codex'],
+      ['claude', 'Claude'],
+      ['antigravity', 'Antigravity'],
+      ['muse', 'Muse'],
+      ['grok', 'Grok'],
+      ['copilot', 'Copilot'],
+    ]);
+    assert.deepEqual(directRow2.map(p => [p.id, p.name]), [
+      ['typesafe', 'TypeSafe Jev'],
+      ['aistudio', 'Google AI Studio'],
+      ['liquid', 'Liquid AI'],
+    ]);
+    assert.deepEqual(agg.map(p => p.id), ['commandcode', 'opencode', 'opengateway']);
+    assert.ok(clientBundle.includes('dsh-subscription-tabs-rows'));
+    assert.ok(clientBundle.includes('"spig-aistudio": "aistudio"'));
+    assert.ok(clientBundle.includes('"spig-liquid": "liquid"'));
+    assert.ok(!clientBundle.includes('"spig-typesafe"'), 'typesafe is not a chat LLM route');
+  });
+
+  it('registers store ids, isolated routes, tools, and rotation validation consistently', () => {
+    for (const id of ['typesafe', 'aistudio', 'liquid']) {
+      assert.ok(PROVIDER_IDS.includes(id), `${id} in PROVIDER_IDS`);
+      assert.ok(hostBundle.includes(`"${id}"`), `${id} in host bundle`);
+    }
+    assert.equal(llmRouteFor('aistudio'), 'spig-aistudio');
+    assert.equal(llmRouteFor('liquid'), 'spig-liquid');
+    assert.equal(LLM_ROUTE_FOR.typesafe, undefined);
+    assert.deepEqual(PROVIDER_TOOLS.typesafe, ['systemone_decide']);
+    assert.deepEqual(PROVIDER_TOOLS.liquid, ['systemone_decide']);
+    assert.deepEqual(PROVIDER_TOOLS.aistudio, []);
+    assert.equal(TOOL_ALIASES.systemone_decide, 'dsh_subscriptions_systemone_decide');
+    assert.equal(validatePreferences('aistudio', { rotationAllowed: true }).rotationAllowed, true);
+    assert.equal(validatePreferences('liquid', { rotationAllowed: true }).rotationAllowed, true);
+    assert.throws(() => validatePreferences('typesafe', { rotationAllowed: true }));
+    assert.match(accountKeyOf('typesafe', { accessToken: 'ts_live_12345678' }), /^ts-[0-9a-f]{16}$/);
+    assert.match(accountKeyOf('aistudio', { accessToken: 'AQ.Ab8RN6-12345678' }), /^ais-[0-9a-f]{16}$/);
+    assert.match(accountKeyOf('liquid', { accessToken: 'liquid_12345678' }), /^liq-[0-9a-f]{16}$/);
+  });
+});
+
+describe('TypeSafe Jev provider', () => {
+  it('validates API key against GET /v1/models and discovers models', async () => {
+    const seen = [];
+    const fetchFn = async (url, init) => {
+      seen.push({ url, init });
+      return new Response(JSON.stringify({
+        models: [
+          { name: 'jev-latest', description: 'General-purpose system one model.', release_date: '2026-10-14' },
+          { name: 'jev-1.16.0', description: 'LTSafe decision model.', release_date: '2026-12-16' },
+        ],
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    const session = await createTypeSafeApiKeySession('ts_live_secret1234', 'Work', fetchFn);
+    assert.equal(session.account, 'Work');
+    assert.equal(seen[0].url, `${TYPESAFE_API_BASE}/v1/models`);
+    assert.equal(seen[0].init.headers.Authorization, 'Bearer ts_live_secret1234');
+    assert.equal(seen[0].init.redirect, 'error');
+
+    const models = await fetchTypeSafeModels(session, fetchFn);
+    assert.deepEqual(models.map(m => m.id), ['jev-latest', 'jev-1.16.0']);
+    assert.deepEqual(await fetchTypeSafeUsage(), { supported: false, windows: [] });
+
+    const CatalogAdapter = createTypeSafeCatalogAdapterClass(sharedDeps);
+    const adapter = new CatalogAdapter({ tokens: fakeTokens(session), discovery: true, fetchFn });
+    const listed = await adapter.listModels('typesafe');
+    assert.deepEqual(listed.map(m => m.id), ['jev-latest', 'jev-1.16.0']);
+  });
+
+  it('sends Danger-Zone headers when box questions or longContext are requested', async () => {
+    let captured;
+    const fetchFn = async (url, init) => {
+      captured = { url, init };
+      return new Response(JSON.stringify({ model: 'jev-1.16.0', answers: {}, usage: { input_tokens: 10, output_tokens: 0 } }), { status: 200 });
+    };
+    await callTypeSafeSystemOne({
+      apiKey: 'ts_live_secret1234',
+      body: { model: 'jev-1.16.0', state: 'photo', questions: { box1: { type: 'box', instructions: 'find box' } } },
+      longContext: true,
+      fetchFn,
+    });
+    assert.equal(captured.url, `${TYPESAFE_API_BASE}/v1/systemone`);
+    assert.equal(captured.init.headers['TypeSafe-Danger-Zone-Images'], 'true');
+    assert.equal(captured.init.headers['TypeSafe-Danger-Zone-Long-Context'], 'true');
+  });
+});
+
+describe('Google AI Studio provider', () => {
+  it('validates AQ./AIza keys via x-goog-api-key and paginates ListModels', async () => {
+    const calls = [];
+    const fetchFn = async (url, init) => {
+      calls.push({ url, init });
+      const parsedUrl = new URL(url);
+      if (parsedUrl.searchParams.get('pageSize') === '1') {
+        return new Response(JSON.stringify({ models: [{ name: 'models/gemini-3.5-flash' }] }), { status: 200 });
+      }
+      if (!parsedUrl.searchParams.has('pageToken')) {
+        return new Response(JSON.stringify({
+          models: [
+            { name: 'models/gemini-3.5-flash', displayName: 'Gemini 3.5 Flash', supportedGenerationMethods: ['generateContent'], inputTokenLimit: 1048576, outputTokenLimit: 65536 },
+            { name: 'models/text-embedding-004', displayName: 'Embedding', supportedGenerationMethods: ['embedContent'] },
+            { name: 'models/gemini-2.5-flash-tts', displayName: 'TTS', supportedGenerationMethods: ['generateContent'] },
+          ],
+          nextPageToken: 'p2',
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        models: [
+          { name: 'models/gemini-2.5-pro', displayName: 'Gemini 2.5 Pro', supportedGenerationMethods: ['generateContent'], inputTokenLimit: 1048576, outputTokenLimit: 65536 },
+        ],
+      }), { status: 200 });
+    };
+    const session = await createAiStudioApiKeySession('AQ.Ab8RN6-secret1234', 'Personal', fetchFn);
+    assert.equal(session.account, 'Personal');
+    assert.equal(calls[0].init.headers['x-goog-api-key'], 'AQ.Ab8RN6-secret1234');
+    assert.equal(calls[0].init.headers.Authorization, undefined);
+    assert.ok(!calls[0].url.includes('key='));
+
+    const models = await fetchAiStudioModels(session, fetchFn, undefined, ReasoningEffortId);
+    assert.deepEqual(models.map(m => m.id), ['gemini-3.5-flash', 'gemini-2.5-pro']);
+    assert.equal(models[0].reasoning.efforts.length, 3);
+    assert.deepEqual(await fetchAiStudioUsage(), { supported: false, windows: [] });
+  });
+
+  it('builds native GenerateContent requests and streams text, thinking, and tool calls', async () => {
+    const body = toAiStudioRequest(
+      {
+        model: 'gemini-3.5-flash',
+        system: 'Be concise.',
+        reasoningEffort: 'medium',
+        maxTokens: 2048,
+        tools: [{ name: 'get_time', description: 'Get time', parameters: { type: 'object', properties: {} } }],
+      },
+      [{ role: 'user', content: [{ type: 'text', text: 'What time is it?' }] }],
+      sharedDeps,
+    );
+    assert.equal(body.systemInstruction.parts[0].text, 'Be concise.');
+    assert.deepEqual(body.generationConfig.thinkingConfig, { includeThoughts: true, thinkingLevel: 'MEDIUM' });
+    assert.equal(body.tools[0].functionDeclarations[0].name, 'get_time');
+
+    const sse = sseResponse([
+      { candidates: [{ content: { parts: [{ thought: true, text: 'checking...', thoughtSignature: 'sig_1' }] } }] },
+      { candidates: [{ content: { parts: [{ text: 'Hello!' }, { functionCall: { id: 'fc_1', name: 'get_time', args: {} }, thoughtSignature: 'sig_2' }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 5, thoughtsTokenCount: 3 } },
+    ]);
+    const chunks = [];
+    for await (const chunk of streamAiStudio(sse.body, sharedDeps)) chunks.push(chunk);
+    const finish = chunks.at(-1);
+    assert.equal(finish.type, 'finish');
+    assert.equal(finish.reason.kind, 'tool-calls');
+    assert.equal(finish.replayState.response.kind, 'aistudio');
+    assert.equal(finish.replayState.blocks[0].thoughtSignature, 'sig_1');
+    assert.equal(finish.replayState.blocks[2].thoughtSignature, 'sig_2');
+
+    const AiStudioAdapter = createAiStudioAdapterClass(sharedDeps);
+    let postedUrl;
+    const adapter = new AiStudioAdapter({
+      tokens: fakeTokens({ accessToken: 'AIzaSyTestKey1234', account: 'Test' }),
+      discovery: false,
+      models: [{ id: 'gemini-3.5-flash', name: 'Gemini 3.5 Flash' }],
+      fetchFn: async (url) => {
+        postedUrl = url;
+        return sseResponse([{ candidates: [{ content: { parts: [{ text: 'OK' }] }, finishReason: 'STOP' }] }]);
+      },
+    });
+    const out = [];
+    for await (const chunk of adapter.stream({ model: 'gemini-3.5-flash', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] })) out.push(chunk);
+    assert.equal(postedUrl, `${AISTUDIO_API_BASE}/models/gemini-3.5-flash:streamGenerateContent?alt=sse`);
+    assert.ok(out.some(c => c.type === 'block-delta' && c.delta === 'OK'));
+  });
+});
+
+describe('Liquid AI provider', () => {
+  it('validates key, filters chat models, omits top_p, and maps HTTP 402 to QUOTA_EXCEEDED', async () => {
+    const fetchFn = async (url) => {
+      if (url.endsWith('/decisions/v1/models')) {
+        return new Response(JSON.stringify({ models: [{ name: 'd1' }, { name: 'd1.3-ultra' }] }), { status: 200 });
+      }
+      if (url.endsWith('/openai/v1/models')) {
+        return new Response(JSON.stringify({
+          data: [
+            { id: 'lfm3-1.7b', context_window: 131072 },
+            { id: 'lfm2.5-24b-a2b', context_window: 131072 },
+            { id: 'd1.3', context_window: 65536 },
+          ],
+        }), { status: 200 });
+      }
+      return new Response('Not found', { status: 404 });
+    };
+    const session = await createLiquidApiKeySession('liquid_secret1234', 'Main', fetchFn);
+    assert.equal(session.account, 'Main');
+    const chatModels = await fetchLiquidModels(session, fetchFn);
+    assert.deepEqual(chatModels.map(m => m.id), ['lfm3-1.7b', 'lfm2.5-24b-a2b']);
+    const decisionModels = await fetchLiquidDecisionModels(session, fetchFn);
+    assert.deepEqual(decisionModels, ['d1', 'd1.3-ultra']);
+    assert.deepEqual(await fetchLiquidUsage(), { supported: false, windows: [] });
+
+    const reqBody = liquidChatRequestBody(
+      { model: 'lfm3-1.7b', temperature: 0.2, topP: 0.9, maxTokens: 512 },
+      [{ role: 'user', content: [{ type: 'text', text: 'Hello' }] }],
+      sharedDeps,
+    );
+    assert.equal(reqBody.model, 'lfm3-1.7b');
+    assert.equal('top_p' in reqBody, false, 'Liquid AI rejects top_p');
+
+    const LiquidAdapter = createLiquidAdapterClass(sharedDeps);
+    const adapter = new LiquidAdapter({
+      tokens: fakeTokens(session),
+      discovery: false,
+      models: [{ id: 'lfm3-1.7b', name: 'LFM3 1.7B' }],
+      fetchFn: async (url) => {
+        assert.equal(url, `${LIQUID_API_BASE}/openai/v1/chat/completions`);
+        return new Response(JSON.stringify({ error: { type: 'insufficient_quota' } }), { status: 402 });
+      },
+    });
+    await assert.rejects(
+      async () => {
+        for await (const _ of adapter.stream({ model: 'lfm3-1.7b', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] })) {}
+      },
+      (err) => err instanceof LlmError && err.code === QUOTA_EXCEEDED_CODE,
+    );
+  });
+});
+
+describe('systemone_decide tool', () => {
+  it('validates questions and routes to TypeSafe Jev or Liquid AI d1', async () => {
+    assert.throws(() => buildSystemOneRequest({ state: 'hi', questions: {} }));
+    assert.throws(() => buildSystemOneRequest({ state: 'hi', questions: { a: { type: 'choice' } } }));
+    const parsed = parseSystemOneResponse('typesafe', { model: 'jev-1.16.0', answers: { ok: { type: 'noul', noul: 0.95 } }, usage: { input_tokens: 12, output_tokens: 0 } });
+    assert.equal(parsed.answers.ok.noul, 0.95);
+
+    const called = [];
+    const fetchFn = async (url, init) => {
+      called.push({ url, body: JSON.parse(init.body) });
+      return new Response(JSON.stringify({
+        model: JSON.parse(init.body).model,
+        answers: { spam: { type: 'noul', noul: 0.02 } },
+        usage: { input_tokens: 20, output_tokens: 0 },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    const tool = createSystemOneTool({
+      typesafeTokens: fakeTokens({ accessToken: 'ts_live_12345678' }),
+      liquidTokens: fakeTokens({ accessToken: 'liquid_12345678' }),
+      fetchFn,
+    });
+    const tsResult = await tool.execute(
+      { state: 'Hello team', questions: { spam: { type: 'noul', instructions: 'Is this spam?' } } },
+      { signal: undefined },
+    );
+    assert.equal(tsResult.provider, 'typesafe');
+    assert.equal(called[0].url, `${TYPESAFE_API_BASE}/v1/systemone`);
+    assert.equal(called[0].body.model, 'jev-latest');
+
+    const liqResult = await tool.execute(
+      { model: 'd1.3', state: 'Hello team', questions: { spam: { type: 'noul', instructions: 'Is this spam?' } } },
+      { signal: undefined },
+    );
+    assert.equal(liqResult.provider, 'liquid');
+    assert.equal(called[1].url, `${LIQUID_API_BASE}/decisions/v1/systemone`);
+    assert.equal(called[1].body.model, 'd1.3');
+  });
+});

@@ -43,8 +43,9 @@ const syntaxTargets = [
 	join(ROOT, 'components', 'subscriptions', 'lib', 'index.js'),
 	...collectJsFiles(
 		join(ROOT, 'components', 'subscriptions', 'lib'),
-		(name) => /^(?:antigravity-.*|muse-.*|commandcode-.*|opencode-.*|lifecycle-journal)\.js$/u.test(name),
+		(name) => /^(?:antigravity-.*|muse-.*|commandcode-.*|opencode-.*|typesafe-.*|aistudio-.*|liquid-.*|lifecycle-journal)\.js$/u.test(name),
 	),
+	join(ROOT, 'components', 'subscriptions', 'lib', 'tools', 'systemone.js'),
 	join(ROOT, 'components', 'subscriptions', 'lib', 'translate', 'anthropic.js'),
 	join(ROOT, 'components', 'subscriptions', 'lib', 'translate', 'responses.js'),
 	join(ROOT, 'components', 'subscriptions', 'lib', 'translate', 'chat-completions.js'),
@@ -77,6 +78,9 @@ const importTargets = [
 	'components/subscriptions/lib/commandcode-provider.js',
 	'components/subscriptions/lib/commandcode-login.js',
 	'components/subscriptions/lib/opencode-provider.js',
+	'components/subscriptions/lib/typesafe-provider.js',
+	'components/subscriptions/lib/aistudio-provider.js',
+	'components/subscriptions/lib/liquid-provider.js',
 	'src/components/general-configs/compaction-model.js',
 ];
 

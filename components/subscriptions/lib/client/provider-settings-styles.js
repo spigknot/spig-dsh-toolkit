@@ -75,6 +75,17 @@ export const providerSettingsCss = `
   margin-bottom: 4px;
   --tabs-surface: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-layer-1, Canvas));
 }
+.dsh-subscription-tabs-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+.dsh-subscription-tabs-rows .dsh-subscription-tabs-shell:not(:last-child) {
+  margin-bottom: 0;
+}
+.dsh-subscription-tabs-rows .dsh-subscription-tabs-shell:not(:last-child) .dsh-subscription-tabs-track {
+  padding-bottom: 4px;
+}
 .dsh-subscription-tabs {
   overflow-x: auto;
   scrollbar-width: none;

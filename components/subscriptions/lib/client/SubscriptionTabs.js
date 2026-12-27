@@ -99,10 +99,11 @@ export function SubscriptionTabs({ tabs, active, onSelect, prefix, label, scroll
         else
             el.scrollTo({ left: direction === 1 ? el.scrollWidth - el.clientWidth : 0, behavior });
     };
+    const rowHasActive = tabs.some(tab => tab.key === active);
     return _jsxs("div", { className: "dsh-subscription-tabs-shell", "data-left": edges.left || undefined, "data-right": edges.right || undefined, children: [_jsx("button", { type: "button", className: "dsh-subscription-tabs-arrow dsh-subscription-tabs-arrow-left", "aria-label": scrollLeftLabel, disabled: !edges.left, onClick: () => scrollTab(-1), children: _jsx(Chevron, { direction: -1 }) }), _jsx("div", { className: "dsh-subscription-tabs", ref: list, role: "tablist", "aria-label": label, onScroll: updateEdges, children: _jsx("div", { className: "dsh-subscription-tabs-track", role: "presentation", ref: track, children: tabs.map((tab, index) => _jsx("button", { type: "button", role: "tab", "data-subscription-provider": tab.provider, id: prefix + '-tab-' + tab.id, ref: node => { if (node)
                             refs.current[tab.key] = node;
                         else
-                            delete refs.current[tab.key]; }, "aria-controls": prefix + '-panel-' + tab.id, "aria-selected": active === tab.key, "aria-label": tab.ariaLabel, tabIndex: active === tab.key ? 0 : -1, onFocus: event => {
+                            delete refs.current[tab.key]; }, "aria-controls": prefix + '-panel-' + tab.id, "aria-selected": active === tab.key, "aria-label": tab.ariaLabel, tabIndex: active === tab.key || (!rowHasActive && index === 0) ? 0 : -1, onFocus: event => {
                             onSelect(tab.key);
                             reveal(event.currentTarget, event.currentTarget.matches(':focus-visible') && !window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'auto');
                         }, onClick: () => onSelect(tab.key), onKeyDown: event => {

@@ -12,6 +12,9 @@ export const PROVIDER_TOOLS = {
     copilot: [],
     antigravity: [],
     muse: [],
+    typesafe: ['systemone_decide'],
+    aistudio: [],
+    liquid: ['systemone_decide'],
     commandcode: [],
     opencode: [],
     opengateway: [],
@@ -180,8 +183,8 @@ export function validatePreferences(provider, input) {
         result[field] = raw[field];
     }
     if (raw.rotationAllowed !== undefined) {
-        if (provider !== 'codex' && provider !== 'commandcode' && provider !== 'opencode' && provider !== 'opengateway')
-            throw new Error('rotationAllowed is currently supported only for Codex, CommandCode, OpenCode and OpenGateway');
+        if (provider !== 'codex' && provider !== 'commandcode' && provider !== 'opencode' && provider !== 'opengateway' && provider !== 'aistudio' && provider !== 'liquid')
+            throw new Error('rotationAllowed is currently supported only for Codex, CommandCode, OpenCode, OpenGateway, Google AI Studio and Liquid AI');
         if (typeof raw.rotationAllowed !== 'boolean')
             throw new Error('rotationAllowed must be a boolean');
         result.rotationAllowed = raw.rotationAllowed;

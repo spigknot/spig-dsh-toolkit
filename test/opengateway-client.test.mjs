@@ -88,7 +88,7 @@ function translate(key, params = {}) {
 test('OpenGateway is a Providers card after OpenCode', () => {
 	const providers = providerList();
 	assert.deepEqual(providers.map((provider) => provider.id), [
-		'codex', 'claude', 'antigravity', 'muse', 'grok', 'copilot', 'commandcode', 'opencode', 'opengateway',
+		'codex', 'claude', 'antigravity', 'muse', 'grok', 'copilot', 'typesafe', 'aistudio', 'liquid', 'commandcode', 'opencode', 'opengateway',
 	]);
 	assert.deepEqual(providers.find((provider) => provider.id === 'opengateway'), {
 		id: 'opengateway',

@@ -115,7 +115,7 @@ test('rotationAllowed extends to new providers as boolean opt-in, Codex message 
   assert.deepEqual([...PROVIDER_TOOLS.opencode], []);
   assert.match(bundle, /commandcode: \[\]/u);
   assert.match(bundle, /opencode: \[\]/u);
-  assert.match(bundle, /rotationAllowed is currently supported only for Codex, CommandCode, OpenCode and OpenGateway/u);
+  assert.match(bundle, /rotationAllowed is currently supported only for Codex, CommandCode, OpenCode, OpenGateway, Google AI Studio and Liquid AI/u);
 });
 
 test('rotation defaults off, persists per provider, and Codex delegates without behavior change', async () => {
