@@ -582,9 +582,40 @@ for (const [name, build, target, bridge, lastRequest] of [
 	});
 }
 
-test('a bridged route without the read tool refuses a ~1 MB task instead of pointing at an unreadable archive', async (t) => {
+test('OPS-only file access can page the active task after the tool registry changes', async (t) => {
 	const { deliverAcpContext } = await import('../components/subscriptions/lib/antigravity-context-delivery.js');
-	const bridge = bridgeFor(28_700, ['grep', 'pwsh']);
+	const bridge = bridgeFor(28_700, ['ops_inspect_local_file', 'ops_grep']);
+	const request = exactShape(sessionA, 990_700, bridge);
+	const contextDir = await tempContext(t);
+	const result = await deliverAcpContext(request, { contextDir, bridge, nativeRead: false });
+	assert.ok(utf8(result.text) <= LIMIT);
+	assert.match(result.text, /Markdown index.*ops_inspect_local_file \(path, 1-based offset and limit/u);
+	assert.doesNotMatch(result.text, /read_file|with the read tool/u);
+	assert.ok(result.text.endsWith('ACTIVE-LAST-A please carry on'));
+	const archive = await readFile(result.archivePath, 'utf8');
+	assert.match(archive, /^## Index$/mu);
+	assert.match(archive, /FACT-A-0001/u);
+});
+
+test('large tool results use OPS path and exact line offsets, preferring read when both are available', async (t) => {
+	const { deliverAcpContext } = await import('../components/subscriptions/lib/antigravity-context-delivery.js');
+	for (const preferRead of [false, true]) {
+		const bridge = bridgeFor(28_700, ['ops_inspect_local_file', ...(preferRead ? ['read'] : [])]);
+		const request = exactShape(legacy158, 158_320, bridge);
+		const result = await deliverAcpContext(request, { contextDir: await tempContext(t), bridge, nativeRead: false });
+		assert.ok(utf8(result.text) <= LIMIT);
+		assert.match(await readFile(result.toolArchivePath ?? result.archivePath, 'utf8'), /FACT-H158/u);
+		const range = result.text.match(/\(lines (\d+)-(\d+)\)/u);
+		assert.ok(range);
+		const signature = preferRead ? 'the read tool (file_path' : 'ops_inspect_local_file (path';
+		assert.ok(result.text.includes(`with ${signature}, 1-based offset and limit; e.g. offset=${range[1]}, limit=${Math.min(120, +range[2] - +range[1] + 1)}`));
+		assert.doesNotMatch(result.text, /read_file/u);
+	}
+});
+
+test('a bridged route without an archive reader refuses a ~1 MB task instead of pointing at an unreadable archive', async (t) => {
+	const { deliverAcpContext } = await import('../components/subscriptions/lib/antigravity-context-delivery.js');
+	const bridge = bridgeFor(28_700, ['grep', 'pwsh', 'ops_grep', 'ops_inspect_local_file_extra']);
 	const request = exactShape((options) => sessionA(options), 990_700, bridge);
 	const contextDir = await tempContext(t);
 	const { writes, writeFile } = await recordingWriter();

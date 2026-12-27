@@ -128,22 +128,29 @@ function warn(callback, message) {
 }
 
 /**
- * How the model can read an archive on this ACP route: the DSH `read` tool
- * when the bridge carries it, the CLI's own read_file when native tools are
- * allowed (no bridge), or `undefined` when nothing can read it. A bridged
- * route denies native tools, so it is never pointed at read_file.
+ * Use the current route's catalog, not the installed bundle list: OPS can
+ * replace `read` mid-session or coexist with it. Prefer the original reader.
+ * Native read_file requires permission from the transport.
  */
 function archiveReader(bridge, nativeRead) {
 	if (bridge !== undefined) {
-		if (Array.isArray(bridge.names) && bridge.names.includes('read')) return 'bridge';
+		if (Array.isArray(bridge.names)) {
+			if (bridge.names.includes('read')) return 'bridge';
+			if (bridge.names.includes('ops_inspect_local_file')) return 'ops';
+		}
 		return nativeRead === true ? 'native' : undefined;
 	}
 	return nativeRead === false ? undefined : 'native';
 }
 
+function bridgeReadHint(reader, example) {
+	const signature = reader === 'ops' ? 'ops_inspect_local_file (path' : 'the read tool (file_path';
+	return `${signature}, 1-based offset and limit; e.g. ${example}).`;
+}
+
 function pagingHint(reader) {
-	return reader === 'bridge'
-		? 'Read the Markdown index first and fetch only relevant pages with the read tool (file_path, 1-based offset and limit; e.g. offset=1, limit=16 then offset=17, limit=16).'
+	return reader !== 'native'
+		? `Read the Markdown index first and fetch only relevant pages with ${bridgeReadHint(reader, 'offset=1, limit=16 then offset=17, limit=16')}`
 		: 'Read the Markdown index first and fetch only relevant pages with read_file (StartLine/EndLine, 1-based inclusive; e.g. 1–16 then 17–32). Equivalent: offset=StartLine, limit=EndLine-StartLine+1.';
 }
 
@@ -171,8 +178,8 @@ function truncateUtf8(text, maxBytes) {
 function toolResultReference({ header, originalBytes, originalLines, archivePath, startLine, endLine, truncatedBytes, limitBytes, reader }) {
 	const linesNote = `${originalLines} line${originalLines === 1 ? '' : 's'}`;
 	const page = Math.min(120, Math.max(1, endLine - startLine + 1));
-	const readHint = reader === 'bridge'
-		? `Read relevant slices with the read tool (file_path, 1-based offset and limit; e.g. offset=${startLine}, limit=${page}).`
+	const readHint = reader !== 'native'
+		? `Read relevant slices with ${bridgeReadHint(reader, `offset=${startLine}, limit=${page}`)}`
 		: `Read relevant slices with read_file (StartLine=${startLine}, EndLine=${startLine + page - 1}, 1-based inclusive).`;
 	const saved = truncatedBytes > 0
 		? `Output saved to: ${archivePath} (lines ${startLine}-${endLine}); its last ${truncatedBytes} bytes were omitted by the archive byte limit.`

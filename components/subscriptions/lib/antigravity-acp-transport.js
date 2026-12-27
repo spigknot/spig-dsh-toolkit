@@ -585,8 +585,8 @@ export function createAcpTransport({
           });
           assertCurrent();
           const request = incremental ? { messages } : { ...options, messages };
-          // The archive pointer must name a reader this process allows: the DSH
-          // read tool on a bridged route, the CLI's read_file only when native
+          // The archive pointer must name a reader this process allows: DSH
+          // read or its OPS replacement on a bridged route, read_file only when native
           // tools are not denied. Cancellation stops before any archive write.
           const payload = await deliverAcpContext(request,{contextDir:rec.contextDir,incremental,fastSavedBytes,onWarn:warn,bridge,nativeRead:rec.denyNativeTools!==true,signal:options.signal,limitBytes,onBudget,retryAttempt,requestCorrelation});
           assertCurrent();

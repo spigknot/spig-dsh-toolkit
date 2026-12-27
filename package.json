@@ -1,6 +1,6 @@
 {
   "name": "spig-dsh-toolkit",
-  "version": "2.5.0-rc.4",
+  "version": "2.5.0-rc.5",
   "description": "Nine independently switchable components for subscriptions, thinking, session search, subagent selection, general settings, archive management, compaction routing, mobile UI, and live dictation.",
   "license": "MIT",
   "repository": {
