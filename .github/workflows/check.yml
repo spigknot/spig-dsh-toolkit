@@ -22,7 +22,11 @@ jobs:
         with:
           node-version: '24'
       # The tests call both by name: ripgrep in the code map gate, pnpm in the removal suite.
-      - run: sudo apt-get update && sudo apt-get install --yes ripgrep
+      # One test hides ripgrep by dropping its folder from PATH, so it cannot share one with git.
+      - run: |
+          sudo apt-get update && sudo apt-get install --yes ripgrep
+          sudo mkdir /opt/ripgrep && sudo mv /usr/bin/rg /opt/ripgrep/
+          echo /opt/ripgrep >> "$GITHUB_PATH"
       - run: npm install --global pnpm@11.22.0
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: npm run check
