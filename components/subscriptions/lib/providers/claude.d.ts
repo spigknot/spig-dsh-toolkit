@@ -144,7 +144,7 @@ export interface ClaudeAdapterOptions {
      */
     deferToolPatterns?: () => readonly string[];
     /** Optional local aggregate-only metrics sink (counts only, no content or IDs). */
-    onMetrics?: (sample: import('../antigravity-metrics-store.js').AgyMetricsSample) => void;
+    onMetrics?: (sample: import('../usage-observer.js').UsageSample) => unknown;
     /** Returns true when the current turn belongs to a delegated subagent session. */
     isDelegated?: (sessionId?: string) => boolean;
 }

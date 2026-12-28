@@ -1,0 +1,40 @@
+import { dshHomePath } from '@deepseek-ai/dsh-home-paths';
+import { EFFICIENCY_SERVICE, createEfficiencyService } from './operations/service.js';
+import { EfficiencySeries } from './operations/series.js';
+import { registerOperationsRpc } from './operations/rpc.js';
+
+/**
+ * SPIG Ops: optional efficiency, never access. Off by default.
+ *
+ * The root injects nothing, so the service exists as soon as `apply` returns,
+ * also on a Host without a web server. Only the owner routes wait for the web
+ * services. No model, session event, tool or provider is touched here.
+ *
+ * Files live under DSH_HOME like the rest of the Toolkit. DSH_PROFILE_DIR only
+ * reaches the shells DSH starts, so it cannot name a location for the Host.
+ */
+export const operationsComponent = {
+  id: 'operations',
+  title: 'SPIG Ops',
+  description: 'Optional efficiency for agent work, with the local usage metrics. Turning it off never affects access to models.',
+  defaultEnabled: false,
+  settingsSectionId: 'spig-operations',
+  legacyPluginNames: [],
+  resolveConfig: (config) => config?.operations ?? {},
+  hostPlugin: {
+    name: 'spig-dsh-toolkit:operations',
+    inject: [],
+    apply(ctx, config = {}) {
+      const series = new EfficiencySeries({
+        filePath: config.statePath ?? dshHomePath('plugins', 'spig-dsh-toolkit', 'operations-efficiency-metrics.json'),
+        legacyPath: config.legacyMetricsPath ?? dshHomePath('plugins', 'subscriptions', 'agy-metrics.json'),
+        onWarn: (message) => ctx.logger?.warn?.(message),
+      });
+      void series.start();
+      const { service, close } = createEfficiencyService({ record: series.record });
+      ctx.reflect.provide(EFFICIENCY_SERVICE, service);
+      registerOperationsRpc(ctx, series);
+      return () => { close(); return series.close(); };
+    },
+  },
+};

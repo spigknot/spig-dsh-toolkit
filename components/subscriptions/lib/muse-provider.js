@@ -13,7 +13,7 @@
 
 import { createHash } from "node:crypto";
 import { parseSse } from "./translate/sse.js";
-import { observeProviderMetrics } from "./antigravity-metrics-store.js";
+import { observeUsage } from "./usage-observer.js";
 import { mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -820,7 +820,7 @@ export function createMuseAdapterClass(deps) {
 				const body = session.authMode === 'oauth' && account && this.options.onSubscriptionUsage
 					? museUsageStream(attempt.response.body, usage => this.options.onSubscriptionUsage(account, usage), pulse)
 					: attempt.response.body;
-				yield* observeProviderMetrics(streamResponses(body, pulse, transform), {
+				yield* observeUsage(streamResponses(body, pulse, transform), {
 					sink: this.options.onMetrics,
 					provider: "muse",
 					options,

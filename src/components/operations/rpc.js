@@ -1,0 +1,54 @@
+import { admittedBrowserOwner } from '../../core/browser-owner.js';
+
+export const OPERATIONS_RPC_PREFIX = 'spig-operations.';
+
+const record = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const only = (v, keys) => record(v) && Object.keys(v).length === keys.length && keys.every((k) => Object.hasOwn(v, k));
+const failure = (code, message) => ({ ok: false, error: { code, message, details: {} } });
+
+async function dispatch(series, endpoint, payload) {
+  if (endpoint === 'status' && only(payload, [])) return series.status();
+  if (endpoint === 'metrics' && only(payload, ['action'])) {
+    if (payload.action === 'pause' || payload.action === 'resume') return series.setPaused(payload.action === 'pause');
+    if (payload.action === 'clear') return series.clear();
+    if (payload.action === 'forget-legacy') return series.forgetLegacy();
+  }
+  throw Object.assign(new Error('invalid request'), { code: 'operations/bad-request' });
+}
+
+/** Owner-only routes. They exist only while the web services do. */
+export function registerOperationsRpc(ctx, series) {
+  ctx.inject(['connection', 'connection.authentication'], (web) => {
+    const connection = web.get('connection');
+    for (const endpoint of ['status', 'metrics']) {
+      const method = `${OPERATIONS_RPC_PREFIX}${endpoint}`;
+      web.effect(() => connection.fetch.register({
+        path: `/api/${method}`,
+        methods: ['POST'],
+        requestBody: 'buffered',
+        async fetch(request) {
+          if (!admittedBrowserOwner(connection, request)) return new Response('Forbidden', { status: 403 });
+          if (request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
+            return new Response('content type must be application/json', { status: 415 });
+          }
+          let body;
+          try { body = await request.json(); } catch { return new Response('body is not JSON', { status: 400 }); }
+          const rpcId = typeof body?.rpcId === 'string' ? body.rpcId : 'invalid-request';
+          let result;
+          if (body?.type !== 'client-request' || body.method !== method) {
+            result = failure('gateway/bad-request', `expected method ${method}`);
+          } else {
+            try {
+              result = { ok: true, value: await dispatch(series, endpoint, body.payload) };
+            } catch (error) {
+              result = error?.code?.startsWith?.('operations/')
+                ? failure(error.code, error.message)
+                : failure('operations/unavailable', 'SPIG Ops is unavailable.');
+            }
+          }
+          return Response.json({ type: 'server-response', rpcId, result });
+        },
+      }), `spig-dsh-toolkit: /api/${method} route`);
+    }
+  });
+}

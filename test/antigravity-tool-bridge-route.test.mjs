@@ -144,7 +144,7 @@ test('CLI measures successful prompts only, never auxiliary calls, with optional
 	await cli.run(opts);
 	await cli.run({...opts,purpose:'title'});
 	assert.equal(samples.length,1);
-	assert.deepEqual(samples[0],{fast:false,transport:'cli',delegated:false,inputTokens:15,outputTokens:4,cacheReadTokens:60,
+	assert.deepEqual(samples[0],{provider:'antigravity',fast:false,transport:'cli',delegated:false,inputTokens:15,outputTokens:4,cacheReadTokens:60,
 		promptBytes:Buffer.byteLength(calls[0].prompt),durationMs:samples[0].durationMs,savedBytes:0,optimizations:0,rereads:0});
 });
 

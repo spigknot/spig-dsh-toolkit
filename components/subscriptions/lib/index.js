@@ -1,9 +1,8 @@
-import { admittedBrowserOwner } from '../../../src/core/browser-owner.js';
 import { orderedAccounts, rotationCandidates, rotationQueue } from "./providers/pool-family.js";
 import { createCliAdapter } from "./antigravity-cli-adapter.js";
 import { createAcpTransport } from "./antigravity-acp-transport.js";
 import { installAdapterRecovery } from "./antigravity-cli-recovery.js";
-import { createAgyMetricsStore, observeProviderMetrics } from "./antigravity-metrics-store.js";
+import { observeUsage, usageSink } from "./usage-observer.js";
 import { agyBudgetLog, registerAdapterWithJournal } from "./lifecycle-journal.js";
 import { createParseMemo, createSharedReader } from "./shared-read.js";
 import { agyFastMode, agyPromptGuard, agyRouteFix, agyToolBridge, setAgyFastMode, setAgyToolBridge, agyTransport, debugLog, listAgyModels, readAgyUsage, readAgyVersion, onAgyTransportChange, setAgyPromptGuard, setAgyRouteFix, setAgyTransport } from "./antigravity-cli-local.js";
@@ -1757,8 +1756,6 @@ const SUBSCRIPTIONS_AUTH_PREFIX = "subscriptions-auth.";
 const SUBSCRIPTIONS_AUTH_ENDPOINTS = [
 	"providerSettings",
 	"setProviderSettings",
-	"agyMetrics",
-	"setAgyMetrics",
 	"setAgyTransport",
 	"setAgyFix",
 	"setAgyPromptGuard",
@@ -1851,9 +1848,6 @@ function fetchRouteFor(endpoint, handler, connection) {
 		methods: ["POST"],
 		requestBody: "buffered",
 		fetch: async (request) => {
-			if (endpoint === "agyMetrics" || endpoint === "setAgyMetrics") {
-				if (!admittedBrowserOwner(connection, request)) return new Response("Forbidden", { status: 403 });
-			}
 			if (request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") return new Response("content type must be application/json", { status: 415 });
 			let body;
 			try {
@@ -2105,17 +2099,6 @@ function readProxyTestPayload(payload) {
 }
 async function dispatch(controller, speed, proxy, modelDefaults, endpoint, payload, signal, providerSettings, providerInitFailures) {
 	switch (endpoint) {
-		case "agyMetrics":
-		case "setAgyMetrics": {
-			const store = providerSettings?.agyMetrics;
-			if (!store) throw new BadRequest("Antigravity metrics unavailable");
-			if (!isRecord$2(payload)) throw new BadRequest("Invalid metrics request");
-			if (endpoint === "agyMetrics" && Object.keys(payload).length === 0) return ok(store.snapshot());
-			if (endpoint !== "setAgyMetrics" || Object.keys(payload).length !== 1 || !Object.hasOwn(payload, "action")) throw new BadRequest("Invalid metrics request");
-			if (payload.action === "clear") return ok(await store.clear());
-			if (payload.action === "pause" || payload.action === "resume") return ok(await store.setPaused(payload.action === "pause"));
-			throw new BadRequest("Invalid metrics action");
-		}
 		case "providerSettings":
 			if (!providerSettings) throw new BadRequest("provider settings are unavailable");
 			return ok(await providerSettings.get(readProvider(payload), readForce(payload)));
@@ -5864,7 +5847,7 @@ var ClaudeAdapter = class extends LlmAdapter {
 			}
 			if (failure$1 !== void 0) throw failure$1;
 			if (sent.response.body === null) throw new LlmError("claude API returned no response body", EMPTY_RESPONSE_CODE);
-			yield* observeProviderMetrics(streamAnthropic(sent.response.body, () => {
+			yield* observeUsage(streamAnthropic(sent.response.body, () => {
 				watchdog.pulse();
 			}, sent.binding), {
 				sink: this.options.onMetrics,
@@ -7494,7 +7477,7 @@ var CodexAdapter = class extends LlmAdapter {
 				...this.options.onWarn === void 0 ? {} : { onWarn: this.options.onWarn }
 			});
 			if (response.body === null) throw new LlmError("codex API returned no response body", EMPTY_RESPONSE_CODE);
-			yield* observeProviderMetrics(streamResponses(response.body, () => {
+			yield* observeUsage(streamResponses(response.body, () => {
 				watchdog.pulse();
 			}), {
 				sink: this.options.onMetrics,
@@ -14486,8 +14469,7 @@ function apply(ctx, config) {
 		restoreConnectAttemptTimeout(previousAttemptTimeout);
 	}, "dsh-plugin-subscriptions: connect attempt timeout");
 	const preferences = new ProviderSettingsStore();
-	const agyMetrics = createAgyMetricsStore({ file: dshHomePath("plugins", "subscriptions", "agy-metrics.json") });
-	ctx.effect(() => () => agyMetrics.flush(), "dsh-plugin-subscriptions: flush local metrics");
+	const onUsage = usageSink(ctx);
 	const isDelegatedSession = (sessionId) => {
 		try {
 			return sessionId !== void 0 && ctx.get("agents")?.get(sessionId)?.session?.header?.origin === "subagent";
@@ -14731,7 +14713,7 @@ function apply(ctx, config) {
 				// The final gate: no request carries the fast tier unless Settings allows it,
 				// whatever a session, a saved model speed or a subagent preference says.
 				speedFor: (sessionId, model, account) => preferences.codexFastAllowed() && sessionId !== void 0 && selectedSpeed(sessionId, model) === "fast" && adapter.supportsFastTier(model, account),
-				onMetrics: agyMetrics.record,
+				onMetrics: onUsage,
 				isDelegated: isDelegatedSession
 			});
 			codexAdapter = adapter;
@@ -14772,7 +14754,7 @@ function apply(ctx, config) {
 				promptCacheTtl: claudePromptCacheTtl,
 				promptCacheTtlOverride: () => preferences.promptCacheTtl(),
 				deferToolPatterns: () => preferences.claudeDeferTools() ?? claudeDeferTools,
-				onMetrics: agyMetrics.record,
+				onMetrics: onUsage,
 				isDelegated: isDelegatedSession,
 				pool: () => poolAdapter
 			});
@@ -14859,7 +14841,7 @@ function apply(ctx, config) {
 				} catch {}
 				return scope;
 			};
-			const acpTransport = createAcpTransport({ root: dshHomePath("plugins", "subscriptions", "agy-acp"), onWarn, onBudget: agyBudgetLog, onMetrics: agyMetrics.record, resolveAttachments, resolveHostPathMapper, resolveImages, hostSupportsImageOffload, requiredImageOffloadCount, quotaExhausted: async (model) => {
+			const acpTransport = createAcpTransport({ root: dshHomePath("plugins", "subscriptions", "agy-acp"), onWarn, onBudget: agyBudgetLog, onMetrics: onUsage, resolveAttachments, resolveHostPathMapper, resolveImages, hostSupportsImageOffload, requiredImageOffloadCount, quotaExhausted: async (model) => {
 				const family = /^gemini/iu.test(model);
 				const windows = await readAgyUsage({ signal: AbortSignal.timeout(POOL_USAGE_TIMEOUT_MS) });
 				return windows.some((entry) => /gemini/iu.test(entry.scope) === family && entry.usedPercent >= 99.5);
@@ -14969,7 +14951,7 @@ function apply(ctx, config) {
 				onCatalogChanged: catalogChanged,
 				accountCatalogStore: (account) => accountCatalogStore("muse", account),
 				defaultEffortOf: (model) => defaultEffortOf("muse", model),
-				onMetrics: agyMetrics.record,
+				onMetrics: onUsage,
 				isDelegated: isDelegatedSession,
 				pool: () => poolAdapter
 			});
@@ -15422,7 +15404,6 @@ function apply(ctx, config) {
 		set: (input) => proxySetConfig(input),
 		test: (payload) => proxyTestConnection(payload.url, payload.proxy)
 	}, modelDefaults, {
-		agyMetrics,
 		displayName: (provider) => preferences.get(provider).displayName,
 		visibleModels: (provider) => preferences.get(provider).visibleModels,
 		codexFastAllowed: () => preferences.codexFastAllowed(),

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createAcpClient } from '../components/subscriptions/lib/antigravity-acp-client.js';
 import { createAcpTransport } from '../components/subscriptions/lib/antigravity-acp-transport.js';
-import { createAgyMetricsStore } from '../components/subscriptions/lib/antigravity-metrics-store.js';
+import { EfficiencySeries } from '../src/components/operations/series.js';
 import { answerChunks } from '../components/subscriptions/lib/antigravity-tool-bridge.js';
 
 const MODEL = 'gemini-4-hydrogen-low';
@@ -202,8 +202,9 @@ async function runCase({ scenario, fast, live, consume, timeoutMs, root }) {
   const integrated = scenario === 'integrated';
   const continuity = scenario === 'continuity';
   const delegated = integrated || continuity;
-  const metricsFile = path.join(root,'agy-metrics.json');
-  const metrics = createAgyMetricsStore({file:metricsFile});
+  const metricsFile = path.join(root,'metrics.json');
+  const metrics = new EfficiencySeries({filePath:metricsFile});
+	await metrics.setPaused(false);
   let round = 0, headers = 0;
   let delegatedHint = false;
   const coding = Object.hasOwn(codingQuestions, scenario);
@@ -304,8 +305,8 @@ async function runCase({ scenario, fast, live, consume, timeoutMs, root }) {
   } catch (e) {
     if (e.code === 'LIMIT') throw e;
     error = ['RATE_LIMIT', 'AUTH', 'ABORTED', 'TIMEOUT'].includes(e.code) ? e.code : 'BENCHMARK_FAILED';
-  } finally { await transport.disposeAll(); await metrics.flush(); }
-  const stored = createAgyMetricsStore({file:metricsFile}).snapshot();
+  } finally { await transport.disposeAll(); await metrics.close(); }
+  const stored = await new EfficiencySeries({filePath:metricsFile}).status();
   const total = field => stored.days.reduce((n,d)=>n+d[field],0);
   const metricsMatch = !stored.storageError && stored.days.length > 0 && stored.days.every(d=>d.fast===fast && d.transport==='acp')
     && total('requests')===timings.length && total('delegated')===(delegated ? timings.length : 0)

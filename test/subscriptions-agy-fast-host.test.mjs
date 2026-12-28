@@ -52,48 +52,6 @@ function loadBundleDispatch({ fast = () => false, setFast = () => {} } = {}) {
 	return factory(providerIds, () => 'compaction', () => {}, () => true, () => true, () => {}, fast, setFast);
 }
 
-test('the mounted Google, Codex, Claude, and Muse adapters share the same local metrics store', () => {
-	assert.match(bundle, /createAgyMetricsStore\(\{ file: dshHomePath\("plugins", "subscriptions", "agy-metrics.json"\)/u);
-	assert.ok(bundle.includes('onMetrics: agyMetrics.record'));
-	assert.ok(bundle.includes('modelDefaults, {\n\t\tagyMetrics,'));
-	assert.ok(bundle.includes('agyMetrics.flush()'));
-	assert.equal((bundle.match(/onMetrics: agyMetrics\.record/gu) ?? []).length, 4, 'antigravity, codex, claude, and muse must share agyMetrics.record');
-	for (const [label, file, provider] of [
-		['standalone codex', 'providers/codex.js', 'codex'],
-		['standalone claude', 'providers/claude.js', 'claude'],
-		['standalone muse', 'muse-provider.js', 'muse'],
-	]) {
-		const src = readFileSync(new URL(file, root), 'utf8');
-		assert.match(src, new RegExp(`observeProviderMetrics\\([\\s\\S]*?provider:\\s*['"]${provider}['"]`, 'u'), `${label} must observe provider metrics`);
-	}
-	assert.match(bundle, /observeProviderMetrics\(streamAnthropic\([\s\S]*?provider: "claude"/u);
-	assert.match(bundle, /observeProviderMetrics\(streamResponses\([\s\S]*?provider: "codex"/u);
-});
-
-test('metrics routes are owner-only, explicit and independent of account settings', async () => {
-	const { admittedBrowserOwner } = await import('../src/core/browser-owner.js');
-	const {registerAuthRpc} = new Function('admittedBrowserOwner', `${bundledRegion('auth/rpc')}\nreturn {registerAuthRpc};`)(admittedBrowserOwner);
-	const routes = new Map(), calls = [];
-	const browserPeer = {principal:{kind:'owner'}};
-	const connection = {browserPeer, fetch:{register: r => routes.set(r.path,r)},admit: req=>({peer:req.headers.get('role')==='browser' ? browserPeer : {principal:{kind:req.headers.get('role')}}})};
-	const ctx = {get:()=>connection,inject:(_,fn)=>fn(ctx),effect:fn=>fn()};
-	const agyMetrics = {snapshot:()=>({days:[]}),setPaused:paused=>{calls.push(paused);return {paused};},clear:()=>{calls.push('clear');return {days:[]};}};
-	registerAuthRpc(ctx,{},null,null,null,{agyMetrics});
-	async function request(endpoint,payload,role='browser') {
-		const method = `subscriptions-auth.${endpoint}`;
-		const route = routes.get(`/api/${method}`);
-		assert.ok(route,'registered '+method);
-		return route.fetch(new Request('http://localhost'+route.path,{method:'POST',headers:{role,'content-type':'application/json'},body:JSON.stringify({type:'client-request',rpcId:'test',method,payload})}));
-	}
-	for (const name of ['agyMetrics','setAgyMetrics']) assert.equal((await request(name,{action:'clear'},'guest')).status,403);
-	assert.equal((await request('setAgyMetrics',{action:'clear'},'owner')).status,403);
-	assert.match(await (await request('agyMetrics',{})).text(),/"days":\[\]/u);
-	for (const bad of [{},{action:'typo'},{action:'clear',provider:'codex'},null]) assert.match(await (await request('setAgyMetrics',bad)).text(),/bad-request/u);
-	assert.deepEqual(calls,[]);
-	for (const action of ['pause','resume','clear']) await request('setAgyMetrics',{action});
-	assert.deepEqual(calls,[true,false,'clear']);
-});
-
 test('setAgyFastMode is Google-only, validates booleans, persists before switching, and exposes status', async (t) => {
 	const dir = mkdtempSync(join(tmpdir(), 'agy-fast-rpc-'));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));

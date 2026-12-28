@@ -544,15 +544,9 @@ describe('Provider wire parity: OpenCode, Muse, and CommandCode', () => {
 		assert.ok(defaultStrict.every((t) => !('strict' in t)));
 	});
 
-	it('observeProviderMetrics captures Claude cacheWriteTokens from real Anthropic SSE without storing content or IDs', async (t) => {
-		const { mkdtempSync, rmSync, readFileSync } = await import('node:fs');
-		const { tmpdir } = await import('node:os');
-		const { join } = await import('node:path');
-		const { createAgyMetricsStore, observeProviderMetrics } = await import('../components/subscriptions/lib/antigravity-metrics-store.js');
-		const dir = mkdtempSync(join(tmpdir(), 'claude-sse-metrics-'));
-		t.after(() => rmSync(dir, { recursive: true, force: true }));
-		const file = join(dir, 'metrics.json');
-		const store = createAgyMetricsStore({ file });
+	it('observeUsage captures Claude cacheWriteTokens from real Anthropic SSE without storing content or IDs', async (t) => {
+		const { observeUsage } = await import('../components/subscriptions/lib/usage-observer.js');
+		const samples = [];
 		const body = sseResponse([
 			{ type: 'message_start', message: { id: 'msg_secret_1', usage: { input_tokens: 40, cache_read_input_tokens: 2000, cache_creation_input_tokens: 650 } } },
 			{ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
@@ -561,22 +555,15 @@ describe('Provider wire parity: OpenCode, Muse, and CommandCode', () => {
 			{ type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 35 } },
 			{ type: 'message_stop' },
 		]).body;
-		for await (const _ of observeProviderMetrics(streamAnthropic(body, () => {}), {
-			sink: store.record,
+		for await (const _ of observeUsage(streamAnthropic(body, () => {}), {
+			sink: (sample) => samples.push(sample),
 			provider: 'claude',
 			options: { sessionId: 'sess_claude_secret', model: 'claude-opus-5' },
 			delegated: false,
 		})) {}
-		await store.flush();
-		const raw = readFileSync(file, 'utf8');
-		assert.doesNotMatch(raw, /msg_secret_1|sess_claude_secret|secret claude reply|claude-opus-5/u);
-		const day = store.snapshot().days.find((d) => d.provider === 'claude');
-		assert.ok(day);
-		assert.equal(day.requests, 1);
-		assert.equal(day.measured, 1);
-		assert.equal(day.inputTokens, 40);
-		assert.equal(day.cacheReadTokens, 2000);
-		assert.equal(day.cacheWriteTokens, 650);
-		assert.equal(day.outputTokens, 35);
+		assert.doesNotMatch(JSON.stringify(samples), /msg_secret_1|sess_claude_secret|secret claude reply|claude-opus-5/u);
+		assert.equal(samples.length, 1);
+		const { inputTokens, cacheReadTokens, cacheWriteTokens, outputTokens } = samples[0];
+		assert.deepEqual([inputTokens, cacheReadTokens, cacheWriteTokens, outputTokens], [40, 2000, 650, 35]);
 	});
 });

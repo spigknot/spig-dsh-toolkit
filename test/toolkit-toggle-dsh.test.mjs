@@ -68,7 +68,7 @@ if (executable) {
       timer: { setTimeout: () => () => {}, setInterval: () => () => {} },
     };
     for (const [name, value] of Object.entries(services)) ctx.reflect.provide(name, value);
-    for (const id of ['stt', 'mobile', 'session-search', 'archive-manager', 'compaction-selector', 'subagent-selection', 'subscriptions']) {
+    for (const id of ['stt', 'mobile', 'session-search', 'archive-manager', 'compaction-selector', 'subagent-selection', 'subscriptions', 'operations']) {
       await ctx.plugin(DEFAULT_COMPONENTS.find(c => c.id === id).hostPlugin, {}).await();
     }
     const transport = ctx.connection.createSharedFetchHandler('/api');
@@ -93,11 +93,11 @@ if (executable) {
       ['mobile-nav.session.delete', 400, 403],
       ['mobile-nav.host-files.list', 400, 403],
       ['spig-search.scanSession', 'search/bad-request', 'search/forbidden'],
+      ['spig-operations.status', 'ok', 403],
+      ['spig-operations.metrics', 'operations/bad-request', 403],
       ['spig-archive.capabilities', 'ok', 'archive/forbidden'],
       ['spig-compaction.set', 'compaction/bad-request', 'compaction/forbidden'],
       ['spig-subagent.get', 'ok', 'spig-subagent/forbidden'],
-      ['subscriptions-auth.agyMetrics', 415, 403],
-      ['subscriptions-auth.setAgyMetrics', 415, 403],
     ];
     async function checkRoutes(allowed) {
       const actual = {}, expected = {};
@@ -261,7 +261,7 @@ if (executable) {
 
     // Exercise all real host wrappers with offline business services and no legacy Mobile.
     const allIds = ['subscriptions', 'thinking-provider', 'session-search', 'general-configs',
-      'subagent-selection', 'archive-manager', 'compaction-selector', 'mobile', 'stt'];
+      'subagent-selection', 'archive-manager', 'compaction-selector', 'mobile', 'stt', 'operations'];
     assert.deepEqual([...ids].sort(), [...allIds].sort());
     await mount(requireDsh('@deepseek-ai/dsh-llm').default);
     const adapters = ctx.get('llm').adapters;
@@ -277,7 +277,8 @@ if (executable) {
     for (const [key, service] of Object.entries(services)) {
       if (!ctx.get(key)) ctx.reflect.provide(key, service);
     }
-    const allConfig = { statePath, generalConfigs: { statePath: join(home, 'general-test.json') } };
+    const allConfig = { statePath, generalConfigs: { statePath: join(home, 'general-test.json') },
+      operations: { statePath: join(home, 'operations-test.json') } };
     const allHost = await mount(toolkit, allConfig);
     for (const id of allIds) {
       const row = await toggle(id, true);
@@ -290,6 +291,7 @@ if (executable) {
       assert.ok(adapters.size > 0, 'Subscriptions registered adapters with DSH');
       assert.ok(routes.has('/api/mobile-nav.session.delete'));
       assert.ok(routes.has('/api/spig-stt.ticket'));
+      assert.ok(routes.has('/api/spig-operations.status'));
       assertConsumer();
     };
     await assertTogether();

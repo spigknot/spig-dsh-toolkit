@@ -94,7 +94,7 @@ spig-dsh-toolkit/
 
 ### Lista única em Plugins → Installed
 
-O registro contém nove IDs: `subscriptions`, `thinking-provider`, `session-search`, `general-configs`, `subagent-selection`, `archive-manager`, `compaction-selector`, `mobile` e `stt`. O host principal conserva apenas persistência, estado e RPC de controle. Com todos desligados, a ponte de presets só encaminha ao DSH; nenhum seletor, índice de busca, engrenagem ou adaptador do Toolkit precisa ficar ativo.
+O registro contém dez IDs: `subscriptions`, `thinking-provider`, `session-search`, `general-configs`, `subagent-selection`, `archive-manager`, `compaction-selector`, `mobile`, `stt` e `operations` (SPIG Ops, desligado por padrão). O host principal conserva apenas persistência, estado e RPC de controle. Com todos desligados, a ponte de presets só encaminha ao DSH; nenhum seletor, índice de busca, engrenagem ou adaptador do Toolkit precisa ficar ativo.
 
 O DSH também desenha as entradas do Loader na página Installed. Há apenas uma entrada do Toolkit, a do orquestrador; o provedor de busca não é mais uma entrada do pacote. Na página saudável, com a lista de controles disponível, uma regra local oculta apenas a linha redundante. Mudanças no formato do DSH, estados de falha ou diagnósticos deixam a seção nativa visível para recuperação. Nenhuma regra é aplicada a outro pacote.
 

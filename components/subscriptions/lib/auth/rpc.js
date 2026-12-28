@@ -6,7 +6,6 @@
  * the plugin without it. All business outcomes are returned as RpcResult
  * values; handlers never throw.
  */
-import { admittedBrowserOwner } from '../../../../src/core/browser-owner.js';
 import { AttachmentId } from '@deepseek-ai/dsh-attachment';
 import { PROVIDER_IDS } from './store.js';
 import { agyFastMode, agyTransport, agyPromptGuard, agyToolBridge } from '../antigravity-cli-local.js';
@@ -22,8 +21,6 @@ export const SUBSCRIPTIONS_AUTH_PREFIX = 'subscriptions-auth.';
  */
 export const SUBSCRIPTIONS_AUTH_ENDPOINTS = [
     'providerSettings', 'setProviderSettings',
-    'agyMetrics',
-    'setAgyMetrics',
     'status', 'statusAccounts', 'servingAccount', 'login', 'loginApiKey', 'manual', 'cancel', 'logout', 'setDefault', 'usage',
     'image', 'video', 'prepareReset', 'consumeReset',
     'speed', 'setSpeed', 'setAccountRotation', 'setRotationPreferences',
@@ -89,9 +86,6 @@ function fetchRouteFor(endpoint, handler, connection) {
         methods: ['POST'],
         requestBody: 'buffered',
         fetch: async (request) => {
-            if (endpoint === 'agyMetrics' || endpoint === 'setAgyMetrics') {
-                if (!admittedBrowserOwner(connection, request)) return new Response('Forbidden', { status: 403 });
-            }
             if (request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
                 return new Response('content type must be application/json', { status: 415 });
             }
@@ -381,17 +375,6 @@ function readProxyTestPayload(payload) {
 }
 async function dispatch(controller, speed, proxy, modelDefaults, endpoint, payload, signal, providerSettings, providerInitFailures) {
     switch (endpoint) {
-        case 'agyMetrics':
-        case 'setAgyMetrics': {
-            const store = providerSettings?.agyMetrics;
-            if (!store) throw new BadRequest('Antigravity metrics unavailable');
-            if (!isRecord(payload)) throw new BadRequest('Invalid metrics request');
-            if (endpoint === 'agyMetrics' && Object.keys(payload).length === 0) return ok(store.snapshot());
-            if (endpoint !== 'setAgyMetrics' || Object.keys(payload).length !== 1 || !Object.hasOwn(payload, 'action')) throw new BadRequest('Invalid metrics request');
-            if (payload.action === 'clear') return ok(await store.clear());
-            if (payload.action === 'pause' || payload.action === 'resume') return ok(await store.setPaused(payload.action === 'pause'));
-            throw new BadRequest('Invalid metrics action');
-        }
         case 'providerSettings':
             if (!providerSettings)
                 throw new BadRequest('provider settings are unavailable');

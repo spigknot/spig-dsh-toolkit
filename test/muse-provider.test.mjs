@@ -559,14 +559,7 @@ it('Muse persists only numeric quota data, isolated by account, and drops expire
 });
 
 it('MuseAdapter records local numeric metrics on success without persisting content or IDs', async (t) => {
-  const { mkdtempSync, rmSync, readFileSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
-  const { createAgyMetricsStore } = await import('../components/subscriptions/lib/antigravity-metrics-store.js');
-  const dir = mkdtempSync(join(tmpdir(), 'muse-metrics-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const file = join(dir, 'metrics.json');
-  const store = createAgyMetricsStore({ file });
+  const samples = [];
   class LocalAdapter {}
   class LocalError extends Error { constructor(m, code, extra) { super(m); this.code = code; if (extra) Object.assign(this, extra); } }
   class LocalCatalog { async get(fn) { return fn(); } lastKnown() { return undefined; } invalidate() {} }
@@ -607,7 +600,7 @@ it('MuseAdapter records local numeric metrics on success without persisting cont
     models: [],
     streamIdleTimeoutMs: 10000,
     tokens: { session: async () => ({ accessToken: 'LLM|sub-key', authMode: 'oauth' }) },
-    onMetrics: store.record,
+    onMetrics: (sample) => samples.push(sample),
     isDelegated: (sessionId) => sessionId === 'subagent-session-secret',
   });
   for await (const _ of adapter.stream({
@@ -616,17 +609,8 @@ it('MuseAdapter records local numeric metrics on success without persisting cont
     sessionId: 'subagent-session-secret',
     messages: [{ role: 'user', content: [{ type: 'text', text: 'secret muse prompt' }] }],
   })) {}
-  await store.flush();
-  const raw = readFileSync(file, 'utf8');
-  assert.doesNotMatch(raw, /subagent-session-secret|secret muse prompt|secret answer|muse-spark-1\.3/u);
-  const day = store.snapshot().days.find((d) => d.provider === 'muse');
-  assert.ok(day);
-  assert.equal(day.transport, 'http');
-  assert.equal(day.requests, 1);
-  assert.equal(day.measured, 1);
-  assert.equal(day.inputTokens, 88);
-  assert.equal(day.cacheReadTokens, 512);
-  assert.equal(day.cacheWriteTokens, 0);
-  assert.equal(day.outputTokens, 21);
-  assert.equal(day.delegated, 1);
+  assert.doesNotMatch(JSON.stringify(samples), /subagent-session-secret|secret muse prompt|secret answer|muse-spark-1\.3/u);
+  assert.equal(samples.length, 1);
+  const { provider, transport, inputTokens, cacheReadTokens, cacheWriteTokens, outputTokens, delegated } = samples[0];
+  assert.deepEqual([provider, transport, inputTokens, cacheReadTokens, cacheWriteTokens, outputTokens, delegated], ['muse', 'http', 88, 512, undefined, 21, true]);
 });

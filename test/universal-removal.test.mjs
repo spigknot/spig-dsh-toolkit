@@ -1,4 +1,4 @@
-// A7/A9 · T6 — physical removal of each of the 9 components must not require
+// A7/A9 · T6 — physical removal of each component must not require
 // changes in its siblings. Revised proof (no production changes):
 //  - disposable base tree under TEMP with its OWN dependencies installed
 //    once (`pnpm install --offline --frozen-lockfile --ignore-scripts`);
@@ -28,6 +28,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ORDER = [
   'subscriptions', 'thinking-provider', 'session-search', 'general-configs',
   'subagent-selection', 'archive-manager', 'compaction-selector', 'mobile', 'stt',
+  'operations',
 ];
 
 // Physical unit of each component: host wrapper + subtree + owned client
@@ -70,6 +71,10 @@ const UNITS = {
   stt: [
     'src/components/stt.js', 'src/components/stt',
     'src/client/stt-client.js', 'src/client/stt',
+  ],
+  operations: [
+    'src/components/operations.js', 'src/components/operations',
+    'src/client/operations-client.js',
   ],
 };
 const CORE_CLIENT_FILES = new Set([
@@ -391,6 +396,37 @@ describe('A7/A9 T6 — physical removal in disposable trees', { timeout: 1_800_0
     assertSurvivors(result, ['mobile']);
     buildAndExecuteFactory(dir, ORDER.filter((id) => id !== 'mobile').map((id) => CLIENT_ID[id]));
   });
+
+  // With `removing operations` and `removing subscriptions` above, these close
+  // the presence matrix of the two components.
+  it('neither Subscriptions nor SPIG Ops on disk: the other eight mount as baseline', { timeout: 900_000 }, () => {
+    const dir = makeCase('without-both');
+    removeUnit(dir, 'subscriptions');
+    removeUnit(dir, 'operations');
+    assertSurvivors(runNodeScript(dir, HOST_SCRIPT), ORDER.filter((id) => id !== 'subscriptions' && id !== 'operations'));
+    buildAndExecuteFactory(dir, ['subscriptions', 'operations']);
+  });
+
+  it('SPIG Ops alone: mounts and publishes its service with every sibling gone', { timeout: 900_000 }, () => {
+    const dir = makeCase('operations-alone');
+    for (const id of ORDER) if (id !== 'operations') removeUnit(dir, id);
+    assertSurvivors(runNodeScript(dir, HOST_SCRIPT), ['operations']);
+    buildAndExecuteFactory(dir, ORDER.filter((id) => id !== 'operations'));
+  });
+
+  for (const [name, file] of [['wrapper', 'src/components/operations.js'], ['transitive module', 'src/components/operations/series.js']]) {
+    it(`a broken SPIG Ops ${name} stays off and leaves every sibling intact`, { timeout: 900_000 }, () => {
+      const dir = makeCase(`broken-operations-${name.replace(' ', '-')}`);
+      writeFileSync(join(dir, file), "throw new Error('private');\n");
+      const result = runNodeScript(dir, `
+        const m = await import('./src/components/index.js');
+        const ops = m.DEFAULT_COMPONENTS.find((c) => c.id === 'operations');
+        console.log(JSON.stringify({ ids: m.DEFAULT_COMPONENTS.map((c) => c.id), enabled: ops.defaultEnabled, fallback: ops.title === ops.id,
+          othersReal: m.DEFAULT_COMPONENTS.filter((c) => c !== ops).every((c) => c.title !== c.id) }));
+      `);
+      assert.deepEqual(result, { ids: ORDER, enabled: false, fallback: true, othersReal: true });
+    });
+  }
 
   it('a wrapper that fails to load inside surfaces sanitized, siblings intact', { timeout: 900_000 }, () => {
     const dir = makeCase('broken-mobile');

@@ -61,7 +61,7 @@ test('ACP records one numeric sample per successful wire prompt including correc
 	assert.equal(samples.length,2);
 	for (const [i,s] of samples.entries()) {
 		assert.ok(Number.isSafeInteger(s.durationMs) && s.durationMs >= 0);
-		assert.deepEqual(s,{transport:'acp',fast:true,delegated:true,promptBytes:Buffer.byteLength(f.prompts[i]),durationMs:s.durationMs,
+		assert.deepEqual(s,{provider:'antigravity',transport:'acp',fast:true,delegated:true,promptBytes:Buffer.byteLength(f.prompts[i]),durationMs:s.durationMs,
 			inputTokens:100,cacheReadTokens:58,outputTokens:2,savedBytes:0,optimizations:0,rereads:0});
 	}
 });
@@ -149,12 +149,8 @@ test('Fast Mode: only the very next identical unrestricted read in a live ACP ch
 
 test('delegated Fast Mode keeps the header once across 16 incremental steps and over 600 KB of raw results', async t => {
 	const events = [];
-	const {createAgyMetricsStore} = await import('../components/subscriptions/lib/antigravity-metrics-store.js');
-	const dir = await fs.mkdtemp(path.join(os.tmpdir(),'agy-long-metrics-'));
-	t.after(async()=>fs.rm(dir,{recursive:true,force:true}));
-	const file = path.join(dir,'usage.json');
-	const store = createAgyMetricsStore({file});
-	const f = await fixture(t, {onBudget:e=>events.push(e),onMetrics:store.record,usage:{inputTokens:100,outputTokens:3,cacheReadTokens:70}});
+	const samples = [];
+	const f = await fixture(t, {onBudget:e=>events.push(e),onMetrics:s=>samples.push(s),usage:{inputTokens:100,outputTokens:3,cacheReadTokens:70}});
 	const messages = [ask('Inspect resolveReleaseToken in each module')];
 	let tag, bytes = 0;
 	const block = name => `<${tag}>${JSON.stringify({name:'read',arguments:{file_path:name}})}</${tag}>`;
@@ -184,11 +180,9 @@ test('delegated Fast Mode keeps the header once across 16 incremental steps and 
 	assert.equal(f.sessions(),1);
 	assert.equal(f.prompts.length,17);
 	assert.ok(events.every(e => !e.archivesCreated));
-	await store.flush();
-	const day = createAgyMetricsStore({file}).snapshot().days[0];
-	assert.equal(day.requests,17);
-	assert.equal(day.measured,17);
-	assert.equal(day.delegated,17);
+	assert.equal(samples.length,17);
+	assert.ok(samples.every(s => s.delegated));
+	const day = Object.fromEntries(Object.keys(samples[0]).map(k => [k, samples.reduce((n, s) => n + s[k], 0)]));
 	assert.equal(day.inputTokens,1700);
 	assert.equal(day.cacheReadTokens,1190);
 	assert.equal(day.outputTokens,51);
@@ -196,7 +190,7 @@ test('delegated Fast Mode keeps the header once across 16 incremental steps and 
 	assert.equal(day.rereads,0);
 	assert.equal(day.savedBytes,events.reduce((n,e)=>n+(e.fastSavedBytes??0),0));
 	assert.equal(day.promptBytes,f.prompts.reduce((n,p)=>n+Buffer.byteLength(p),0));
-	assert.doesNotMatch(await fs.readFile(file,'utf8'),/resolveReleaseToken|dsh-bridge|one\.ts|promptText|sessionId/u);
+	assert.doesNotMatch(JSON.stringify(samples),/resolveReleaseToken|dsh-bridge|one\.ts|promptText|sessionId/u);
 });
 
 test('the first turn carries the header and a tagged answer becomes DSH tool calls', async (t) => {

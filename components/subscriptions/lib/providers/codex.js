@@ -10,7 +10,7 @@ import { ToolCallId } from '../compat.js';
 import { decodeJwtPayload } from '../auth/jwt.js';
 import { resolveImages } from '../translate/resolved.js';
 import { streamResponses, toResponsesInput, toResponsesTools } from '../translate/responses.js';
-import { observeProviderMetrics } from '../antigravity-metrics-store.js';
+import { observeUsage } from '../usage-observer.js';
 import { deterministicSessionId, effortDisplayName, httpLlmError, idleWatchdog, mapFetchFailure, mergeReasoning, ModelCatalogCache, discoverAcrossAccounts, discoverOrRetryAuth, isDiscoveryAborted, isDiscoveryAuthFailure, isMissingOrInvalidCredential, oauthEndpointError, OAuthEndpointError, } from './common.js';
 import { AccountTokenManager, DISCOVERY_TIMEOUT_MS, unionAccountCatalogs } from './accounts.js';
 import { proxiedFetch } from '../http.js';
@@ -938,7 +938,7 @@ export class CodexAdapter extends LlmAdapter {
             if (response.body === null) {
                 throw new LlmError('codex API returned no response body', EMPTY_RESPONSE_CODE);
             }
-            yield* observeProviderMetrics(streamResponses(response.body, () => { watchdog.pulse(); }), {
+            yield* observeUsage(streamResponses(response.body, () => { watchdog.pulse(); }), {
                 sink: this.options.onMetrics,
                 provider: 'codex',
                 options,

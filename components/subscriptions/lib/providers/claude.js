@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { EMPTY_RESPONSE_CODE, errorChain, LlmAdapter, LlmError, ReasoningEffortId } from '@deepseek-ai/dsh-llm';
 import { hostSupportsImageOffload, IMAGE_OFFLOAD_REQUIRED, requiredImageOffloadCount, resolveImages } from '../translate/resolved.js';
 import { assembleAnthropicMessages, isRefusedThinkingError, markMessageCache, requestBaseDigest, streamAnthropic, toAnthropicSystem, toAnthropicTools, toAnthropicToolsDeferred, } from '../translate/anthropic.js';
-import { observeProviderMetrics } from '../antigravity-metrics-store.js';
+import { observeUsage } from '../usage-observer.js';
 import { httpLlmError, idleWatchdog, mapFetchFailure, mergeReasoning, ModelCatalogCache, discoverAcrossAccounts, discoverOrRetryAuth, isDiscoveryAborted, isMissingOrInvalidCredential, oauthEndpointError, OAuthEndpointError, } from './common.js';
 import { AccountTokenManager, DISCOVERY_TIMEOUT_MS, unionAccountCatalogs } from './accounts.js';
 import { proxiedFetch } from '../http.js';
@@ -732,7 +732,7 @@ export class ClaudeAdapter extends LlmAdapter {
             if (sent.response.body === null) {
                 throw new LlmError('claude API returned no response body', EMPTY_RESPONSE_CODE);
             }
-            yield* observeProviderMetrics(streamAnthropic(sent.response.body, () => { watchdog.pulse(); }, sent.binding), {
+            yield* observeUsage(streamAnthropic(sent.response.body, () => { watchdog.pulse(); }, sent.binding), {
                 sink: this.options.onMetrics,
                 provider: 'claude',
                 options,

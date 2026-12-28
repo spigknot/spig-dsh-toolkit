@@ -1,6 +1,6 @@
 # MAPA-TOOLKIT — spig-dsh-toolkit
 
-> Mapa objetivo do plugin e dos 9 componentes: **rotas por tarefa no topo** (§ Rotas) e inventário arquivo→função por área detalhado por componente.
+> Mapa objetivo do plugin e dos 10 componentes: **rotas por tarefa no topo** (§ Rotas) e inventário arquivo→função por área detalhado por componente.
 > Fonte da verdade arquitetural: `AGENTS.md` + `docs/ARCHITECTURE.md`. Este mapa é o **operacional** (onde ir primeiro, com prova); [mapa geral](docs/MAPA-GERAL-SPIG-DSH-TOOLKIT.md) é o **histórico** de integração (`main` + ramo do seletor de compactação) — consulta arqueológica, não roteador.
 > Manutenção: `npm run check` verifica inventário, rotas e espelho. Para sincronizar apenas o bloco curado do `AGENTS.md`, use `node scripts/code-map.mjs --sync`.
 
@@ -27,6 +27,7 @@
 | resposta-antigravity | resposta perdida, cópia pública, alegação de arquivo salvo | [antigravity-answer-backup.js](components/subscriptions/lib/antigravity-answer-backup.js) | [antigravity-answer-backup.test.mjs](test/antigravity-answer-backup.test.mjs) |
 | mobile-ui | UI mobile, celular, touch, drawer, gestos, compressão nativa, apagar sessão, transferência de arquivos, download nativo | [runtime.js](src/components/mobile/runtime.js) | [mobile-host.test.mjs](test/mobile-host.test.mjs) |
 | stt-ditado | microfone, ditado, STT, transcrição ao vivo, API key de voz, Spig STT | [stt-client.js](src/client/stt-client.js) | [stt-client.test.mjs](test/stt-client.test.mjs) e [design](docs/STT-DESIGN.md) |
+| operations | SPIG Ops, eficiência opcional, spigOpsEfficiencyV1, métricas locais de eficiência | [service.js](src/components/operations/service.js) | [ops-efficiency-port.test.mjs](test/ops-efficiency-port.test.mjs) |
 | build-bundle | build, bundle browser, lib/client.js, paridade, factories | [build.mjs](scripts/build.mjs) | [bundle-parity-contract.test.mjs](test/bundle-parity-contract.test.mjs) |
 | gates-validacao | check, test, pre-commit, hook, release, strict integration | [strict-integration.mjs](scripts/strict-integration.mjs) | [check.mjs](scripts/check.mjs) |
 | worktree-limpeza | worktree, node_modules, junction, symlink, remoção segura | [safe-worktree-remove.mjs](scripts/safe-worktree-remove.mjs) | [safe-worktree-remove.test.mjs](test/safe-worktree-remove.test.mjs) |
@@ -50,7 +51,7 @@ Rotas por tarefa: [Rotas por tarefa](MAPA-TOOLKIT.md#rotas-por-tarefa).
   - Quando o módulo tem **irmão extraído** (`translate/*`, `providers/*`, `auth/*`, `client/*`, `antigravity-*.js`, `lifecycle-journal.js`), o irmão é a fonte e a cópia inline precisa manter **paridade**: `test/bundle-parity-contract.test.mjs` executa o código de dentro do bundle e falha se um lado só recebeu a correção. Região marcada `TOOLKIT DIVERGENCE` existe justamente por divergir do irmão e tem contrato próprio — não "sincronize" por reflexo.
   - Host carrega `src/` + `components/*/lib/` direto (sem build); só o browser passa por `npm run build`.
 - Camadas: host (`lib/index.js` → descritores `src/components/*.js` → runtimes, cada componente num fork Cordis isolado) · browser (`lib/client.js` gerado; abas via `registerSettingsTab`, §2) · tooling (`scripts/`, gates `check` + `test` + `code-map`).
-- Rotas RPC críticas: `subscriptions-auth.*` (34 no Host) · `spig-subagent.*` (3, owner) · `spig-search.*` (2, owner) · `spig-archive.*` (29, owner) · `spig-general.*` (2) · `spig-compaction.*` (3, só `set` owner) · `spig-toolkit.*` (2 + SSE) · Mobile: `POST /api/mobile-nav.session.delete` + `/api/dsha/files/{prepare,resolve,content,release}` (§10) · `spig-stt.*` (5, owner; §10.1). Cola rápida em §13.
+- Rotas RPC críticas: `subscriptions-auth.*` (32 no Host) · `spig-subagent.*` (3, owner) · `spig-search.*` (2, owner) · `spig-archive.*` (29, owner) · `spig-general.*` (2) · `spig-compaction.*` (3, só `set` owner) · `spig-toolkit.*` (2 + SSE) · Mobile: `POST /api/mobile-nav.session.delete` + `/api/dsha/files/{prepare,resolve,content,release}` (§10) · `spig-stt.*` (5, owner; §10.1). Cola rápida em §13.
 - Divergências deliberadas: `general-configs/compaction-model.js` legado sem import produtivo; `COMMANDCODE_DEFAULT_MAX_TOKENS` exportada sem consumidor; `clampPromptCacheKey` exportada com cópias locais em Muse/OpenCode; `client/UsageBadgeDisplaySetting.js` em estilo JSX compilado (`jsx-runtime`), destoando do `h()` manual dos demais clients.
 
 ## Integridade e concorrência
@@ -109,7 +110,7 @@ Ciclo: `apply()` → `components.json` dita o que monta → toggle `POST /api/sp
 | `src/client/toolkit-client.js` | `createToolkitClient(require, factories, identity)` → `{name,inject,apply}`; internas `createSettingsTabs()`, `ToolkitSettingsPage`, `createToolkitClientController()` | Dono da entrada `settings.section#spig-toolkit` (order 85) e do painel `plugins.bundle.config#spig-dsh-toolkit`; as abas são registradas pelos componentes via `host.registerSettingsTab`. |
 | `src/client/settings-picker.js` | `createSettingsPicker(require, Slider, ModelSelect)` → `{SettingsPicker}` | Renderer só-de-settings: usa `Slider` (Thinking ligado) ou `ModelSelect` nativo; não escreve composer nem ocupa slot. |
 
-Abas e ordens: `subscriptions` (10) · `compaction` (20) · `subagent` (30) · `stt` (35) · `archive` (40). `SECTION_TABS` remapeia `spig-compaction-selector|spig-subagent-selection|spig-archive-manager` para `spig-toolkit` + aba, e cada client ainda tem fallback para `settings.section` próprio quando montado sem host.
+Abas e ordens: `subscriptions` (10) · `compaction` (20) · `subagent` (30) · `stt` (35) · `archive` (40) · `general` (50) · `operations` (55). `SECTION_TABS` remapeia `spig-compaction-selector|spig-subagent-selection|spig-archive-manager` para `spig-toolkit` + aba, e cada client ainda tem fallback para `settings.section` próprio quando montado sem host.
 
 Seleção do renderer: `thinkingActive = enabled && active && !conflict`; `loadComponent` passa `Slider` + `ModelSelect` + `{...nativePicker, ...settingsPicker}` apenas para `subagent-selection`/`compaction-selector`; alternar o Thinking descarta fork e módulo em cache para trocar o picker. Locale único `spig-toolkit.subagent-native-model` vive em fork `selector-locale` enquanto qualquer um dos dois estiver ativo.
 
@@ -180,7 +181,7 @@ Na aba Direct/Provider, a ordem salva por provedor é independente do login padr
 | `components/subscriptions/lib/antigravity-cli-recovery.js` | `activeTailStart`, `surfaceBytes`, `chooseCompactionRange`, `compactHistoryForAgy`, `installAgyOverflowRecovery`, `installAdapterRecovery` | Compactação oldest-first quando o prompt estoura o teto; instalada pelo registro do adapter. |
 | `components/subscriptions/lib/antigravity-budget.js` | `AGY_TEXT_LIMITS {acp:150_000,'stream-json':180_000}`, `utf8Bytes`, `measureAgyText` | Tetos em bytes UTF-8 do texto final (não tokens). |
 | `components/subscriptions/lib/antigravity-budget-metrics.js` | `createRequestCorrelation`, `beginBudgetOperation`, `note/takeBudgetOverflow`, `armBudgetRetry`, `AGY_BUDGET_STAGES/OUTCOMES/REASON_CODES`, `noopBudget`, `emitAgyBudget`, `recordAgyPrompt`, `incompleteAgyUsage` | Correlação por operação lógica, evento `agy-budget` e amostras numéricas dos prompts bem-sucedidos. |
-| `components/subscriptions/lib/antigravity-metrics-store.js` | `createAgyMetricsStore`, `observeProviderMetrics` | Histórico local agregado por dia UTC, provider (`antigravity`, `codex`, `claude`, `muse`), transporte e modo, incluindo `cacheWriteTokens` e cache perdido por causa (`cacheLost{Pause,Model,Effort,Other}` + `Tokens`; só contagens, sem conteúdo/IDs); `record`, `snapshot`, `setPaused`, `clear`, `flush`. Provas: `test/antigravity-metrics-store.test.mjs`, `test/subscriptions-agy-metrics-ui.test.mjs`. |
+| `components/subscriptions/lib/usage-observer.js` | `observeUsage`, `usageSink` | Informa ao SPIG Ops, se houver, os números de cada chamada HTTP concluída; sem conteúdo, modelo ou IDs legíveis. Prova: `test/usage-observer.test.mjs`. |
 | `components/subscriptions/lib/antigravity-budget-event.js` | `safeBudgetEvent` | Sanitiza (allowlist) o evento de budget antes do journal. |
 | `components/subscriptions/lib/antigravity-timeouts.js` | `ANTIGRAVITY_TIMEOUTS`, `formatTimeoutDiagnostic` | Fonte única de timeouts (startup/aux/ACP/CLI). |
 | `components/subscriptions/lib/antigravity-context-delivery.js` | `deliverAcpContext` | Entrega incremental de contexto ao ACP dentro do teto, arquivando `.md`. |
@@ -235,7 +236,7 @@ Na aba Direct/Provider, a ordem salva por provedor é independente do login padr
 | Arquivo | Exports | Função |
 |---|---|---|
 | `components/subscriptions/lib/auth/store.js` | `PROVIDER_IDS` (8), `accountKeyOf`, `resolveAccountKey`, `authFilePath`, `loadStore`, `listAccounts`, `get/save/deleteAccountSession`, `setDefaultAccount` | `auth.json` (0600): `{provider:{accounts,defaultAccount}}`, migra single→multi-conta. |
-| `components/subscriptions/lib/auth/rpc.js` | `SUBSCRIPTIONS_AUTH_PREFIX`, `SUBSCRIPTIONS_AUTH_ENDPOINTS` (27 no módulo isolado), `registerAuthRpc`, `BadRequest`, `normalizeServerResult` | Base: `providerSettings`, `setProviderSettings`, `agyMetrics`, `setAgyMetrics`, `status`, `statusAccounts`, `servingAccount`, `login`, `loginApiKey`, `manual`, `cancel`, `logout`, `setDefault`, `usage`, `image`, `video`, `prepareReset`, `consumeReset`, `speed`, `setSpeed`, `setAccountRotation`, `setRotationPreferences`, `proxyGet`, `proxySet`, `proxyTest`, `modelDefaults`, `setModelDefault`. O Host usa `components/subscriptions/lib/index.js`, que acrescenta `setAgyTransport`, `setAgyFix`, `setAgyPromptGuard`, `setAgyToolBridge`, `setAgyFastMode`, `setCodexRotation` e `setCodexFast`. |
+| `components/subscriptions/lib/auth/rpc.js` | `SUBSCRIPTIONS_AUTH_PREFIX`, `SUBSCRIPTIONS_AUTH_ENDPOINTS` (25 no módulo isolado), `registerAuthRpc`, `BadRequest`, `normalizeServerResult` | Base: `providerSettings`, `setProviderSettings`, `status`, `statusAccounts`, `servingAccount`, `login`, `loginApiKey`, `manual`, `cancel`, `logout`, `setDefault`, `usage`, `image`, `video`, `prepareReset`, `consumeReset`, `speed`, `setSpeed`, `setAccountRotation`, `setRotationPreferences`, `proxyGet`, `proxySet`, `proxyTest`, `modelDefaults`, `setModelDefault`. O Host usa `components/subscriptions/lib/index.js`, que acrescenta `setAgyTransport`, `setAgyFix`, `setAgyPromptGuard`, `setAgyToolBridge`, `setAgyFastMode`, `setCodexRotation` e `setCodexFast`. |
 | `components/subscriptions/lib/auth/oauth-flow.js` | `DEFAULT_FLOW_TIMEOUT_MS` (180 s), `OAuthFlowManager` | Authorization-code com loopback duplo (127.0.0.1 + ::1). |
 | `components/subscriptions/lib/auth/device-flow.js` | `DeviceFlowManager` | Device-authorization RFC 8628 com polling (Copilot, Muse). |
 | `components/subscriptions/lib/auth/jwt.js` | `decodeJwtPayload` | Lê claims sem verificar assinatura. |
@@ -430,6 +431,22 @@ Ditado ao vivo: o navegador captura e fala direto com o provedor; o host só gua
 
 Provas: `test/stt-host.test.mjs`, `test/stt-client.test.mjs`.
 
+### 10.2 SPIG Ops — `src/components/operations/`
+
+Eficiência opcional, desligada por padrão. Nenhum provedor depende dele. Já é dono das métricas locais de uso; o Fast Mode do Antigravity continua em Subscriptions.
+
+| Arquivo | Exports | Função |
+|---|---|---|
+| `src/components/operations.js` | `operationsComponent` | Descritor sem injeção obrigatória: publica o serviço e registra as rotas quando houver web. |
+| `src/components/operations/service.js` | `EFFICIENCY_SERVICE`, `createEfficiencyService` | Contrato síncrono `spigOpsEfficiencyV1`, consultado com `ctx.get`: `record(sample)`. |
+| `src/components/operations/series.js` | `EfficiencySeries`, `SeriesError` | Totais diários comuns a todos os processos do mesmo `DSH_HOME`: importação única do legado, gerações, pausa, limpeza e arquivo ilegível preservado. |
+| `src/components/operations/samples.js` | `toDay`, `readDays`, `mergeDays`, `createCacheWatch` | Valida amostras e linhas, cobertura de cache e perda de cache por causa (só em memória). |
+| `src/components/operations/lock.js` | `withFileLock` | Trava entre processos, com retomada quando o dono morreu. |
+| `src/components/operations/rpc.js` | `registerOperationsRpc` | `status` e `metrics` (`pause`, `resume`, `clear`, `forget-legacy`), só para o dono. |
+| `src/client/operations-client.js` | `createOperationsClient` | Aba SPIG Ops (PT/EN) com as métricas dos quatro provedores. |
+
+Provas: `test/ops-efficiency-port.test.mjs`, `test/ops-efficiency-series.test.mjs`, `test/ops-efficiency-client.test.mjs`, `test/ops-agy-continuity.test.mjs`, `test/universal-removal.test.mjs`.
+
 ## 11. Core — `src/core/`
 
 | Arquivo | Exports | Função |
@@ -485,12 +502,13 @@ Provas: `test/stt-host.test.mjs`, `test/stt-client.test.mjs`.
 | Área | RPCs | Persistência |
 |---|---|---|
 | Toolkit | `POST /api/spig-toolkit.status`, `.setComponent`, `.setProviderOrder`, `.checkVersions` (salvamento automático e inclusão de IDs novos), `GET .events` (SSE) | `plugins/spig-dsh-toolkit/components.json` |
-| Subscriptions | 34 endpoints `/api/subscriptions-auth.*` no Host (métricas exclusivas do navegador proprietário) | `plugins/subscriptions/auth.json` (0600), `agy-metrics.json` (30 dias UTC, sem conteúdo), `muse-usage/<hash>.json` (cotas do evento SSE `response.subscription_usage` por conta), `proxy.json`, `models.json`, `model-defaults.json`, `model-speeds.json`, `provider-settings.json`, `subscriptions-lifecycle.log` |
+| Subscriptions | 32 endpoints `/api/subscriptions-auth.*` no Host | `plugins/subscriptions/auth.json` (0600), `agy-metrics.json` (legado congelado, só lido na importação do SPIG Ops), `muse-usage/<hash>.json` (cotas do evento SSE `response.subscription_usage` por conta), `proxy.json`, `models.json`, `model-defaults.json`, `model-speeds.json`, `provider-settings.json`, `subscriptions-lifecycle.log` |
 | Subagentes | `POST /api/spig-subagent.get/set/switch` (owner; `scope:global`, `role:fallback`) | `plugins/spig-dsh-toolkit/subagent-model-selection.json` (0600). Herança chega ao picker sem persistir (`inheritedRoute`). |
 | Busca | `spig-search.scanSession`, `spig-search.scanGlobal` (owner; lote global ≤200 ids) | nada (cursores stateless, `GLOBAL_CURSOR_VERSION:3` no global); elegibilidade = `workspaceRegistry.archivedSessionIds` lido em tempo de chamada |
 | Archive | 29 métodos `spig-archive.*` (owner) | `archive-trash.json`, `archive-safe.json`, `archive-favorites.json`, `archive-settings.json` (purge executa deleção física quando suportado) |
 | General | `POST /api/spig-general.get/update` | `general-configs.json` |
 | STT | `POST /api/spig-stt.get/setKey/update/ticket/transcribe` (owner) | `stt.json`; chaves no cofre `credentials` do DSH |
+| SPIG Ops | `POST /api/spig-operations.status/metrics` (owner) | `operations-efficiency-metrics.json` |
 | Compaction | `POST /api/spig-compaction.get/set/notices` (só `set` owner) | `compaction-selector.json` (legados migrados 1×) |
 | Mobile | `POST /api/mobile-nav.session.delete` (Fetch autenticado, streaming até 1 MiB); `/api/dsha/files/{prepare,resolve,release}` (POST) e `/content` (GET/HEAD) | Manifestos em `.dsha-file-transfers/` sob a raiz do `sessionPersistence`; deleção move logs para `.sessions-trash` (`*.trash`) |
 

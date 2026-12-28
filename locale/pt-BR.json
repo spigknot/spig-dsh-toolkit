@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Spig DSH Toolkit",
-    "description": "Nove componentes alternáveis: Subscriptions, Model Picker, Busca em sessões, Seleção de subagentes, Configurações gerais, Archive Manager, Seletor de compactação, Mobile e Spig STT.",
+    "description": "Dez componentes alternáveis: Subscriptions, Model Picker, Busca em sessões, Seleção de subagentes, Configurações gerais, Archive Manager, Seletor de compactação, Mobile, Spig STT e SPIG Ops.",
     "detail": "docs/ARCHITECTURE.md"
   }
 }

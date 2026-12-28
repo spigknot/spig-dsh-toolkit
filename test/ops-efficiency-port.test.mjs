@@ -1,0 +1,125 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Context } from '@deepseek-ai/cordis';
+
+import { operationsComponent } from '../src/components/operations.js';
+import { EFFICIENCY_SERVICE } from '../src/components/operations/service.js';
+import { createComponentRegistry } from '../src/core/registry.js';
+import { ComponentStateStore } from '../src/core/state-store.js';
+import { ToolkitComponentManager } from '../src/core/lifecycle.js';
+import { Config } from '../lib/index.js';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+async function temp(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'spig-ops-port-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+const plugin = operationsComponent.hostPlugin;
+const paths = dir => ({ statePath: join(dir, 'series.json'), legacyMetricsPath: join(dir, 'legacy.json') });
+
+test('publishes in a bare Host and a sibling mounted before or after finds it', async t => {
+  const config = paths(await temp(t));
+  for (const opsFirst of [true, false]) {
+    const host = new Context();
+    let look;
+    const consumer = { name: 'consumer', inject: [], apply(ctx) { look = () => ctx.get(EFFICIENCY_SERVICE); } };
+    const mountOps = () => host.plugin(plugin, config);
+    let ops;
+    if (opsFirst) { ops = mountOps(); await ops.await(); }
+    await host.plugin(consumer).await();
+    if (!opsFirst) {
+      assert.equal(look(), undefined, 'the consumer is already running without SPIG Ops');
+      ops = mountOps(); await ops.await();
+    }
+    const held = look();
+    assert.equal(held.version, 1);
+    assert.equal(held.live, true);
+    assert.equal(held.record({}), false);
+    await ops.dispose();
+    assert.equal(look(), undefined, 'the service leaves with its owner');
+    assert.equal(held.live, false, 'a held reference knows it is dead');
+    assert.equal(held.record({}), false);
+    const again = mountOps(); await again.await();
+    assert.equal(look().live, true);
+    assert.notEqual(look(), held);
+    await again.dispose();
+  }
+  assert.equal(existsSync(config.statePath), false, 'mounting writes nothing');
+});
+
+test('off by default: the manager never mounts it, on it is active without web services', async t => {
+  const dir = await temp(t);
+  for (const enabled of [undefined, true]) {
+    const host = new Context();
+    const registry = createComponentRegistry([operationsComponent]);
+    const store = new ComponentStateStore({ filePath: join(dir, `${enabled}.json`), defaults: { ...registry.defaults(), ...(enabled ? { operations: true } : {}) } });
+    const manager = new ToolkitComponentManager(host, { operations: paths(dir) }, { registry, store, logger: { warn() {}, error() {}, info() {}, debug() {} } });
+    await manager.mountEnabled();
+    await new Promise(setImmediate);
+    assert.equal(manager.status().components[0].state, enabled ? 'active' : 'disabled');
+    assert.equal(host.get(EFFICIENCY_SERVICE)?.version, enabled ? 1 : undefined);
+    await manager.disposeAll();
+  }
+});
+
+test('a startup failure leaves no service behind', async t => {
+  const host = new Context();
+  const broken = { ...plugin, apply(ctx, config) { plugin.apply(ctx, config); throw new Error('synthetic'); } };
+  const fork = host.plugin(broken, paths(await temp(t)));
+  await assert.rejects(async () => { await fork.await(); });
+  await fork.dispose();
+  assert.equal(host.get(EFFICIENCY_SERVICE), undefined);
+});
+
+test('routes exist only with the web services and only for the owner', async t => {
+  const host = new Context();
+  const routes = new Map();
+  const browser = { principal: { kind: 'owner' }, signal: { aborted: false } };
+  let peer;
+  const ops = host.plugin(plugin, paths(await temp(t)));
+  await ops.await();
+  assert.equal(routes.size, 0);
+  const web = host.plugin({ name: 'web', inject: [], apply(ctx) {
+    ctx.reflect.provide('connection', { browserPeer: browser, admit: () => (peer ? { peer } : { rejection: 401 }),
+      fetch: { register(route) { routes.set(route.path, route); return () => routes.delete(route.path); } } });
+    ctx.reflect.provide('connection.authentication', {});
+  } });
+  await web.await(); await new Promise(setImmediate);
+  assert.deepEqual([...routes.keys()].sort(), ['metrics', 'status'].map(e => `/api/spig-operations.${e}`));
+  const call = (endpoint, payload) => routes.get(`/api/spig-operations.${endpoint}`).fetch(new Request('http://x/', { method: 'POST',
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: 'r', method: `spig-operations.${endpoint}`, payload }) }));
+  for (const endpoint of ['status', 'metrics']) assert.equal((await call(endpoint, {})).status, 403);
+  peer = browser;
+  const status = (await (await call('status', {})).json()).result.value;
+  assert.deepEqual([status.paused, status.days, status.problem, status.legacyCopy], [true, [], null, false]);
+  for (const bad of [{}, { action: 'typo' }, { action: 'clear', provider: 'codex' }, null]) {
+    assert.equal((await (await call('metrics', bad)).json()).result.error.code, 'operations/bad-request');
+  }
+  for (const [action, paused] of [['resume', false], ['pause', true], ['clear', true]]) {
+    assert.equal((await (await call('metrics', { action })).json()).result.value.paused, paused);
+  }
+  await ops.dispose();
+  assert.equal(routes.size, 0);
+  await web.dispose();
+});
+
+test('the Toolkit Config keeps the operations section', () => {
+  assert.equal(Config({ operations: { statePath: 'x' } }).operations.statePath, 'x');
+  assert.deepEqual(operationsComponent.resolveConfig(Config({})), {});
+});
+
+test('no model, tool, event or sibling code is reachable from the component', () => {
+  const dir = join(ROOT, 'src/components/operations');
+  const files = ['../operations.js', ...readdirSync(dir)];
+  assert.deepEqual(files.sort(), ['../operations.js', 'lock.js', 'rpc.js', 'samples.js', 'series.js', 'service.js']);
+  const source = files.map(f => readFileSync(join(dir, f), 'utf8')).join('\n');
+  const imports = [...source.matchAll(/from '([^']+)'/g)].map(m => m[1]).filter(s => !s.startsWith('node:') && !s.startsWith('./'));
+  assert.deepEqual(imports.sort(), ['../../core/browser-owner.js', '@deepseek-ai/dsh-home-paths']);
+  assert.doesNotMatch(source, /session\/event|llm|import\(|(?:ctx|web)\.get\('(?!connection')/);
+});

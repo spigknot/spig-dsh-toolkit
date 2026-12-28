@@ -645,7 +645,7 @@ test("DEFAULT_COMPONENTS lists only toggleable components", () => {
   assert.deepEqual(createComponentRegistry(DEFAULT_COMPONENTS).defaults(), {
     subscriptions: true, 'thinking-provider': true, 'session-search': false,
     'general-configs': true, 'subagent-selection': true, 'archive-manager': false,
-    'compaction-selector': true, mobile: true, stt: true,
+    'compaction-selector': true, mobile: true, stt: true, operations: false,
   });
 });
 
@@ -686,6 +686,7 @@ test('components link to their registered client settings sections', () => {
   assert.equal(registry.get('archive-manager').settingsSectionId, 'spig-archive-manager');
   assert.equal(registry.get('compaction-selector').settingsSectionId, 'spig-compaction-selector');
   assert.equal(registry.get('stt').settingsSectionId, 'spig-stt');
+  assert.equal(registry.get('operations')?.settingsSectionId, 'spig-operations');
 });
 
 test("quota waits fail fast by default: disclosed resets past 2 min end the turn", () => {

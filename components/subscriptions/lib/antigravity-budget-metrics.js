@@ -72,13 +72,14 @@ export function recordAgyPrompt(sink, transport, options, bridge, promptBytes, s
 	if (!sink || options.purpose !== undefined || options.signal?.aborted) return;
 	try {
 		const count = n => Number.isSafeInteger(n) && n >= 0;
-		const sample = { transport, fast: Boolean(bridge?.fast), delegated: options.agySubagent === true,
+		const sample = { provider: 'antigravity', transport, fast: Boolean(bridge?.fast), delegated: options.agySubagent === true,
 			promptBytes, durationMs: Math.max(0, Math.round(performance.now() - started)),
 			savedBytes: projection?.fastSavedBytes ?? 0, optimizations: projection?.optimizations ?? 0, rereads: projection?.rereads ?? 0 };
 		if (!incompleteAgyUsage.has(usage) && count(usage?.inputTokens) && count(usage.outputTokens)) {
 			sample.inputTokens = usage.inputTokens;
 			sample.outputTokens = usage.outputTokens;
-			sample.cacheReadTokens = count(usage.cacheReadTokens) ? usage.cacheReadTokens : 0;
+			// Not reported is unknown, never zero.
+			if (count(usage.cacheReadTokens)) sample.cacheReadTokens = usage.cacheReadTokens;
 		}
 		void Promise.resolve(sink(sample)).catch(() => {});
 	} catch { /* Observability cannot fail the turn. */ }

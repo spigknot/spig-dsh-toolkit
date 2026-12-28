@@ -17,6 +17,8 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
       subtitle: "Enable or disable individual toolkit components independently. Disabling a component unmounts its hooks and UI while preserving all saved settings.",
       generalConfigsTitle: "General settings",
       generalConfigsDescription: "Small utilities, each with its own switch: sidebar settings gear and to-do list reminder.",
+      operationsTitle: "SPIG Ops",
+      operationsDescription: "Optional efficiency for agent work, with the local usage metrics. Turning it off never affects access to models.",
       compactionSelectorTitle: "Compaction",
       compactionSelectorDescription: "Choose the model that summarizes history when a conversation is compacted, with an optional fallback.",
       subagentSelectionTitle: "Subagents",
@@ -70,6 +72,8 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
       subtitle: "Ative ou desative cada componente independentemente. Ao desativar, os hooks, provedores e interfaces do componente são desmontados, preservando todas as configurações salvas.",
       generalConfigsTitle: "Configurações gerais",
       generalConfigsDescription: "Pequenas utilidades, cada uma com seu próprio interruptor: engrenagem na barra lateral e lembrete da to-do list.",
+      operationsTitle: "SPIG Ops",
+      operationsDescription: "Eficiência opcional para o trabalho do agente, com as métricas locais de uso. Desligar nunca afeta o acesso aos modelos.",
       compactionSelectorTitle: "Compaction",
       compactionSelectorDescription: "Escolha o modelo que resume o histórico ao compactar uma conversa, com fallback opcional.",
       subagentSelectionTitle: "Subagents",
@@ -222,6 +226,7 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
     "spig-archive-manager": "archive",
     "spig-stt": "stt",
     "spig-general": "general",
+    "spig-operations": "operations",
   };
 
   let pendingSettingsCleanup = null;
@@ -337,7 +342,7 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
     }, [controller]);
 
     const textFor = (component, field) => {
-      const prefix = { "session-search": "sessionSearch", "subagent-selection": "subagentSelection", "general-configs": "generalConfigs", "archive-manager": "archiveManager", "compaction-selector": "compactionSelector", "mobile": "mobile", "stt": "stt" }[component.id];
+      const prefix = { "session-search": "sessionSearch", "subagent-selection": "subagentSelection", "general-configs": "generalConfigs", "operations": "operations", "archive-manager": "archiveManager", "compaction-selector": "compactionSelector", "mobile": "mobile", "stt": "stt" }[component.id];
       return prefix ? t(prefix + (field === "title" ? "Title" : "Description")) : component[field];
     };
     const allDisabled = components.length > 0 && components.every((c) => !c.enabled);

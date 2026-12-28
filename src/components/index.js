@@ -7,12 +7,12 @@
 // message, stack, or path from the underlying failure).
 import { existsSync } from "node:fs";
 
-function unavailableComponent(id) {
+function unavailableComponent(id, defaultEnabled) {
   return {
     id,
     title: id,
     description: `Component ${id} is unavailable (failed to load).`,
-    defaultEnabled: true,
+    defaultEnabled,
     hostPlugin: {
       name: `spig-dsh-toolkit:${id}`,
       inject: [],
@@ -23,7 +23,7 @@ function unavailableComponent(id) {
   };
 }
 
-async function loadComponent(specifier, pick, id) {
+async function loadComponent(specifier, pick, id, fallbackEnabled = true) {
   if (!existsSync(new URL(specifier, import.meta.url))) return null;
   try {
     const mod = await import(specifier);
@@ -31,7 +31,7 @@ async function loadComponent(specifier, pick, id) {
     if (!component) throw new TypeError(`${specifier} does not export ${pick}`);
     return component;
   } catch {
-    return unavailableComponent(id);
+    return unavailableComponent(id, fallbackEnabled);
   }
 }
 
@@ -48,6 +48,7 @@ const loaded = [
   await loadComponent("./compaction-selector.js", "compactionSelectorComponent", "compaction-selector"),
   await loadComponent("./mobile.js", "mobileComponent", "mobile"),
   await loadComponent("./stt.js", "sttComponent", "stt"),
+  await loadComponent("./operations.js", "operationsComponent", "operations", false),
 ];
 
 export const DEFAULT_COMPONENTS = loaded.filter((component) => component !== null);
