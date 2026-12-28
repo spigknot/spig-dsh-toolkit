@@ -77,7 +77,7 @@ async function mounted(t, { first = accounts[0], fastAllowed = true } = {}) {
     } finally {
       peers.deregister(); globalThis.fetch = previousFetch;
       for (const [k, v] of Object.entries(restore)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
-      assert.equal(dirname(home), resolve(tmpdir())); await rm(home, { recursive: true, force: true });
+      assert.equal(dirname(home), resolve(tmpdir())); await rm(home, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 });
     }
   });
   await mkdir(dir, { recursive: true });

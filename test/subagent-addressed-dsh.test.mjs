@@ -113,7 +113,7 @@ async function trial() {
 		assert.equal(root.session.snapshotEvents(0).filter(e => e.type === 'model/selection').length, 0);
 	} finally {
 		for (const fiber of fibers.reverse()) await fiber.dispose();
-		await rm(directory, { recursive: true, force: true });
+		await rm(directory, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 });
 	}
 }
 

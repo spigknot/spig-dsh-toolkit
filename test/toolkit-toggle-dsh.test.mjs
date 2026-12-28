@@ -43,7 +43,7 @@ if (executable) {
       finally {
         if (previousHome === undefined) delete process.env.DSH_HOME;
         else process.env.DSH_HOME = previousHome;
-        await rm(dir, { recursive: true, force: true });
+        await rm(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 });
       }
     });
     const { DEFAULT_COMPONENTS } = await import('../src/components/index.js');
@@ -135,7 +135,7 @@ if (executable) {
       finally {
         if (previousHome === undefined) delete process.env.DSH_HOME;
         else process.env.DSH_HOME = previousHome;
-        await rm(home, { recursive: true, force: true });
+        await rm(home, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 });
       }
     });
     const toolkit = await import('../lib/index.js');

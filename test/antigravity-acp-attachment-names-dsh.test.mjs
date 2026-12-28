@@ -58,7 +58,7 @@ if (runtime.executable) {
 			clientFactory: options => { clients++; return createAcpClient({ ...options, spawn: () => offlinePeer(sent) }); },
 		});
 		const fiber = ctx.plugin(llm.default ?? llm);
-		t.after(async () => { try { await transport.disposeAll(); await fiber.dispose(); } finally { await rm(root, { recursive: true, force: true }); } });
+		t.after(async () => { try { await transport.disposeAll(); await fiber.dispose(); } finally { await rm(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 }); } });
 		await fiber;
 		class Local extends llm.LlmAdapter {
 			async listModels() { return []; }

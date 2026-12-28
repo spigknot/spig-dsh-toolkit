@@ -36,7 +36,7 @@ if (executable) {
 		const dir = mkdtempSync(join(tmpdir(), 'dsh-agy-bridge-'));
 		t.after(async () => {
 			for (const fiber of fibers.reverse()) await fiber.dispose();
-			rmSync(dir, { recursive: true, force: true });
+			rmSync(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 });
 		});
 		const mount = async (name) => {
 			const plugin = dsh(name);

@@ -62,7 +62,7 @@ if (executable) {
           await scope?.dispose();
           for (const fiber of fibers.reverse()) await fiber.dispose();
         } finally {
-          await rm(root, { recursive: true, force: true });
+          await rm(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 });
         }
       });
       async function mount(plugin, config) {

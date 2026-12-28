@@ -98,7 +98,7 @@ async function fixture(t, { recovery = false, initial = { provider: 'antigravity
 	t.after(async () => {
 		await transport.disposeAll();
 		try { for (const fiber of fibers.reverse()) await fiber.dispose(); }
-		finally { await rm(root, { recursive: true, force: true }); }
+		finally { await rm(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 }); }
 	});
 	for (const name of packages) {
 		const plugin = dsh(name);

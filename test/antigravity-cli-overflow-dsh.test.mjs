@@ -142,7 +142,7 @@ if (executable) {
 			})));
 			// The Settings choice: a cheap model on another route summarizes history.
 			const storeDir = mkdtempSync(join(tmpdir(), 'dsh-compaction-model-'));
-			t.after(() => rmSync(storeDir, { recursive: true, force: true }));
+			t.after(() => rmSync(storeDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 }));
 			const store = new CompactionSelectorStore(join(storeDir, 'compaction-selector.json'));
 			const routedSummaries = [];
 			const routingOutcomes = [];
