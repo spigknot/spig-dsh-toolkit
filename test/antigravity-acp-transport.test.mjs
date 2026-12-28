@@ -139,6 +139,77 @@ test('CLI recovery handoff is reported on the next attempt without re-entering A
   assert.notEqual(budgets[0].requestCorrelation, budgets[1].requestCorrelation, 'route hint without a DSH recovery handoff cannot inherit identity');
 });
 
+/** A transport whose prompt, client shutdown and CLI turn each wait for the test. */
+async function gated(t, { fallback } = {}) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'spig-acp-stop-'));
+  const { createAcpTransport } = await import('../components/subscriptions/lib/antigravity-acp-transport.js');
+  const gate = () => { let open; const wait = new Promise(r => { open = r; }); return { open, wait }; };
+  const g = { prompted: gate(), failPrompt: gate(), closing: gate(), closed: gate(), cliStarted: gate(), cliDone: gate(), cli: 0 };
+  const transport = createAcpTransport({ root, modeOf: () => 'acp',
+    clientFactory: () => ({ alive: true, async initialize() {}, async newSession() { return 'agy'; },
+      async *prompt() { g.prompted.open(); await g.failPrompt.wait; throw failure('ACP_TRANSPORT'); },
+      dispose() { this.alive = false; g.failPrompt.open(); g.closing.open(); return g.closed.wait; } }),
+    fallback: async function* (o) { g.cli++; if (fallback) { yield* fallback(g, o); return; } g.cliStarted.open(); await g.cliDone.wait; yield* emit('cli'); } });
+  t.after(async () => { g.closed.open(); g.cliDone.open(); await transport.disposeAll(); await fs.rm(root, { recursive: true, force: true }); });
+  const request = extra => ({ sessionId: 'dsh', model: 'm', messages: [ask('current')], ...extra });
+  return { g, transport, request };
+}
+
+test('a stopped transport starts nothing, whatever the route of the request', async t => {
+  const f = await fixture(t);
+  await f.transport.disposeAll();
+  for (const extra of [{}, { purpose: 'title' }, { sessionId: undefined }]) {
+    await assert.rejects(collect(f.transport.stream(f.options([ask('current')], extra))), { code: 'ACP_TRANSPORT' });
+  }
+  assert.deepEqual(f.events, []);
+});
+
+test('stopping during a prompt ends the turn without a CLI process', async t => {
+  const { g, transport, request } = await gated(t);
+  g.closed.open();
+  const turn = assert.rejects(collect(transport.stream(request())), { code: 'ACP_TRANSPORT' });
+  await g.prompted.wait; await transport.disposeAll(); await turn;
+  assert.equal(g.cli, 0);
+});
+
+test('stopping while the CLI fallback is being prepared cancels the fallback', async t => {
+  const { g, transport, request } = await gated(t);
+  const turn = assert.rejects(collect(transport.stream(request())), { code: 'ACP_TRANSPORT' });
+  await g.prompted.wait; g.failPrompt.open(); await g.closing.wait;
+  const stopped = transport.disposeAll();
+  g.closed.open(); await stopped; await turn;
+  assert.equal(g.cli, 0);
+});
+
+test('the session stays busy until its CLI fallback ends or is abandoned', async t => {
+  const { g, transport, request } = await gated(t);
+  g.closed.open(); g.failPrompt.open();
+  const first = collect(transport.stream(request()));
+  await g.cliStarted.wait;
+  await assert.rejects(collect(transport.stream(request())), { code: 'INVALID_REQUEST' });
+  assert.equal(g.cli, 1);
+  g.cliDone.open();
+  assert.equal((await first)[1].text, 'cli');
+  const abandoned = transport.stream(request());
+  await abandoned.next(); await abandoned.return();
+  assert.equal((await collect(transport.stream(request())))[1].text, 'cli', 'an abandoned turn frees the session');
+});
+
+test('a request handed back to the CLI also keeps its session busy', async t => {
+  const { g, transport, request } = await gated(t, { fallback: async function* (g) {
+    if (g.cli === 1) throw failure(local.AGY_PROMPT_TOO_LARGE);
+    g.cliStarted.open(); await g.cliDone.wait; yield* emit('retried');
+  } });
+  g.closed.open(); g.failPrompt.open();
+  await assert.rejects(collect(transport.stream(request())), { code: local.AGY_PROMPT_TOO_LARGE });
+  const retry = collect(transport.stream(request()));
+  await g.cliStarted.wait;
+  await assert.rejects(collect(transport.stream(request())), { code: 'INVALID_REQUEST' });
+  g.cliDone.open();
+  assert.equal((await retry)[1].text, 'retried');
+  assert.equal(g.cli, 2);
+});
+
 test('compaction purpose and compaction mode bypass ACP; switching back restores the fallback',async t=>{
   const f=await fixture(t);
   f.setMode('compaction');await collect(f.transport.stream(f.options([ask('current')])));

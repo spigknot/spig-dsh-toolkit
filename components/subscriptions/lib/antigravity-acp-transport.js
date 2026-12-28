@@ -445,7 +445,13 @@ export function createAcpTransport({
     if (typeof dir !== 'string' || !path.isAbsolute(dir)) return null;
     try { return await realpath(dir); } catch { return null; }
   }
+  // Stopped is final: falling back would start a CLI process, and resend the
+  // request, after the component is gone.
+  function assertRunning() {
+    if (stopped) throw new AgyCliError('Antigravity is shutting down; the request was not sent again.', 'ACP_TRANSPORT');
+  }
   async function* stream(options) {
+    assertRunning();
     const startedAt = Date.now();
     const operation = beginBudgetOperation(options);
     options = { ...options, budgetOperation: operation, fastMode: fastModeForRequest(options) };
@@ -470,23 +476,25 @@ export function createAcpTransport({
       return;
     }
     const key = digest(String(options.sessionId));
-    if (stopped || modeOf() !== 'acp') {
+    if (modeOf() !== 'acp') {
       routeBudget('bypass', 'route-disabled');
       yield* streamFallback(options,key);
       return;
     }
     if (options.signal?.aborted) throw new AgyCliError('Antigravity ACP request cancelled', 'ABORTED');
+    if (active.has(key)) throw new AgyCliError('Antigravity ACP already has an active turn for this session', 'INVALID_REQUEST');
     const retry = cliRetries.get(key);
     if (retry) {
       cliRetries.delete(key);
       if (retry.expires >= Date.now() && retry.request === requestKey(options)) {
         // The legacy route hint is not proof of a DSH recovery handoff.
         routeBudget('retry', 'fallback-retry');
-        yield* streamFallback(options,key);
+        active.add(key);
+        try { yield* streamFallback(options,key); }
+        finally { active.delete(key); }
         return;
       }
     }
-    if (active.has(key)) throw new AgyCliError('Antigravity ACP already has an active turn for this session', 'INVALID_REQUEST');
     active.add(key);
     const epoch = generation;
     let emitted = false, committed = false, fallbackDecision, rec, broken, entry;
@@ -746,14 +754,19 @@ export function createAcpTransport({
       }
     } finally {
       if (!committed) await close(key);
-      active.delete(key);
+      // The CLI fallback is still this turn: the session stays busy until it ends.
+      if (!fallbackDecision) active.delete(key);
     }
-    if (fallbackDecision) {
+    if (!fallbackDecision) return;
+    try {
+      assertRunning();
       // Never log raw provider errors: stderr/RPC messages may contain prompt data.
       const detail = broken.acpDiagnostic ?? (broken.code === 'TIMEOUT' ? 'ACP request timed out' : 'no safe detail available');
       warn(`Antigravity ACP unavailable before streaming (${broken.code}, stage=${stage}, ${detail}, operation=${requestCorrelation}); using stream-json for this turn`);
       emitAgyBudget(onBudget, fallbackDecision);
       yield* streamFallback({ ...options, messages: visible },key);
+    } finally {
+      active.delete(key);
     }
   }
   return {stream,disposeAll,closeLive};
