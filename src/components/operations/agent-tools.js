@@ -27,6 +27,11 @@ export const COMPACT_EFFICIENCY_RULES = [
 	'- Above 150k tokens or for batch image reviews, delegate visual inspection to a fresh subagent returning concise text findings.',
 ].join('\n');
 
+export const FULL_EFFICIENCY_RULES = [
+	COMPACT_EFFICIENCY_RULES,
+	'- Use run_checks (checks: [{name, command}]) to run 2+ independent verification commands (tests, lint, typecheck, build) concurrently in 1 call with filtered output.',
+].join('\n');
+
 function resolveCwd(ctx, exec) {
 	if (typeof exec?.host?.cwd === 'string' && exec.host.cwd) return exec.host.cwd;
 	const id = exec?.agent?.id;
@@ -203,7 +208,7 @@ export class AgentTools {
 					const dispose = promptSvc.section({
 						name: 'spig-ops-efficiency',
 						order: 85,
-						text: COMPACT_EFFICIENCY_RULES,
+						text: profile === 'full' ? FULL_EFFICIENCY_RULES : COMPACT_EFFICIENCY_RULES,
 					});
 					if (typeof dispose === 'function') this.#disposers.push(dispose);
 				} catch {

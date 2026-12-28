@@ -19,7 +19,19 @@ const MAX_MATCHES_PER_QUERY = 40;
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', '.next', '.nuxt', 'target', '__pycache__', '.venv', 'venv', 'coverage', '.cache']);
 const SKIP_FILES = new Set(['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'Cargo.lock', 'poetry.lock', 'Gemfile.lock', 'composer.lock']);
 const GIT_READONLY_SUBCOMMANDS = new Set(['status', 'log', 'diff', 'branch', 'show', 'rev-parse', 'ls-files']);
-const GIT_FORBIDDEN_FLAGS = /(?:^|\s)(?:--output(?:=|$)|-o\b|--exec(?:=|$)|-c\b|--git-dir|--work-tree|--ext-diff|--textconv)/u;
+const GIT_FORBIDDEN_LONG_FLAG_RE = /^--(?:output|exec|ext-diff|textconv|no-index|git-dir|work-tree|namespace|super-prefix|config|config-env|upload-pack|receive-pack|edit|editor|write|prune|gc|repack|fsck|force|delete|move|copy|set-upstream-to|unset-upstream|edit-description|track|no-track|create-reflog)(?:=|$)/iu;
+const GIT_FORBIDDEN_SHORT_FLAG_RE = /^-(?:[oO]|c|x)(?:$|=|.+)/u;
+const GIT_BRANCH_ALLOWED_FLAGS = new Set([
+	'-a', '--all', '-r', '--remotes', '-v', '-vv', '--verbose',
+	'-l', '--list', '--show-current', '--merged', '--no-merged',
+	'--contains', '--no-contains', '--points-at', '--abbrev', '--no-abbrev',
+	'--no-color', '-q', '--quiet', '--column', '--no-column', '-i', '--ignore-case',
+]);
+const GIT_BRANCH_ALLOWED_PREFIXES = [
+	'--sort=', '--format=', '--abbrev=', '--color=',
+	'--points-at=', '--contains=', '--no-contains=', '--merged=', '--no-merged=',
+];
+const GIT_BRANCH_LIST_TRIGGERS = new Set(['-l', '--list', '--merged', '--no-merged', '--contains', '--no-contains', '--points-at']);
 
 function shouldSkipFile(name) {
 	if (SKIP_FILES.has(name) || isSensitivePath(name)) return true;
@@ -222,16 +234,40 @@ function runRelatedQuery(rootDir, q) {
 function runGitQuery(rootDir, q) {
 	const raw = String(q.pattern ?? '').trim();
 	if (!raw) return '[empty git query]';
-	if (GIT_FORBIDDEN_FLAGS.test(raw)) return '[rejected: forbidden git flag]';
 	const tokens = raw.split(/\s+/u).filter(Boolean);
 	const sub = tokens[0];
 	if (!GIT_READONLY_SUBCOMMANDS.has(sub)) {
 		return `[rejected: only read-only git subcommands allowed (${[...GIT_READONLY_SUBCOMMANDS].join(', ')})]`;
 	}
+	const args = tokens.slice(1);
+	for (const tok of args) {
+		if (GIT_FORBIDDEN_LONG_FLAG_RE.test(tok) || GIT_FORBIDDEN_SHORT_FLAG_RE.test(tok)) {
+			return '[rejected: forbidden git flag]';
+		}
+	}
+	if (sub === 'branch') {
+		let hasListTrigger = false;
+		let hasShowCurrent = false;
+		let hasPositional = false;
+		for (const tok of args) {
+			if (tok.startsWith('-')) {
+				if (!GIT_BRANCH_ALLOWED_FLAGS.has(tok) && !GIT_BRANCH_ALLOWED_PREFIXES.some((p) => tok.startsWith(p))) {
+					return '[rejected: forbidden git flag]';
+				}
+				if (GIT_BRANCH_LIST_TRIGGERS.has(tok)) hasListTrigger = true;
+				if (tok === '--show-current') hasShowCurrent = true;
+			} else {
+				hasPositional = true;
+			}
+		}
+		if (hasPositional && (!hasListTrigger || hasShowCurrent)) {
+			return '[rejected: git branch only allows read-only listing]';
+		}
+	}
 	try {
 		const out = execFileSync(
 			'git',
-			['-c', 'core.fsmonitor=false', '-c', 'diff.external=', '-c', 'gpg.program=false', ...tokens],
+			['-c', 'core.fsmonitor=false', '-c', 'diff.external=', '-c', 'diff.textconv=', '-c', 'gpg.program=false', ...tokens],
 			{ cwd: rootDir, encoding: 'utf8', timeout: 5000, maxBuffer: 512 * 1024, env: { ...process.env, GIT_CONFIG_COUNT: '0' } },
 		);
 		return out.trim() || '(clean / empty output)';

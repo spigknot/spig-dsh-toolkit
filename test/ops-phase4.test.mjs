@@ -7,7 +7,7 @@ import { Context } from '@deepseek-ai/cordis';
 
 import { createRunChecksTool, executeRunChecks } from '../src/components/operations/run-checks.js';
 import { buildWorkspaceSnapshot } from '../src/components/operations/session-snapshot.js';
-import { AgentTools } from '../src/components/operations/agent-tools.js';
+import { AgentTools, FULL_EFFICIENCY_RULES } from '../src/components/operations/agent-tools.js';
 import { analyzeSessionJsonl, formatReport } from '../scripts/analyze-session.mjs';
 
 function makeTempDir(t) {
@@ -90,6 +90,8 @@ test('session-snapshot + AgentTools full profile: registers run_checks and opt-i
 	await agentTools.setConfig({ profile: 'full', snapshot: true });
 	assert.deepEqual([...tools.keys()].sort(), ['batch_search', 'quick_outline', 'read_slices', 'run_checks']);
 	assert.ok(sections.has('spig-ops-efficiency'));
+	assert.equal(sections.get('spig-ops-efficiency').text, FULL_EFFICIENCY_RULES);
+	assert.match(sections.get('spig-ops-efficiency').text, /run_checks/);
 	assert.ok(sections.has('spig-ops-workspace-snapshot'));
 	assert.match(sections.get('spig-ops-workspace-snapshot').text, /README\.md/);
 
@@ -127,4 +129,27 @@ test('analyze-session: computes cache hit ratio, redundant rereads, shell bloat 
 	const text = formatReport(report);
 	assert.doesNotMatch(text, new RegExp(secret));
 	assert.match(text, /Cache Hit Ratio: 41\.7%/);
+});
+
+test('analyze-session: parses DSH session.v4 tool/call, tool/result, and assistant/message events', () => {
+	const bigShell = 'z'.repeat(9000);
+	const jsonl = [
+		JSON.stringify({ type: 'assistant/message', data: { turn: 1, usage: { inputTokens: 500, outputTokens: 100, cacheReadTokens: 4500 } } }),
+		JSON.stringify({ type: 'tool/call', data: { callId: 'c1', name: 'read', arguments: JSON.stringify({ file_path: 'src/x.js' }) } }),
+		JSON.stringify({ type: 'tool/result', data: { message: { toolCallId: 'c1', content: [{ type: 'text', text: 'hello' }] } } }),
+		JSON.stringify({ type: 'tool/call', data: { callId: 'c2', name: 'read', arguments: JSON.stringify({ file_path: 'src/x.js' }) } }),
+		JSON.stringify({ type: 'tool/result', data: { message: { toolCallId: 'c2', content: [{ type: 'text', text: 'hello' }] } } }),
+		JSON.stringify({ type: 'tool/call', data: { callId: 'c3', name: 'pwsh', arguments: JSON.stringify({ command: 'npm test' }) } }),
+		JSON.stringify({ type: 'tool/result', data: { message: { toolCallId: 'c3', content: [{ type: 'text', text: bigShell }] } } }),
+	].join('\n');
+
+	const report = analyzeSessionJsonl(jsonl, 'v4.jsonl');
+	assert.equal(report.turns, 1);
+	assert.equal(report.inputTokens, 500);
+	assert.equal(report.cacheReadTokens, 4500);
+	assert.equal(report.cacheHitRatio, 0.9);
+	assert.equal(report.redundantRereads, 1);
+	assert.equal(report.shellBloatCount, 1);
+	assert.equal(report.shellBloatBytes, 9000);
+	assert.deepEqual(report.topTools.map((t) => [t.name, t.count]), [['pwsh', 1], ['read', 2]]);
 });

@@ -17,6 +17,8 @@ import { enrichPostExecute } from '../src/components/operations/post-execute.js'
 test('output-filter: strips ANSI/spinners, folds green phases, surfaces exit-0 alerts, and head-tails failures', () => {
 	assert.equal(stripAnsiAndSpinners('\x1b[32mspinner 1\rspinner 2\rDone\x1b[0m\nnext'), 'Done\nnext');
 	assert.deepEqual(computeWaterFillBudgets([100, 200, 10_000], 2000), [100, 200, 1700]);
+	assert.deepEqual(computeWaterFillBudgets([100, 2000, 2000], 400, 256), [100, 256, 256]);
+	assert.deepEqual(computeWaterFillBudgets([1000, 1000, 1000], 0, 256), [0, 0, 0]);
 
 	const green = [
 		'Running suite...',

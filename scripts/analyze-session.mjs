@@ -10,6 +10,20 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 
 const SHELL_BLOAT_BYTES = 8 * 1024;
+const SHELL_TOOLS = new Set(['pwsh', 'bash', 'shell', 'run_command']);
+
+function extractContentText(content) {
+	if (typeof content === 'string') return content;
+	if (!Array.isArray(content)) return JSON.stringify(content ?? '');
+	const parts = [];
+	for (const block of content) {
+		if (!block || typeof block !== 'object') continue;
+		if (typeof block.text === 'string') parts.push(block.text);
+		else if (typeof block.content === 'string') parts.push(block.content);
+		else if (Array.isArray(block.content)) parts.push(extractContentText(block.content));
+	}
+	return parts.join('\n');
+}
 
 export function analyzeSessionJsonl(rawText, label = 'session') {
 	const lines = String(rawText ?? '').split(/\r?\n/u).filter(Boolean);
@@ -27,6 +41,36 @@ export function analyzeSessionJsonl(rawText, label = 'session') {
 	let shellBloatBytes = 0;
 
 	const pendingToolNames = new Map();
+	const recordToolCall = (name, id, rawArgs) => {
+		const toolName = String(name ?? 'unknown');
+		toolCalls.set(toolName, (toolCalls.get(toolName) ?? 0) + 1);
+		if (id) pendingToolNames.set(id, toolName);
+		let args = rawArgs;
+		if (typeof rawArgs === 'string') {
+			try { args = JSON.parse(rawArgs || '{}'); } catch { args = {}; }
+		}
+		if (!args || typeof args !== 'object') args = {};
+		const filePath = typeof args.file_path === 'string' ? args.file_path : typeof args.path === 'string' ? args.path : null;
+		if (toolName === 'read' && filePath) {
+			readCounts.set(filePath, (readCounts.get(filePath) ?? 0) + 1);
+			if (lastReadAfterEdit.get(filePath)) redundantRereads += 1;
+			lastReadAfterEdit.set(filePath, true);
+		} else if ((toolName === 'edit' || toolName === 'write' || toolName === 'apply_patch') && filePath) {
+			lastReadAfterEdit.set(filePath, false);
+		} else if (toolName === 'apply_patch') {
+			lastReadAfterEdit.clear();
+		}
+	};
+	const recordToolResult = (explicitName, callId, content) => {
+		const toolName = String(explicitName ?? pendingToolNames.get(callId) ?? 'unknown');
+		const payload = extractContentText(content);
+		const bytes = Buffer.byteLength(payload, 'utf8');
+		toolResultBytes.set(toolName, (toolResultBytes.get(toolName) ?? 0) + bytes);
+		if (SHELL_TOOLS.has(toolName) && bytes >= SHELL_BLOAT_BYTES) {
+			shellBloatCount += 1;
+			shellBloatBytes += bytes;
+		}
+	};
 
 	for (const line of lines) {
 		let ev;
@@ -38,7 +82,7 @@ export function analyzeSessionJsonl(rawText, label = 'session') {
 		if (usage && typeof usage === 'object') {
 			const inp = Number(usage.inputTokens ?? usage.input_tokens ?? usage.prompt_tokens ?? 0) || 0;
 			const out = Number(usage.outputTokens ?? usage.output_tokens ?? usage.completion_tokens ?? 0) || 0;
-			const cr = Number(usage.cacheReadTokens ?? usage.cache_read_input_tokens ?? usage.cached_tokens ?? 0) || 0;
+			const cr = Number(usage.cacheReadTokens ?? usage.cache_read_input_tokens ?? usage.cached_tokens ?? usage.cachedTokens ?? 0) || 0;
 			const cw = Number(usage.cacheWriteTokens ?? usage.cache_creation_input_tokens ?? 0) || 0;
 			if (inp > 0 || out > 0 || cr > 0 || cw > 0) {
 				turns += 1;
@@ -49,34 +93,29 @@ export function analyzeSessionJsonl(rawText, label = 'session') {
 			}
 		}
 
-		// Tool call tracking
+		// DSH session.v4 tool events
+		if (ev.type === 'tool/call' && ev.data && typeof ev.data === 'object') {
+			recordToolCall(ev.data.name, ev.data.callId ?? ev.callId, ev.data.arguments ?? ev.data.input);
+			continue;
+		}
+		if (ev.type === 'tool/result' && ev.data && typeof ev.data === 'object') {
+			const msg = ev.data.message && typeof ev.data.message === 'object' ? ev.data.message : {};
+			recordToolResult(
+				msg.name ?? ev.data.name,
+				msg.toolCallId ?? ev.data.callId ?? ev.callId,
+				msg.content ?? ev.data.content,
+			);
+			continue;
+		}
+
+		// Legacy content-block tool tracking
 		const blocks = Array.isArray(ev.content) ? ev.content : Array.isArray(ev.message?.content) ? ev.message.content : [];
 		for (const b of blocks) {
 			if (!b || typeof b !== 'object') continue;
 			if (b.type === 'tool_use' || b.type === 'tool-call' || b.type === 'function_call') {
-				const name = String(b.name ?? 'unknown');
-				toolCalls.set(name, (toolCalls.get(name) ?? 0) + 1);
-				if (b.id) pendingToolNames.set(b.id, name);
-				const args = b.input ?? b.arguments ?? {};
-				const filePath = typeof args?.file_path === 'string' ? args.file_path : typeof args?.path === 'string' ? args.path : null;
-				if (name === 'read' && filePath) {
-					readCounts.set(filePath, (readCounts.get(filePath) ?? 0) + 1);
-					if (lastReadAfterEdit.get(filePath)) redundantRereads += 1;
-					lastReadAfterEdit.set(filePath, true);
-				} else if ((name === 'edit' || name === 'write' || name === 'apply_patch') && filePath) {
-					lastReadAfterEdit.set(filePath, false);
-				} else if (name === 'apply_patch') {
-					lastReadAfterEdit.clear();
-				}
+				recordToolCall(b.name, b.id, b.input ?? b.arguments);
 			} else if (b.type === 'tool_result' || b.type === 'tool-result') {
-				const name = String(b.name ?? pendingToolNames.get(b.tool_use_id ?? b.callId) ?? 'unknown');
-				const payload = typeof b.content === 'string' ? b.content : JSON.stringify(b.content ?? '');
-				const bytes = Buffer.byteLength(payload, 'utf8');
-				toolResultBytes.set(name, (toolResultBytes.get(name) ?? 0) + bytes);
-				if ((name === 'pwsh' || name === 'bash' || name === 'shell') && bytes >= SHELL_BLOAT_BYTES) {
-					shellBloatCount += 1;
-					shellBloatBytes += bytes;
-				}
+				recordToolResult(b.name, b.tool_use_id ?? b.callId, b.content);
 			}
 		}
 	}

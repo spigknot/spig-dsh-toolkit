@@ -98,6 +98,9 @@ test('batch-search: runs symbol (def-first + enclosing), related, fuzzy, glob, a
 			{ type: 'fuzzy', pattern: 'core test' },
 			{ type: 'git', pattern: 'push origin main' },
 			{ type: 'git', pattern: 'diff --output=evil.txt' },
+			{ type: 'git', pattern: 'diff --output evil.txt' },
+			{ type: 'git', pattern: 'branch -D main' },
+			{ type: 'git', pattern: 'branch evil-new-branch' },
 		],
 	}, dir);
 
@@ -111,6 +114,20 @@ test('batch-search: runs symbol (def-first + enclosing), related, fuzzy, glob, a
 	assert.match(out, /test\/core\.test\.mjs/);
 	assert.match(out, /\[rejected: only read-only git subcommands allowed/);
 	assert.match(out, /\[rejected: forbidden git flag\]/);
+	assert.match(out, /#6 \[git\] diff --output evil\.txt ===\n\[rejected: forbidden git flag\]/);
+	assert.match(out, /#7 \[git\] branch -D main ===\n\[rejected: forbidden git flag\]/);
+	assert.match(out, /#8 \[git\] branch evil-new-branch ===\n\[rejected: git branch only allows read-only listing\]/);
+
+	// Also reject --no-index, --exec with space, -o attached, and branch -f
+	const extra = executeBatchSearch({
+		queries: [
+			{ type: 'git', pattern: 'diff --no-index a.txt b.txt' },
+			{ type: 'git', pattern: 'log --exec evil' },
+			{ type: 'git', pattern: 'diff -oevil.txt' },
+			{ type: 'git', pattern: 'branch -f main' },
+		],
+	}, dir);
+	assert.equal((extra.match(/\[rejected: forbidden git flag\]/g) ?? []).length, 4);
 });
 
 test('AgentTools: registers readonly tools + systemPrompt section on profile change and cleans up', async (t) => {

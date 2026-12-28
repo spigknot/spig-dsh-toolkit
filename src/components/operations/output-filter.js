@@ -65,10 +65,12 @@ export function computeWaterFillBudgets(sizes, totalBudget, minPerItem = 256) {
 		}
 		if (!settledAny) {
 			const count = remaining.size;
-			const base = Math.max(Math.min(minPerItem, Math.floor(pool / count)), Math.floor(pool / count));
-			let extra = pool - base * count;
+			const floor = Math.max(0, Math.floor(minPerItem));
+			const base = Math.max(floor, Math.floor(pool / count));
+			let extra = Math.max(0, pool - base * count);
 			for (const idx of remaining) {
-				budgets[idx] = base + (extra > 0 ? 1 : 0);
+				const need = Math.max(0, Math.floor(sizes[idx] ?? 0));
+				budgets[idx] = Math.min(need, base + (extra > 0 ? 1 : 0));
 				if (extra > 0) extra -= 1;
 			}
 			break;
