@@ -6,11 +6,18 @@ const record = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const only = (v, keys) => record(v) && Object.keys(v).length === keys.length && keys.every((k) => Object.hasOwn(v, k));
 const failure = (code, message) => ({ ok: false, error: { code, message, details: {} } });
 
-async function change(series, fast, endpoint, payload) {
+async function change(series, fast, agentTools, endpoint, payload) {
   if (endpoint === 'status' && only(payload, [])) return series.status();
   if (endpoint === 'fast' && only(payload, ['enabled']) && typeof payload.enabled === 'boolean') {
     await fast.setEnabled(payload.enabled);
     return series.status();
+  }
+  if (endpoint === 'tools' && agentTools && record(payload)) {
+    const keys = Object.keys(payload);
+    if (keys.length >= 1 && keys.length <= 2 && keys.every((k) => k === 'profile' || k === 'snapshot')) {
+      await agentTools.setConfig(payload);
+      return series.status();
+    }
   }
   if (endpoint === 'metrics' && only(payload, ['action'])) {
     if (payload.action === 'pause' || payload.action === 'resume') return series.setPaused(payload.action === 'pause');
@@ -21,10 +28,10 @@ async function change(series, fast, endpoint, payload) {
 }
 
 /** Owner-only routes. They exist only while the web services do. */
-export function registerOperationsRpc(ctx, series, fast, powershell) {
+export function registerOperationsRpc(ctx, series, fast, powershell, agentTools = null) {
   ctx.inject(['connection', 'connection.authentication'], (web) => {
     const connection = web.get('connection');
-    for (const endpoint of ['status', 'metrics', 'fast', 'powershell']) {
+    for (const endpoint of ['status', 'metrics', 'fast', 'powershell', 'tools']) {
       const method = `${OPERATIONS_RPC_PREFIX}${endpoint}`;
       web.effect(() => connection.fetch.register({
         path: `/api/${method}`,
@@ -52,7 +59,15 @@ export function registerOperationsRpc(ctx, series, fast, powershell) {
                   result = { ok: true, value: await powershell.status(request.signal) };
                 }
               } else {
-                result = { ok: true, value: { ...await change(series, fast, endpoint, body.payload), fast: fast.status(), windows: Boolean(powershell) } };
+                result = {
+                  ok: true,
+                  value: {
+                    ...await change(series, fast, agentTools, endpoint, body.payload),
+                    fast: fast.status(),
+                    agentTools: agentTools?.status?.() ?? null,
+                    windows: Boolean(powershell),
+                  },
+                };
               }
             } catch (error) {
               result = error?.code?.startsWith?.('operations/')

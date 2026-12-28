@@ -6,6 +6,7 @@ import { EfficiencySeries } from './operations/series.js';
 import { registerOperationsRpc } from './operations/rpc.js';
 import { PowerShell } from './operations/powershell.js';
 import { registerPostExecuteEnrichment } from './operations/post-execute.js';
+import { AgentTools } from './operations/agent-tools.js';
 
 /**
  * SPIG Ops: optional efficiency and Windows shell policy. Off by default.
@@ -43,9 +44,10 @@ export const operationsComponent = {
       ctx.reflect.provide(EFFICIENCY_SERVICE, service);
       const powershell = process.platform === 'win32'
         ? new PowerShell(ctx, join(dirname(fast.filePath), 'operations-powershell.json')) : null;
+      const agentTools = new AgentTools(ctx, join(dirname(fast.filePath), 'operations-agent-tools.json'));
       registerPostExecuteEnrichment(ctx);
-      registerOperationsRpc(ctx, series, fast, powershell);
-      return () => { close(); return series.close(); };
+      registerOperationsRpc(ctx, series, fast, powershell, agentTools);
+      return () => { agentTools.close(); close(); return series.close(); };
     },
   },
 };

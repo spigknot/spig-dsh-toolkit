@@ -92,10 +92,10 @@ test('routes exist only with the web services and only for the owner', async t =
     ctx.reflect.provide('connection.authentication', {});
   } });
   await web.await(); await new Promise(setImmediate);
-  assert.deepEqual([...routes.keys()].sort(), ['fast', 'metrics', 'powershell', 'status'].map(e => `/api/spig-operations.${e}`));
+  assert.deepEqual([...routes.keys()].sort(), ['fast', 'metrics', 'powershell', 'status', 'tools'].map(e => `/api/spig-operations.${e}`));
   const call = (endpoint, payload) => routes.get(`/api/spig-operations.${endpoint}`).fetch(new Request('http://x/', { method: 'POST',
     headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: 'r', method: `spig-operations.${endpoint}`, payload }) }));
-  for (const endpoint of ['status', 'metrics', 'fast', 'powershell']) assert.equal((await call(endpoint, {})).status, 403);
+  for (const endpoint of ['status', 'metrics', 'fast', 'powershell', 'tools']) assert.equal((await call(endpoint, {})).status, 403);
   assert.equal((await call('powershell', { enabled: false })).status, 403);
   peer = browser;
   for (const bad of [null, { path: 'cmd' }, { command: 'x' }, { enabled: 1 }, { enabled: false, path: 'x' }]) {
@@ -127,18 +127,21 @@ test('no model, session event or sibling code; only the Windows module may touch
   const dir = join(ROOT, 'src/components/operations');
   const files = ['../operations.js', ...readdirSync(dir)];
   assert.deepEqual(files.sort(), [
-    '../operations.js', 'agy-fast.js', 'edit-hints.js', 'error-hydrate.js', 'fast-mode.js',
-    'lock.js', 'output-filter.js', 'path-suggest.js', 'post-execute.js', 'powershell.js',
-    'rpc.js', 'samples.js', 'series.js', 'service.js',
+    '../operations.js', 'agent-tools.js', 'agy-fast.js', 'batch-search.js', 'edit-hints.js',
+    'error-hydrate.js', 'fast-mode.js', 'lock.js', 'outliners.js', 'output-filter.js',
+    'path-suggest.js', 'post-execute.js', 'powershell.js', 'read-slices.js', 'rpc.js',
+    'samples.js', 'series.js', 'service.js',
   ]);
   const source = files.map(f => readFileSync(join(dir, f), 'utf8')).join('\n');
   const imports = [...source.matchAll(/from '([^']+)'/g)].map(m => m[1]).filter(s => !s.startsWith('node:') && !s.startsWith('./'));
-  assert.deepEqual(imports.sort(), ['../../core/agy-fast-view.js', '../../core/browser-owner.js', '@deepseek-ai/dsh-home-paths', '@deepseek-ai/dsh-tools']);
+  assert.deepEqual([...new Set(imports)].sort(), ['../../core/agy-fast-view.js', '../../core/browser-owner.js', '@deepseek-ai/dsh-home-paths', '@deepseek-ai/dsh-tools']);
   assert.doesNotMatch(source, /session\/event|llm|import\(/);
   for (const file of files) {
     const code = readFileSync(join(dir, file), 'utf8');
     if (file === 'powershell.js') assert.doesNotMatch(code, /\.get\('(?!shell'|tools'|dsh-win-pwsh7')|node:child_process/);
     else if (file === 'post-execute.js') assert.doesNotMatch(code, /\.get\('(?!sessions'|tokenMeter')|tools\/pre-execute|\.guard\(|node:child_process/);
+    else if (file === 'agent-tools.js') assert.doesNotMatch(code, /\.get\('(?!tools'|systemPrompt'|sessions')|tools\/pre-execute|\.guard\(|node:child_process/);
+    else if (file === 'batch-search.js') assert.doesNotMatch(code, /(?:ctx|web)\.get\(|tools\/pre-execute|\.guard\(/);
     else assert.doesNotMatch(code, /(?:ctx|web)\.get\('(?!connection')|tools\/pre-execute|\.guard\(/);
   }
 });

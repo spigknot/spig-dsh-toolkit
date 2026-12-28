@@ -451,6 +451,10 @@ Eficiência e proteção opcional do PowerShell no Windows, desligadas por padr�
 | `src/components/operations/path-suggest.js` | `suggestPaths`, `clearPathSuggestCache` | Sugestão rápida (<40 ms) de caminhos existentes no workspace em erros `ENOENT`. |
 | `src/components/operations/edit-hints.js` | `detectWhitespaceMismatchHint`, `findClosestRegionSnippet`, `buildEditFailureHint` | Diagnóstico de tabs/espaços, CRLF/LF e região mais próxima em falhas de `edit`/`apply_patch`. |
 | `src/components/operations/post-execute.js` | `enrichPostExecute`, `registerPostExecuteEnrichment` | Waterfall `tools/post-execute` transparente (shell filter + error-hydrate, ENOENT suggest, edit hints e aviso multimodal `>150k` via `tokenMeter`). |
+| `src/components/operations/outliners.js` | `detectLanguage`, `parseOutline`, `getFileOutline`, `formatOutline`, `clearOutlineCache` | Outliner léxico multi-linguagem com formatador `outline`/`skeleton` e cache LRU validado por `(mtimeMs, ctimeMs, size, ino, dev)`. |
+| `src/components/operations/read-slices.js` | `executeReadSlices` | Tool nativa `read_slices` com `slices`, `lineRanges` (`path:start-end`) e `symbols` (`path::fn,Class.method`) sob orçamento water-filling. |
+| `src/components/operations/batch-search.js` | `executeBatchSearch` | Tool nativa `batch_search` (até 8 queries: `text`, `regex`, `symbol` def-first, `related`, `fuzzy`, `glob` com `mtime`, `git` read-only hardened). |
+| `src/components/operations/agent-tools.js` | `AgentTools`, `createReadonlyToolDefinitions`, `COMPACT_EFFICIENCY_RULES` | Registro nativo por perfil (`off`/`readonly`/`full`), `isConcurrencySafe`, `systemPrompt.section` estável e persistência em `operations-agent-tools.json`. |
 | `src/components/operations/rpc.js` | `registerOperationsRpc` | `status`, `metrics` (`pause`, `resume`, `clear`, `forget-legacy`), `fast` e `powershell` (`{}` verifica, `{enabled: boolean}` salva e verifica), só para o dono. |
 | `src/client/operations-client.js` | `createOperationsClient` | Aba SPIG Ops (PT/EN): Fast Mode, cartão PowerShell no Windows e métricas dos quatro provedores. |
 
