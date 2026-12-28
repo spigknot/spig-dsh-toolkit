@@ -59,10 +59,10 @@ test('only known numeric fields are stored and invalid identities are refused', 
   const f = await lab(t), series = await f.collecting();
   series.record({ ...HTTP, inputTokens: 10.9, promptBytes: -5, durationMs: Number.MAX_VALUE, delegated: 'yes', sessionId: 'secret', model: 'secret', prompt: 'secret',
     trace: { conversation: 'secret', model: 'secret', effort: 'secret' } });
-  for (const bad of [null, {}, { provider: 'grok', transport: 'http' }, { provider: 'codex', transport: 'acp' }, { provider: '__proto__', transport: 'http' }]) assert.equal(series.record(bad), false);
+  for (const bad of [null, {}, { provider: 'unknown-provider', transport: 'http' }, { provider: 'codex', transport: 'acp' }, { provider: '__proto__', transport: 'http' }]) assert.equal(series.record(bad), false);
   const { days: [day] } = await series.status();
   assert.deepEqual([day.requests, day.inputTokens, day.promptBytes, day.durationMs, day.delegated], [1, 10, 0, 0, 0]);
-  assert.doesNotMatch(readFileSync(f.filePath, 'utf8'), /secret|grok|trace/u);
+  assert.doesNotMatch(readFileSync(f.filePath, 'utf8'), /secret|unknown-provider|trace/u);
 });
 
 test('keeps 30 UTC days and drops impossible, expired and future rows', async t => {

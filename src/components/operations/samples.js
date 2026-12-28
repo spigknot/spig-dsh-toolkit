@@ -1,5 +1,17 @@
 /** Numeric daily totals. Nothing here can hold text, a path, a model or an id. */
-const TRANSPORTS = { antigravity: ['acp', 'cli'], codex: ['http'], claude: ['http'], muse: ['http'] };
+const TRANSPORTS = {
+  antigravity: ['acp', 'cli'],
+  codex: ['http'],
+  claude: ['http'],
+  grok: ['http'],
+  copilot: ['http'],
+  muse: ['http'],
+  aistudio: ['http'],
+  opencode: ['http'],
+  commandcode: ['http'],
+  opengateway: ['http'],
+  liquid: ['http'],
+};
 const LOSS = { pause: 'cacheLostPause', model: 'cacheLostModel', effort: 'cacheLostEffort', other: 'cacheLostOther' };
 const COUNTERS = [
   'requests', 'measured', 'inputTokens', 'outputTokens',

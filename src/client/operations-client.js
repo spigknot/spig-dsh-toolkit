@@ -114,7 +114,12 @@ function createOperationsClient(require) {
       savedNote: "A CLI reenvia o histórico, então a soma por envio conta o mesmo resultado de novo. Traço significa que não foi medido.",
     },
   };
-  const PROVIDERS = [["antigravity", "Antigravity"], ["codex", "Codex"], ["claude", "Claude"], ["muse", "Muse"]];
+  const PROVIDERS = [
+    ["antigravity", "Antigravity"], ["codex", "Codex"], ["claude", "Claude"],
+    ["grok", "Grok"], ["copilot", "Copilot"], ["muse", "Muse"],
+    ["aistudio", "AI Studio"], ["opencode", "OpenCode"], ["commandcode", "CommandCode"],
+    ["opengateway", "OpenGateway"], ["liquid", "Liquid"],
+  ];
   const muted = { margin: 0, fontSize: "12px", lineHeight: "18px", color: "var(--dsw-alias-label-secondary)" };
   const alert = { ...muted, color: "var(--dsw-alias-state-error-primary, #e5484d)" };
 

@@ -4,6 +4,7 @@
  * reads what the route hands over and answers with positions, never with text.
  */
 import { FAST_CALL_ID, FAST_ITEMS, LINE_GAP, byteGap, progressLines, renderFastView, symbolKey } from '../../core/agy-fast-view.js';
+import { computeWaterFillBudgets } from './output-filter.js';
 
 const SLICE_LINES = 200;
 const EXCERPT_BYTES = 8192;
@@ -95,7 +96,7 @@ function simpleExport(lines) {
 	}
 }
 
-function lineExcerpt(text, focus, literal, groupSize) {
+function lineExcerpt(text, focus, literal, groupSize, waterBudget) {
 	// Bound parsing even for adversarially long lines or huge tool results.
 	if (text.length > 512_000) return;
 	const lines = text.split('\n', 4097);
@@ -118,10 +119,13 @@ function lineExcerpt(text, focus, literal, groupSize) {
 	}
 	for (let i = 0; i < lines.length / 2; i++) edges.push(i, lines.length - 1 - i);
 	const keep = new Set();
-	// Independent per-call shares are stable across ACP deltas and replay. Spare
-	// space is deliberately not consumed by sparse references. Never drop hits.
+	// Water-filling redistributes unused budget from tiny siblings in the same
+	// step without ever shrinking below the equal share or dropping hits.
+	const share = typeof waterBudget === 'number' && waterBudget > 0
+		? Math.max(waterBudget, Math.floor(16384 / groupSize))
+		: Math.floor(16384 / groupSize);
 	const target = groupSize > 1 && hits.length
-		? Math.min(Math.floor(16384 / groupSize), 3072 + 512 * hits.length) : EXCERPT_BYTES;
+		? Math.min(share, 3072 + 512 * hits.length, EXCERPT_BYTES) : EXCERPT_BYTES;
 	let left = target - Buffer.byteLength(LINE_GAP);
 	const nearby = new Set();
 	if (!literal) for (const i of hits) {
@@ -280,11 +284,11 @@ function policyFor(call, { calls, names, focus, parallel, searches }) {
 	return { ordinary: Boolean(parallel), literal, context, learned, groupSize: parallel || Math.min(calls.length, FAST_ITEMS) };
 }
 
-function viewOf(text, focus, { ordinary, literal, context, groupSize, progress }) {
+function viewOf(text, focus, { ordinary, literal, context, groupSize, progress }, waterBudget) {
 	if (Buffer.byteLength(text) <= EXCERPT_BYTES) return;
 	if (progress) return progressView(text, progress);
 	if (context) return contextExcerpt(text, context);
-	const selected = lineExcerpt(text, focus, literal, groupSize);
+	const selected = lineExcerpt(text, focus, literal, groupSize, waterBudget);
 	if (ordinary && !selected?.matched) return;
 	return selected ? selected.view : bytesView(text);
 }
@@ -301,13 +305,17 @@ export function fastViews({ ask, names, calls, results, prior }) {
 	if (!focus) return [];
 	const parallel = parallelReads(calls, names);
 	const searches = parallel && names.includes('grep') ? priorSearch(prior) : undefined;
+	const waterBudgets = results.length > 1
+		? computeWaterFillBudgets(results.map(r => Buffer.byteLength(r.text)), 16384, 1024)
+		: null;
 	const views = [];
-	for (const { id, text, unchanged } of results) {
+	for (let idx = 0; idx < results.length; idx++) {
+		const { id, text, unchanged } = results[idx];
 		if (text.includes(HOST_PRUNED)) continue;
 		const size = Buffer.byteLength(text);
 		if (unchanged === true && size >= 2048 && size <= 65536) { views.push({ id, op: 'unchanged' }); continue; }
 		const policy = policyFor(calls.find(call => call.id === id) ?? {}, { calls, names, focus, parallel, searches });
-		const view = policy && viewOf(text, policy.learned ? new Set([...focus, ...policy.learned]) : focus, policy);
+		const view = policy && viewOf(text, policy.learned ? new Set([...focus, ...policy.learned]) : focus, policy, waterBudgets?.[idx]);
 		if (view) views.push({ id, ...view });
 	}
 	return views;
