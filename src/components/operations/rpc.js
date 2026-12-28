@@ -21,10 +21,10 @@ async function change(series, fast, endpoint, payload) {
 }
 
 /** Owner-only routes. They exist only while the web services do. */
-export function registerOperationsRpc(ctx, series, fast) {
+export function registerOperationsRpc(ctx, series, fast, powershell) {
   ctx.inject(['connection', 'connection.authentication'], (web) => {
     const connection = web.get('connection');
-    for (const endpoint of ['status', 'metrics', 'fast']) {
+    for (const endpoint of ['status', 'metrics', 'fast', 'powershell']) {
       const method = `${OPERATIONS_RPC_PREFIX}${endpoint}`;
       web.effect(() => connection.fetch.register({
         path: `/api/${method}`,
@@ -43,7 +43,17 @@ export function registerOperationsRpc(ctx, series, fast) {
             result = failure('gateway/bad-request', `expected method ${method}`);
           } else {
             try {
-              result = { ok: true, value: { ...await change(series, fast, endpoint, body.payload), fast: fast.status() } };
+              if (endpoint === 'powershell') {
+                const save = only(body.payload, ['enabled']) && typeof body.payload.enabled === 'boolean';
+                if (!save && !only(body.payload, [])) result = failure('operations/bad-request', 'Invalid PowerShell request.');
+                else if (!powershell) result = failure('operations/unsupported', 'Windows only.');
+                else {
+                  if (save) await powershell.setEnabled(body.payload.enabled);
+                  result = { ok: true, value: await powershell.status(request.signal) };
+                }
+              } else {
+                result = { ok: true, value: { ...await change(series, fast, endpoint, body.payload), fast: fast.status(), windows: Boolean(powershell) } };
+              }
             } catch (error) {
               result = error?.code?.startsWith?.('operations/')
                 ? failure(error.code, error.message)

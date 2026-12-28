@@ -28,6 +28,7 @@
 | mobile-ui | UI mobile, celular, touch, drawer, gestos, compressão nativa, apagar sessão, transferência de arquivos, download nativo | [runtime.js](src/components/mobile/runtime.js) | [mobile-host.test.mjs](test/mobile-host.test.mjs) |
 | stt-ditado | microfone, ditado, STT, transcrição ao vivo, API key de voz, Spig STT | [stt-client.js](src/client/stt-client.js) | [stt-client.test.mjs](test/stt-client.test.mjs) e [design](docs/STT-DESIGN.md) |
 | operations | SPIG Ops, eficiência opcional, spigOpsEfficiencyV1, métricas locais de eficiência | [service.js](src/components/operations/service.js) | [ops-efficiency-port.test.mjs](test/ops-efficiency-port.test.mjs) |
+| operations-pwsh | SPIG Ops, PowerShell 7, proteção de pwsh no Windows, Microsoft Store | [powershell.js](src/components/operations/powershell.js) | [ops-powershell.test.mjs](test/ops-powershell.test.mjs) |
 | build-bundle | build, bundle browser, lib/client.js, paridade, factories | [build.mjs](scripts/build.mjs) | [bundle-parity-contract.test.mjs](test/bundle-parity-contract.test.mjs) |
 | gates-validacao | check, test, pre-commit, hook, release, strict integration | [strict-integration.mjs](scripts/strict-integration.mjs) | [check.mjs](scripts/check.mjs) |
 | worktree-limpeza | worktree, node_modules, junction, symlink, remoção segura | [safe-worktree-remove.mjs](scripts/safe-worktree-remove.mjs) | [safe-worktree-remove.test.mjs](test/safe-worktree-remove.test.mjs) |
@@ -433,7 +434,7 @@ Provas: `test/stt-host.test.mjs`, `test/stt-client.test.mjs`.
 
 ### 10.2 SPIG Ops — `src/components/operations/`
 
-Eficiência opcional, desligada por padrão. Nenhum provedor depende dele. É dono das métricas locais de uso e do Fast Mode do Antigravity; ponte, permissões, transporte e limites continuam em Subscriptions.
+Eficiência e proteção opcional do PowerShell no Windows, desligadas por padrão. Nenhum provedor depende dele. É dono das métricas locais de uso e do Fast Mode do Antigravity; ponte, permissões, transporte e limites continuam em Subscriptions.
 
 | Arquivo | Exports | Função |
 |---|---|---|
@@ -444,10 +445,13 @@ Eficiência opcional, desligada por padrão. Nenhum provedor depende dele. É do
 | `src/components/operations/lock.js` | `withFileLock`, `replaceFile` | Trava entre processos, com retomada quando o dono morreu, e troca atômica de arquivo. |
 | `src/components/operations/fast-mode.js` | `FastMode` | Interruptor do Fast Mode em `operations-efficiency.json`; herda a escolha antiga até haver uma nova. |
 | `src/components/operations/agy-fast.js` | `fastOffer`, `fastViews` | Política pura do Fast Mode: o que anunciar e quais posições manter. |
-| `src/components/operations/rpc.js` | `registerOperationsRpc` | `status`, `metrics` (`pause`, `resume`, `clear`, `forget-legacy`) e `fast`, só para o dono. |
-| `src/client/operations-client.js` | `createOperationsClient` | Aba SPIG Ops (PT/EN): Fast Mode e métricas dos quatro provedores. |
+| `src/components/operations/powershell.js` | `PowerShell` | Windows: lê `shell.program`, verifica a versão pelo executor do DSH, registra `spig_pwsh_status` (só consulta) e protege apenas `pwsh` com `tools.guard` quando solicitado. Sem dependência do plugin externo. |
+| `src/components/operations/rpc.js` | `registerOperationsRpc` | `status`, `metrics` (`pause`, `resume`, `clear`, `forget-legacy`), `fast` e `powershell` (`{}` verifica, `{enabled: boolean}` salva e verifica), só para o dono. |
+| `src/client/operations-client.js` | `createOperationsClient` | Aba SPIG Ops (PT/EN): Fast Mode, cartão PowerShell no Windows e métricas dos quatro provedores. |
 
-Provas: `test/ops-efficiency-port.test.mjs`, `test/ops-efficiency-series.test.mjs`, `test/ops-efficiency-client.test.mjs`, `test/ops-fast-mode.test.mjs`, `test/ops-agy-continuity.test.mjs`, `test/universal-removal.test.mjs`.
+PowerShell: o controle vale para as janelas que usam o mesmo `DSH_HOME` com SPIG Ops ativo. O bloqueio impede o despacho do comando do agente em versões anteriores à 7 ou não verificadas. A consulta de versão é fixa, feita pelo executor, e não depende de liberar a ferramenta. A Microsoft Store exige a confirmação do usuário no PC do DSH. Reinicie o DSH após instalar: o executor guarda o caminho em memória. Não muda `pwshPath` nem desativa outra proteção. Para migrar, confirme a versão e a proteção ativa no SPIG Ops antes de desativar `dsh-win-pwsh7` em Plugins.
+
+Provas: `test/ops-powershell.test.mjs`, `test/ops-powershell-dsh.test.mjs`, `test/ops-efficiency-port.test.mjs`, `test/ops-efficiency-series.test.mjs`, `test/ops-efficiency-client.test.mjs`, `test/ops-fast-mode.test.mjs`, `test/ops-agy-continuity.test.mjs`, `test/universal-removal.test.mjs`.
 
 ## 11. Core — `src/core/`
 
@@ -511,7 +515,7 @@ Provas: `test/ops-efficiency-port.test.mjs`, `test/ops-efficiency-series.test.mj
 | Archive | 29 métodos `spig-archive.*` (owner) | `archive-trash.json`, `archive-safe.json`, `archive-favorites.json`, `archive-settings.json` (purge executa deleção física quando suportado) |
 | General | `POST /api/spig-general.get/update` | `general-configs.json` |
 | STT | `POST /api/spig-stt.get/setKey/update/ticket/transcribe` (owner) | `stt.json`; chaves no cofre `credentials` do DSH |
-| SPIG Ops | `POST /api/spig-operations.status/metrics/fast` (owner) | `operations-efficiency-metrics.json`, `operations-efficiency.json` |
+| SPIG Ops | `POST /api/spig-operations.status/metrics/fast/powershell` (owner) | `operations-efficiency-metrics.json`, `operations-efficiency.json`, `operations-powershell.json` |
 | Compaction | `POST /api/spig-compaction.get/set/notices` (só `set` owner) | `compaction-selector.json` (legados migrados 1×) |
 | Mobile | `POST /api/mobile-nav.session.delete` (Fetch autenticado, streaming até 1 MiB); `/api/dsha/files/{prepare,resolve,release}` (POST) e `/content` (GET/HEAD) | Manifestos em `.dsha-file-transfers/` sob a raiz do `sessionPersistence`; deleção move logs para `.sessions-trash` (`*.trash`) |
 

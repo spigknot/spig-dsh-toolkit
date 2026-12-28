@@ -19,6 +19,19 @@ function createOperationsClient(require) {
       fastNone: "Last message: the tools in use do not support Fast Mode, so nothing changed.",
       fastInvalid: "The setting is damaged, so Fast Mode is off. Choose again to fix it.",
       fastNewer: "The setting was written by a newer version. This one will not change it.",
+      psTitle: "PowerShell 7 · Windows", psGuard: "Require PowerShell 7 or later", psOn: "On", psOff: "Off",
+      psAbout: "Block pwsh commands if DSH uses an older version or cannot verify it. Switching this off does not uninstall PowerShell.",
+      psUsing: "DSH uses PowerShell", psUnknown: "Could not verify which PowerShell DSH uses.",
+      psProtected: "Protection active.", psBlocked: "Protection active: pwsh commands are blocked.",
+      psUnavailable: "The DSH guard is unavailable. SPIG Ops cannot block commands.",
+      psExternal: "The separate dsh-win-pwsh7 plugin is active. Its protection stays on even if you switch this one off.",
+      psCheck: "Check again", psChecking: "Checking PowerShell…", psError: "Could not retrieve the current status. Check again.",
+      psSaveError: "Could not confirm whether the change was saved. Check again before changing it.",
+      psLast: "Last known status:", psDiagnosis: "Check again. If PowerShell is already installed, restart DSH and check the executor path.",
+      psStore: "Open Microsoft Store", psWeb: "Store website",
+      psInstall: "On the Windows PC running DSH, select Install in the Store. Restart DSH and check again. If it still uses an older version, check pwshPath.",
+      psInvalid: "Unreadable preference. Protection defaults to on until you choose again.",
+      psReadOnly: "This preference is unavailable or from a newer version. It cannot be changed here.",
       title: "Local usage metrics (30 days)",
       about: "Daily totals (UTC) of successful calls, stored on this computer without prompts, model names or ids. Tasks differ, so this is neither a bill nor a savings estimate.",
       shared: "Pause and clear apply to all providers and to every DSH window of this user.",
@@ -52,6 +65,19 @@ function createOperationsClient(require) {
       fastNone: "Última mensagem: as ferramentas em uso não permitem o Fast Mode, então nada mudou.",
       fastInvalid: "A preferência está danificada, então o Fast Mode está desligado. Escolha de novo para corrigir.",
       fastNewer: "A preferência é de uma versão mais nova. Esta não vai alterá-la.",
+      psTitle: "PowerShell 7 · Windows", psGuard: "Exigir PowerShell 7 ou superior", psOn: "Ligado", psOff: "Desligado",
+      psAbout: "Bloqueia comandos pwsh se o DSH usar uma versão anterior ou não conseguir verificá-la. Desligar não desinstala o PowerShell.",
+      psUsing: "O DSH usa o PowerShell", psUnknown: "Não foi possível verificar qual PowerShell o DSH usa.",
+      psProtected: "Proteção ativa.", psBlocked: "Proteção ativa: comandos pwsh bloqueados.",
+      psUnavailable: "A proteção do DSH está indisponível. O SPIG Ops não consegue bloquear comandos.",
+      psExternal: "O plugin separado dsh-win-pwsh7 está ativo. A proteção dele continua mesmo se você desligar esta opção.",
+      psCheck: "Verificar novamente", psChecking: "Verificando o PowerShell…", psError: "Não foi possível consultar o estado atual. Verifique novamente.",
+      psSaveError: "Não foi possível confirmar se a mudança foi salva. Verifique novamente antes de alterar a proteção.",
+      psLast: "Último estado conhecido:", psDiagnosis: "Tente verificar novamente. Se o PowerShell já estiver instalado, reinicie o DSH e confira o caminho do executor.",
+      psStore: "Abrir Microsoft Store", psWeb: "Site da loja",
+      psInstall: "No PC com Windows que executa o DSH, escolha Instalar na loja. Reinicie o DSH e verifique novamente. Se a versão continuar antiga, confira o caminho pwshPath.",
+      psInvalid: "Preferência inválida. A proteção fica ligada até você escolher de novo.",
+      psReadOnly: "Preferência indisponível ou de uma versão mais nova. Não é possível alterá-la aqui.",
       title: "Métricas locais de uso (30 dias)",
       about: "Totais diários (UTC) das chamadas concluídas, guardados neste computador sem prompts, nomes de modelo ou identificadores. As tarefas variam: isto não é fatura nem estimativa de economia.",
       shared: "Pausar e limpar valem para todos os provedores e para todas as janelas do DSH deste usuário.",
@@ -105,6 +131,19 @@ function createOperationsClient(require) {
 
   function OperationsSettingsPage({ connection, t }) {
     const [state, setState] = React.useState(null);
+    const [ps, setPS] = React.useState(null);
+    const [checking, setChecking] = React.useState(false);
+    const [psError, setPSError] = React.useState(null);
+    const checkPowerShell = async (payload = {}) => {
+      setChecking(true);
+      try {
+        const result = await connection.rpc.call("/api", "spig-operations.powershell", payload);
+        if (!result?.ok || !result.value) throw new Error("powershell");
+        setPS(result.value);
+        setPSError(null);
+      } catch { setPSError("enabled" in payload ? "psSaveError" : "psError"); }
+      finally { setChecking(false); }
+    };
     const [busy, setBusy] = React.useState(false);
     const [failed, setFailed] = React.useState(false);
     const [asking, setAsking] = React.useState(null);
@@ -119,6 +158,7 @@ function createOperationsClient(require) {
         if (!result?.ok) throw new Error(endpoint);
         setState(result.value);
         setFailed(false);
+        if (!state && result.value.windows) void checkPowerShell();
       } catch {
         setFailed(true);
       }
@@ -144,6 +184,33 @@ function createOperationsClient(require) {
       : button(t(id), () => setAsking(id), { disabled: id === "clear" && state.problem === "newer" });
     const act = (action) => call("metrics", { action });
 
+    const psReadOnly = ps?.problem === "newer" || ps?.problem === "unavailable";
+    const psDisabled = checking || !!psError || psReadOnly || (!ps?.available && !ps?.enabled);
+    const psNeedsInstall = ps && !checking && !psError && !ps.compatible;
+    const psCard = state?.windows && h("section", { style: card, "aria-label": t("psTitle") },
+      h("h3", { style: { margin: 0, fontSize: "14px", fontWeight: 600 } }, t("psTitle")),
+      checking && h("p", { role: "status", style: muted }, t("psChecking")),
+      !checking && psError && h("p", { role: "alert", style: alert }, t(psError)),
+      !checking && ps && h("div", { role: "status" },
+          psError && `${t("psLast")} `,
+          ps.version ? `${psError ? "PowerShell" : t("psUsing")} ${ps.version}.` : t("psUnknown"),
+          !psError && ps.guarding && h("strong", { style: ps.compatible ? undefined : alert }, " ", t(ps.compatible ? "psProtected" : "psBlocked")),
+          ps.path && h("div", { style: { ...muted, overflowWrap: "anywhere" } }, ps.path)),
+      ps && h("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "6px" } },
+        h("span", null, t("psGuard")),
+        h("button", { type: "button", role: "switch", "aria-checked": ps.enabled, "aria-label": t("psGuard"),
+          disabled: psDisabled, onClick: () => checkPowerShell({ enabled: !ps.enabled }),
+          style: { ...buttonStyle(ps.enabled), cursor: psDisabled ? "default" : "pointer", opacity: psDisabled ? 0.65 : 1 } }, t(ps.enabled ? "psOn" : "psOff"))),
+      ps && h("p", { style: muted }, t("psAbout")),
+      ps && !ps.available && h("p", { role: "alert", style: alert }, t("psUnavailable")),
+      ps?.problem && h("p", { role: "alert", style: alert }, t(psReadOnly ? "psReadOnly" : "psInvalid")),
+      ps?.external && h("p", { style: muted }, t("psExternal")),
+      psNeedsInstall && h("p", { style: muted }, t(ps.version ? "psInstall" : "psDiagnosis")),
+      h("div", { style: { display: "flex", alignItems: "center", flexWrap: "wrap", gap: "8px" } },
+        h("button", { type: "button", disabled: checking, onClick: () => checkPowerShell(), style: buttonStyle(false) }, t("psCheck")),
+        psNeedsInstall && ps.version && h("a", { href: "ms-windows-store://pdp/?ProductId=9MZ1SNWT0N5D", style: buttonStyle(false) }, t("psStore")),
+        h("a", { href: "https://apps.microsoft.com/detail/9MZ1SNWT0N5D", target: "_blank", rel: "noopener noreferrer", style: { color: "inherit" } }, t("psWeb"))));
+
     const agy = provider === "antigravity";
     const since = new Date(Date.now() - (Number(period) - 1) * 86400000).toISOString().slice(0, 10);
     const days = (state?.days ?? []).filter((d) => d.provider === provider && d.date >= since && (!agy || transport === "all" || d.transport === transport));
@@ -163,6 +230,7 @@ function createOperationsClient(require) {
         h("p", { style: muted }, t("fastNeeds")),
         state.fast.problem && h("p", { role: "alert", style: alert }, t(state.fast.problem === "newer" ? "fastNewer" : "fastInvalid")),
         state.fast.enabled && h("p", { role: "status", style: { ...muted, color: "inherit" } }, t(EFFECTS[state.fast.effect] ?? "fastPending"))),
+      psCard,
       state && h("section", { style: card },
         h("h3", { style: { margin: 0, fontSize: "14px", fontWeight: 600 } }, t("title")),
         h("p", { style: muted }, t("about")),

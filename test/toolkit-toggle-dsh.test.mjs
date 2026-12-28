@@ -96,6 +96,7 @@ if (executable) {
       ['spig-operations.status', 'ok', 403],
       ['spig-operations.metrics', 'operations/bad-request', 403],
       ['spig-operations.fast', 'operations/bad-request', 403],
+      ['spig-operations.powershell', process.platform === 'win32' ? 'ok' : 'operations/unsupported', 403],
       ['spig-archive.capabilities', 'ok', 'archive/forbidden'],
       ['spig-compaction.set', 'compaction/bad-request', 'compaction/forbidden'],
       ['spig-subagent.get', 'ok', 'spig-subagent/forbidden'],

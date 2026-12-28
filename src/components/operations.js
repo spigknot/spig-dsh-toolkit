@@ -1,15 +1,17 @@
+import { dirname, join } from 'node:path';
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths';
 import { EFFICIENCY_SERVICE, createEfficiencyService } from './operations/service.js';
 import { FastMode } from './operations/fast-mode.js';
 import { EfficiencySeries } from './operations/series.js';
 import { registerOperationsRpc } from './operations/rpc.js';
+import { PowerShell } from './operations/powershell.js';
 
 /**
- * SPIG Ops: optional efficiency, never access. Off by default.
+ * SPIG Ops: optional efficiency and Windows shell policy. Off by default.
  *
  * The root injects nothing, so the service exists as soon as `apply` returns,
  * also on a Host without a web server. Only the owner routes wait for the web
- * services. No model, session event, tool or provider is touched here.
+ * services. The optional pwsh guard never changes access to a model.
  *
  * Files live under DSH_HOME like the rest of the Toolkit. DSH_PROFILE_DIR only
  * reaches the shells DSH starts, so it cannot name a location for the Host.
@@ -38,7 +40,9 @@ export const operationsComponent = {
       });
       const { service, close } = createEfficiencyService({ record: series.record, ...fast });
       ctx.reflect.provide(EFFICIENCY_SERVICE, service);
-      registerOperationsRpc(ctx, series, fast);
+      const powershell = process.platform === 'win32'
+        ? new PowerShell(ctx, join(dirname(fast.filePath), 'operations-powershell.json')) : null;
+      registerOperationsRpc(ctx, series, fast, powershell);
       return () => { close(); return series.close(); };
     },
   },

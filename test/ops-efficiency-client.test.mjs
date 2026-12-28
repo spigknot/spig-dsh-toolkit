@@ -8,19 +8,24 @@ const row = (provider, extra) => ({ date: today, provider, fast: false, transpor
 const status = extra => ({ paused: false, clearedAt: null, days: [], storageError: false, problem: null, legacyCopy: false, fast: { enabled: false, problem: null, effect: null }, ...extra });
 
 /** Mounts the real page with a tiny hook runtime; `t` returns the key or a language. */
-async function page(first, { language } = {}) {
-  const states = [], calls = []; let i, effects, locales, tab, reply = first;
+async function page(first, { language, powershell } = {}) {
+  const states = [], calls = []; let i, effects, locales, tab, reply = first, ps = powershell;
   const React = { Fragment: 'fragment', createElement: (tag, props, ...children) => ({ tag, props: props ?? {}, children: children.flat(9).filter(c => c || c === 0) }),
     useState(init) { const n = i++; if (!(n in states)) states[n] = init; return [states[n], v => { states[n] = v; }]; }, useEffect(fn) { if (effects) effects.push(fn); } };
   const plugin = new Function(`${source}\nreturn createOperationsClient;`)()(() => React);
-  const connection = { rpc: { call: async (_base, method, payload) => { calls.push([method, payload]); if (reply instanceof Error) throw reply; return { ok: true, value: reply }; } } };
+  const connection = { rpc: { call: async (_base, method, payload) => {
+    calls.push([method, payload]);
+    const value = method === 'spig-operations.powershell' ? ps : reply;
+    if (value instanceof Error) throw value;
+    return { ok: true, value };
+  } } };
   plugin.apply({ effect: fn => fn(), get: () => connection, locale: { register: (_ns, all) => { locales = all; }, bind: () => key => (language ? locales[language][key] ?? `MISSING ${key}` : key) } }, { registerSettingsTab(x) { tab = x; } });
   const draw = () => { i = 0; return tab.component(tab.inject()); };
   effects = []; draw(); const mount = effects; effects = undefined; mount[0](); await new Promise(setImmediate);
   const nodes = (n = draw()) => (typeof n === 'object' ? [n, ...n.children.flatMap(c => nodes(c))] : []);
   const text = n => (typeof n === 'object' ? n.children.map(text).join('') : String(n));
   const button = label => nodes().find(n => n.tag === 'button' && text(n) === label);
-  return { calls, locales, tab, nodes, text: () => text(draw()), button, set: r => { reply = r; },
+  return { calls, locales, tab, nodes, text: () => text(draw()), button, set: r => { reply = r; }, setPS: r => { ps = r; },
     click: async label => { button(label).props.onClick(); await new Promise(setImmediate); },
     rows: () => Object.fromEntries(nodes().filter(n => n.tag === 'tr').map(n => n.children.map(text)).map(([k, ...v]) => [k, v])) };
 }
@@ -42,6 +47,60 @@ test('the tab loads once and shows each provider apart from the others', async (
   await p.click('Muse');
   assert.ok(p.text().includes('empty'));
   assert.equal(p.calls.length, 1, 'filters do not ask the Host again');
+});
+
+test('Windows shows the actual PowerShell, an independent guard switch and a Store link, never an automatic install', async () => {
+  const powershell = { version: '5.1.0', path: 'C:\\Windows\\powershell.exe', compatible: false, enabled: false, available: true, guarding: false, external: true };
+  const p = await page(status({ windows: true }), { powershell });
+  assert.deepEqual(p.calls, [['spig-operations.status', {}], ['spig-operations.powershell', {}]]);
+  assert.ok(p.text().includes('5.1.0') && p.text().includes(powershell.path) && p.text().includes('psExternal'));
+  const links = p.nodes().filter(n => n.tag === 'a').map(n => n.props.href);
+  assert.ok(links.includes('https://apps.microsoft.com/detail/9MZ1SNWT0N5D'));
+  assert.ok(links.includes('ms-windows-store://pdp/?ProductId=9MZ1SNWT0N5D'));
+  const toggle = () => p.nodes().find(n => n.props.role === 'switch' && n.props['aria-label'] === 'psGuard');
+  assert.equal(toggle().props['aria-checked'], false);
+  p.setPS({ ...powershell, enabled: true, guarding: true });
+  toggle().props.onClick(); await new Promise(setImmediate);
+  assert.deepEqual(p.calls.at(-1), ['spig-operations.powershell', { enabled: true }]);
+  assert.ok(toggle().props['aria-checked'] && p.text().includes('psBlocked'));
+  p.setPS({ ...powershell, enabled: true, guarding: true, compatible: true, version: '7.6.11', external: false });
+  await p.click('psCheck');
+  assert.deepEqual(p.calls.at(-1), ['spig-operations.powershell', {}]);
+  assert.ok(p.text().includes('7.6.11') && p.text().includes('psProtected') && !p.text().includes('psExternal'));
+  assert.ok(p.button('fastOff'), 'its own replies never replace Fast Mode or metrics');
+  p.setPS(new Error('offline'));
+  await p.click('psCheck');
+  assert.ok(p.text().includes('psError') && !p.text().includes('psProtected') && p.button('psCheck'));
+  assert.equal((await page(status({ windows: false }))).button('psCheck'), undefined);
+});
+
+test('the Windows card distinguishes a failed save from a failed lookup and flags stale readings', async () => {
+  const powershell = { version: '7.6.11', compatible: true, enabled: true, available: true, guarding: true, external: true };
+  const p = await page(status({ windows: true }), { powershell });
+  p.setPS(new Error('lost reply'));
+  await p.click('psOn');
+  assert.deepEqual(p.calls.at(-1), ['spig-operations.powershell', { enabled: false }]);
+  assert.ok(p.text().includes('psSaveError') && p.text().includes('psLast') && p.text().includes('7.6.11'));
+  assert.ok(!p.text().includes('psProtected') && p.button('psOn').props.disabled);
+  p.setPS({ ...powershell, enabled: false, guarding: false });
+  await p.click('psCheck');
+  assert.ok(!p.text().includes('psSaveError') && !p.button('psOff').props.disabled);
+});
+
+test('unknown is not an old version: offer diagnosis, not reinstall advice, in Portuguese and English', async () => {
+  for (const language of ['pt-BR', 'en']) {
+    for (const problem of [null, 'invalid', 'newer', 'unavailable']) {
+      const powershell = { version: null, compatible: false, enabled: false, available: false, guarding: false, problem, external: true };
+      const p = await page(status({ windows: true }), { language, powershell });
+      const strings = p.locales[language];
+      const toggle = p.nodes().find(n => n.props['aria-label'] === strings.psGuard);
+      assert.ok(toggle.props.disabled && toggle.props.style.cursor !== 'pointer');
+      assert.ok(p.text().includes(strings.psUnknown) && p.text().includes(strings.psUnavailable));
+      assert.ok(!p.text().includes(strings.psInstall) && p.text().includes(strings.psExternal));
+      assert.doesNotMatch(p.text(), /MISSING/u);
+      if (language === 'pt-BR') assert.match(p.text(), /Não foi possível verificar/u);
+    }
+  }
 });
 
 test('destructive actions ask first and can be cancelled', async () => {
