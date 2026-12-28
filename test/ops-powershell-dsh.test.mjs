@@ -48,9 +48,24 @@ if (executable) {
       t.diagnostic(`DSH executor: ${result.version}, guard: ${deny() ?? 'allow'}`);
       await shell.dispose();
       assert.match(deny(), /unverified/u);
+      // Desktop uses the sandbox executor. Agentless probes get the deployment
+      // default, NOT the current session's permission mode or its workspace grants.
+      const { LocalSandboxProvider } = requireDsh('@deepseek-ai/dsh-sandbox-local');
+      const { SandboxPwshExecutor } = requireDsh('@deepseek-ai/dsh-pwsh-sandbox');
+      await ctx.plugin(LocalSandboxProvider).await();
+      const policy = Object.freeze({ mode: 'workspace-write', workspaceRoot: dir });
+      ctx.reflect.provide('sandboxPolicy', { defaultMode: policy.mode, resolve: () => policy });
+      const sandbox = ctx.plugin(SandboxPwshExecutor, { cwd: dir });
+      await sandbox.await();
+      const confined = await service.status(exec.signal);
+      assert.equal(confined.version, result.version, 'version check must work without a Windows write grant');
+      assert.equal(ctx.shell.resolve({ command: 'echo user' }).sandboxPolicy.mode, 'workspace-write');
+      assert.equal(deny() === undefined, result.compatible);
+      t.diagnostic(`Sandbox executor: ${confined.version}, guard: ${deny() ?? 'allow'}`);
+      await sandbox.dispose();
       const legacy = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
       if (existsSync(legacy)) {
-        const older = ctx.plugin(PwshLocalExecutor, { pwshPath: legacy });
+        const older = ctx.plugin(SandboxPwshExecutor, { pwshPath: legacy, cwd: dir });
         await older.await();
         await prepare();
         assert.match(deny(), /5\.1\./u);

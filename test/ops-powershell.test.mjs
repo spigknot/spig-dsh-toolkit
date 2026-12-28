@@ -97,6 +97,19 @@ test('Windows protection is opt-in, persists and rejects a changed or unverifiab
   assert.equal(guards.size, 0);
 });
 
+test('a version probe never requests workspace write access or changes the default for user commands', async t => {
+  const { rpc, shell, calls, check } = await setup(t);
+  for (const mode of ['workspace-write', 'read-only', 'danger-full-access']) {
+    const policy = Object.freeze({ mode, workspaceRoot: 'C:\\workspace', additionalWritableRoots: ['D:\\scratch'] });
+    shell.resolve = input => Object.freeze({ ...input, sandboxPolicy: input.sandboxPolicy ?? policy });
+    const status = (await rpc('powershell', { enabled: true })).value;
+    assert.deepEqual(calls.at(-1).sandboxPolicy, { mode: 'read-only', workspaceRoot: policy.workspaceRoot });
+    assert.equal(shell.resolve({ command: 'echo user' }).sandboxPolicy, policy);
+    assert.equal(status.version, '7.6.11');
+    assert.equal(check(), undefined);
+  }
+});
+
 test('the read-only agent diagnostic agrees with the owner and reports the optional standalone guard', async t => {
   const { tools, host, ops, rpc, shell } = await setup(t);
   assert.deepEqual([...tools.keys()], ['spig_pwsh_status']);

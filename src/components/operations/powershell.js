@@ -108,7 +108,12 @@ export class PowerShell {
       if (key) {
         const spec = shell.resolve({ command: '[string]$PSVersionTable.PSVersion',
           timeoutMs: 5000, onExpiry: 'kill', stdoutMaxBytes: 512, signal });
-        const result = await (await shell.execute(spec)).result();
+        // The probe runs without a session. The Windows sandbox's default
+        // workspace-write policy can fail while granting write access, before
+        // PowerShell even starts. Narrow only this fixed query, never user calls.
+        const root = spec.sandboxPolicy?.workspaceRoot;
+        const probe = root ? { ...spec, sandboxPolicy: { mode: 'read-only', workspaceRoot: root } } : spec;
+        const result = await (await shell.execute(probe)).result();
         const text = result.stdout.text.trim();
         if (key === identity(this.ctx).key && !result.timedOut && !result.aborted && !result.stdout.truncated && result.exitCode === 0 &&
             !result.sandbox?.denied && !result.sandbox?.runnerFailed &&
