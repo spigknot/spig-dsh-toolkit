@@ -1,6 +1,8 @@
 /** Fast Mode split: SPIG Ops picks positions, the Antigravity route owns text, calls and permissions. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -221,6 +223,21 @@ test('the switch: off by default, follows the choice saved before, then only its
   assert.equal(a.status().problem, 'newer');
   await assert.rejects(a.setEnabled(false), { code: 'operations/read-only' });
   assert.equal(readFileSync(filePath, 'utf8'), '{"version":2,"agyFast":true}');
+});
+
+test('the switch keeps its last value while its file cannot be read', async t => {
+  const dir = temp(t), filePath = join(dir, 'settings.json');
+  const mode = new FastMode({ filePath, legacyPath: join(dir, 'none.json') });
+  await mode.setEnabled(true);
+  assert.equal(mode.fastEnabled(), true);
+  const real = fs.readFileSync;
+  const mock = t.mock.method(fs, 'readFileSync', (file, ...rest) => { if (file === filePath) throw Object.assign(new Error('busy'), { code: 'EBUSY', errno: -4082, syscall: 'open' }); return real(file, ...rest); });
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual([mode.status().enabled, mode.status().problem], [true, null]);
+    await assert.rejects(mode.setEnabled(false), { code: 'operations/unavailable' }, 'it could be a newer file');
+  } finally { mock.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(mode.fastEnabled(), true);
 });
 
 test('the switch reports what the tools in use allow', () => {

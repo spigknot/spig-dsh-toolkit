@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -126,6 +128,65 @@ test('processes writing at once lose nothing', async t => {
     await s.close();`)));
   assert.equal(requests(await f.open().status()), 100);
   assert.deepEqual(readdirSync(join(f.dir, 'plugins')), ['series.json'], 'no lock or temporary file is left');
+});
+
+/** Reads of `path` fail as Windows does while another process replaces the file. */
+function refuseReads(t, path) {
+  const real = fs.readFileSync;
+  const mock = t.mock.method(fs, 'readFileSync', (file, ...rest) => {
+    if (file === path) throw Object.assign(new Error('busy'), { code: 'EBUSY', errno: -4082, syscall: 'open' });
+    return real(file, ...rest);
+  });
+  syncBuiltinESMExports();
+  return () => { mock.mock.restore(); syncBuiltinESMExports(); };
+}
+
+test('a file that cannot be read for a moment is not taken for a damaged one', async t => {
+  const f = await lab(t), series = await f.collecting();
+  series.record(HTTP); await series.status();
+  const idle = f.open();
+  const allow = refuseReads(t, f.filePath);
+  assert.equal((await idle.status()).storageError, true);
+  assert.equal(series.record(HTTP), true);
+  const status = await series.status();
+  assert.deepEqual([status.problem, status.paused, status.storageError], [null, false, true]);
+  assert.equal(series.record(HTTP), true);
+  const late = f.open();
+  allow();
+  assert.equal((await idle.status()).storageError, false, 'the warning goes away without a new sample');
+  assert.equal(requests(await series.status()), 3, 'nothing collected meanwhile is lost');
+  assert.equal(late.record(HTTP), true, 'a window opened at that moment recovers by itself');
+  assert.equal(requests(await late.status()), 4);
+});
+
+test('the old totals are not skipped when their file is busy during the only copy', async t => {
+  const f = await lab(t);
+  writeFileSync(f.legacyPath, JSON.stringify({ paused: false, days: [{ date: '2026-12-24', provider: 'codex', transport: 'http', fast: false, requests: 5 }] }));
+  const allow = refuseReads(t, f.legacyPath);
+  await f.open().start();
+  assert.equal(existsSync(f.filePath), false);
+  allow();
+  const series = f.open(); await series.start();
+  assert.equal(requests(await series.status()), 5);
+});
+
+test('a series without an older file to copy works', async t => {
+  const f = await lab(t), series = new EfficiencySeries({ filePath: f.filePath, now: () => NOON });
+  await series.start(); await series.setPaused(false);
+  series.record(HTTP);
+  assert.equal(requests(await series.status()), 1);
+});
+
+test('closing keeps trying while another window holds the lock', async t => {
+  const f = await lab(t), series = await f.collecting();
+  let closing;
+  await withFileLock(`${f.filePath}.lock`, async () => {
+    series.record(HTTP);
+    closing = series.close();
+    await new Promise(resolve => setTimeout(resolve, 4600));
+  });
+  await closing;
+  assert.equal(requests(await f.open().status()), 1);
 });
 
 test('a process that dies holding the lock does not block the next one', async t => {

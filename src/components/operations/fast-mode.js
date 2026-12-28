@@ -1,6 +1,6 @@
 import { fastOffer, fastViews } from './agy-fast.js';
 import { replaceFile } from './lock.js';
-import { SeriesError, readJson } from './series.js';
+import { SeriesError, readJson, refused } from './series.js';
 
 const VERSION = 1;
 
@@ -14,6 +14,8 @@ const VERSION = 1;
  */
 export class FastMode {
   #effect = null;
+  /** Used while the system refuses to read a file someone is replacing. */
+  #last = { enabled: false, problem: null };
 
   constructor({ filePath, legacyPath }) {
     this.filePath = filePath;
@@ -21,16 +23,25 @@ export class FastMode {
   }
 
   #read() {
+    try { return (this.#last = this.#load()); } catch { return this.#last; }
+  }
+
+  /** Throws when the system refuses the read. */
+  #load() {
     try {
       const doc = readJson(this.filePath);
       if (doc?.version === VERSION && typeof doc.agyFast === 'boolean') return { enabled: doc.agyFast, problem: null };
       return { enabled: false, problem: Number.isSafeInteger(doc?.version) && doc.version > VERSION ? 'newer' : 'invalid' };
     } catch (error) {
+      if (refused(error)) throw error;
       if (error?.code !== 'ENOENT') return { enabled: false, problem: 'invalid' };
     }
     try {
       return { enabled: readJson(this.legacyPath).providers.antigravity.agyFastMode === true, problem: null };
-    } catch { return { enabled: false, problem: null }; }
+    } catch (error) {
+      if (refused(error)) throw error;
+      return { enabled: false, problem: null };
+    }
   }
 
   /** `effect`: what the last offered catalog allowed, null before the first one. */
@@ -41,7 +52,7 @@ export class FastMode {
   async setEnabled(enabled) {
     try {
       await replaceFile(this.filePath, () => {
-        if (this.#read().problem === 'newer') throw new SeriesError('operations/read-only', 'The settings file cannot be changed by this version.');
+        if (this.#load().problem === 'newer') throw new SeriesError('operations/read-only', 'The settings file cannot be changed by this version.');
         return JSON.stringify({ version: VERSION, agyFast: enabled });
       });
     } catch (error) {

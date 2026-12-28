@@ -22,6 +22,12 @@ export function readJson(path) {
 }
 
 /**
+ * Whether the system refused the read, which says nothing about the content.
+ * Windows does so for a moment while another process replaces the file.
+ */
+export const refused = (error) => typeof error?.errno === 'number' && error.code !== 'ENOENT';
+
+/**
  * Daily efficiency totals shared by every DSH process of this home.
  *
  * Samples wait in memory and are added to the file under an interprocess lock,
@@ -48,7 +54,11 @@ export class EfficiencySeries {
     this.legacyPath = legacyPath;
     this.now = now;
     this.onWarn = onWarn;
-    this.#load();
+    try { this.#load(); } catch {
+      // Paused for now; the first sample reads it again.
+      this.#state = { generation: 0, paused: true, clearedAt: null, legacyDays: [], days: [] };
+      this.#readAt = 0;
+    }
     if (this.#broken) this.onWarn('SPIG Ops metrics could not be read; collection stays paused and the file is kept.');
   }
 
@@ -60,23 +70,30 @@ export class EfficiencySeries {
       if (typeof old.paused === 'boolean' && Array.isArray(old.days)) {
         return { ...state, paused: old.paused, legacyDays: readDays(old.days, this.now()) };
       }
-    } catch { /* Absent or unreadable: nothing to copy, stay paused. */ }
+    } catch (error) {
+      // It is copied only once, so a refused read must not count as "nothing there".
+      if (refused(error)) throw error;
+    }
     return state;
   }
 
+  /** Reads the file. Throws, changing nothing, when the system refuses the read. */
   #load() {
+    let doc, missing = false, broken;
+    try { doc = readJson(this.filePath); } catch (error) {
+      if (refused(error)) throw error;
+      missing = error?.code === 'ENOENT';
+      broken = missing ? undefined : 'invalid';
+    }
+    const initial = missing ? this.#initial() : undefined;
     this.#readAt = this.now();
-    this.#broken = undefined;
-    let doc;
-    try {
-      doc = readJson(this.filePath);
+    this.#broken = broken;
+    if (initial) return (this.#state = initial);
+    if (!broken) {
       if (record(doc) && integer(doc.version) && doc.version > VERSION) this.#broken = 'newer';
       else if (!record(doc) || doc.version !== VERSION || !integer(doc.generation) || typeof doc.paused !== 'boolean'
         || !(doc.clearedAt === null || typeof doc.clearedAt === 'string')
         || !Array.isArray(doc.legacyDays) || !Array.isArray(doc.days)) this.#broken = 'invalid';
-    } catch (error) {
-      if (error?.code === 'ENOENT') return (this.#state = this.#initial());
-      this.#broken = 'invalid';
     }
     this.#state = this.#broken
       ? { generation: 0, paused: true, clearedAt: null, legacyDays: [], days: [] }
@@ -107,10 +124,13 @@ export class EfficiencySeries {
 
   async status() {
     await this.#run(() => this.#drain());
-    if (!this.#storageError) this.#load();
+    let storageError = this.#storageError;
+    if (!storageError) {
+      try { this.#load(); } catch { storageError = true; }
+    }
     const { paused, clearedAt, legacyDays, days } = this.#state;
     return {
-      paused, clearedAt, days: [...legacyDays, ...days], storageError: this.#storageError,
+      paused, clearedAt, days: [...legacyDays, ...days], storageError,
       problem: this.#broken ?? null, legacyCopy: existsSync(this.legacyPath ?? ''),
     };
   }
@@ -133,9 +153,12 @@ export class EfficiencySeries {
     return this.status();
   }
 
+  /** Samples still in memory would be lost, so a busy file gets a few more attempts. */
   close() {
     this.#closed = true;
-    return this.#run(() => this.#drain());
+    return this.#run(async () => {
+      for (let attempt = 0; attempt < 3 && this.#pending.size > 0; attempt += 1) await this.#drain();
+    });
   }
 
   async #control(update, replaceInvalid = false) {
