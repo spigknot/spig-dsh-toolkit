@@ -378,3 +378,103 @@ test('only large successful shortcut results are excerpted; exact UTF-8 accounti
 	assert.equal(fastMode.projectFastResults(messages, undefined).messages, messages);
 	assert.deepEqual(fastMode.projectFastResults([result], bridge).messages, [result], 'a bare id is not proof of an authorized call');
 });
+
+test('subagent agent-message prompts drive symbol focus, respect full-output opt-outs, and survive runtime-context notices', t => {
+	const bridge = enable(t);
+	const relay = text => ({ role: 'user', source: { kind: 'agent-message', form: 'relay' }, content: [{ type: 'text', text }] });
+	const notice = kind => ({ role: 'user', source: { kind }, content: [{ type: 'text', text: '<system-reminder>ctx</system-reminder>' }] });
+	const calls = ['a.ts', 'b.ts'].map(file_path => ({ type: 'tool-call', ...invoke(bridge, 'read', { file_path }).calls[0] }));
+	const raw = 'filler line\n'.repeat(900) + 'export function resolveSubagentToken() {\n  return 42;\n}\n' + 'other line\n'.repeat(900);
+	const msgs = [
+		relay('Inspect resolveSubagentToken in a.ts and b.ts'),
+		notice('runtime-context'),
+		{ role: 'assistant', content: calls },
+		...calls.map(c => ({ role: 'tool', toolCallId: c.id, content: raw })),
+		notice('time-context'),
+	];
+	const projected = fastMode.projectFastResults(msgs, bridge, 3);
+	assert.ok(projected.fastSavedBytes > 10000);
+	assert.equal(projected.optimizations, 2);
+	assert.ok(projected.messages[0].content.includes('return 42;'));
+	assert.ok(projected.messages[1].content.includes('return 42;'));
+	// Opt-out in agent-message must preserve full output.
+	assert.equal(fastMode.projectFastResults([relay('Show the full content of resolveSubagentToken'), ...msgs.slice(1)], bridge, 3).fastSavedBytes, 0);
+	// priorSearch skips benign runtime-context / time-context notices between grep and parallel reads.
+	const search = { type: 'tool-call', ...invoke(bridge, 'grep', { pattern: 'resolveSubagentToken', path: 'a.ts' }).calls[0] };
+	const chained = [
+		relay('Investigate the controller'),
+		{ role: 'assistant', content: [search] },
+		{ role: 'tool', toolCallId: search.id, content: 'Line 10: export function resolveSubagentToken() {' },
+		notice('runtime-context'),
+		notice('time-context'),
+		{ role: 'assistant', content: calls },
+		...calls.map(c => ({ role: 'tool', toolCallId: c.id, content: raw })),
+	];
+	assert.ok(fastMode.projectFastResults(chained, bridge, 6).fastSavedBytes > 5000);
+	// fastModeForRequest treats a new agent-message turn as a chain boundary.
+	setFastMode(false);
+	assert.equal(cli.fastModeForRequest({ messages: [msgs[2], msgs[3], relay('new delegated turn')] }), false);
+});
+
+test('ACP delta tracks multi-file and multi-turn rereads, ignores runtime-context, invalidates on mutation/compaction, and prevents chaining', t => {
+	const bridge = { ...enable(t), names: ['read', 'edit', 'write', 'apply_patch'] };
+	const notice = { role: 'user', source: { kind: 'runtime-context' }, content: [{ type: 'text', text: '<system-reminder>cwd</system-reminder>' }] };
+	const mkRead = (file_path, text) => {
+		const [call] = invoke(bridge, 'read', { file_path }).calls;
+		return { call: { type: 'tool-call', ...call }, tool: { role: 'tool', toolCallId: call.id, content: text } };
+	};
+	const mkCall = (name, args, out = 'ok') => {
+		const [call] = invoke(bridge, name, args).calls;
+		return { call: { type: 'tool-call', ...call }, tool: { role: 'tool', toolCallId: call.id, content: out } };
+	};
+	const bodyA = 'alpha-line '.repeat(400);
+	const bodyB = 'beta-line '.repeat(400);
+	const bodyC = 'gamma-line '.repeat(400);
+
+	// Turn 1: parallel reads of A and B with trailing runtime-context.
+	const rA1 = mkRead('a.ts', bodyA);
+	const rB1 = mkRead('b.ts', bodyB);
+	const m1 = [ask('Check files'), { role: 'assistant', content: [rA1.call, rB1.call] }, rA1.tool, rB1.tool, notice];
+	const d1 = fastMode.projectFastAcpDelta(m1, bridge, 2);
+	assert.equal(d1.rereads, undefined);
+	assert.ok(d1.receipt?.files?.['a.ts'] && d1.receipt?.files?.['b.ts']);
+	assert.equal(fastMode.receiptDelivered(`[id=${rA1.call.id}]\n${bodyA}\n[id=${rB1.call.id}]\n${bodyB}`, d1.receipt, d1.messages), true);
+	assert.equal(fastMode.receiptDelivered(`[id=${rA1.call.id}]\n${bodyA}`, d1.receipt, d1.messages), false);
+
+	// Turn 2: intervening read of C keeps A and B receipts alive.
+	const rC1 = mkRead('c.ts', bodyC);
+	const m2 = [...m1, { role: 'assistant', content: [rC1.call] }, rC1.tool, notice];
+	const d2 = fastMode.projectFastAcpDelta(m2, bridge, 6, d1.receipt);
+	assert.equal(d2.rereads, undefined);
+	assert.ok(d2.receipt?.files?.['a.ts'] && d2.receipt?.files?.['b.ts'] && d2.receipt?.files?.['c.ts']);
+
+	// Turn 3: edit A invalidates ONLY A; B and C stay eligible.
+	const eA = mkCall('edit', { file_path: 'a.ts', old_string: 'x', new_string: 'y' });
+	const m3 = [...m2, { role: 'assistant', content: [eA.call] }, eA.tool];
+	const d3 = fastMode.projectFastAcpDelta(m3, bridge, 9, d2.receipt);
+	assert.equal(d3.receipt?.files?.['a.ts'], undefined);
+	assert.ok(d3.receipt?.files?.['b.ts'] && d3.receipt?.files?.['c.ts']);
+	assert.equal(fastMode.receiptDelivered('Tool result: ok', d3.receipt, d3.messages), true);
+
+	// Turn 4: parallel reread of A (invalidated), B (unchanged), C (unchanged).
+	const rA2 = mkRead('a.ts', bodyA);
+	const rB2 = mkRead('b.ts', bodyB);
+	const rC2 = mkRead('c.ts', bodyC);
+	const m4 = [...m3, { role: 'assistant', content: [rA2.call, rB2.call, rC2.call] }, rA2.tool, rB2.tool, rC2.tool, notice];
+	const d4 = fastMode.projectFastAcpDelta(m4, bridge, 11, d3.receipt);
+	assert.equal(d4.rereads, 2);
+	assert.equal(d4.optimizations, 2);
+	assert.equal(d4.messages[0].content, bodyA);
+	assert.ok(d4.messages[1].content.includes(`unchanged since ${rB1.call.id}`));
+	assert.ok(d4.messages[2].content.includes(`unchanged since ${rC1.call.id}`));
+	// B and C receipts were consumed (no chaining), while A got a fresh receipt.
+	assert.ok(d4.receipt?.files?.['a.ts']);
+	assert.equal(d4.receipt?.files?.['b.ts'], undefined);
+	assert.equal(d4.receipt?.files?.['c.ts'], undefined);
+
+	// Turn 5: apply_patch clears all remaining receipts.
+	const patch = mkCall('apply_patch', { input: '*** Begin Patch\n*** End Patch' });
+	const m5 = [...m4, { role: 'assistant', content: [patch.call] }, patch.tool];
+	const d5 = fastMode.projectFastAcpDelta(m5, bridge, 16, d4.receipt);
+	assert.equal(d5.receipt, undefined);
+});

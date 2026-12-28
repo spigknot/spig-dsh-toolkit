@@ -198,7 +198,7 @@ export function fastModeForRequest({ messages, purpose, fastMode }) {
 	if (Array.isArray(messages)) {
 		for (let i = messages.length - 1; i >= 0; i--) {
 			const m = messages[i];
-			if (m?.role === 'user' && (m.source?.kind ?? 'user') === 'user') break;
+			if (m?.role === 'user' && ((m.source?.kind ?? 'user') === 'user' || m.source?.kind === 'agent-message')) break;
 			if (m?.role !== 'assistant') continue;
 			const id = Array.isArray(m.content) && m.content.find(b => b?.type === 'tool-call')?.id;
 			if (typeof id === 'string' && /^agy_(?:tc|fast_(?:call|read|grep|context_\d{1,2}_[0-9a-f]{16}))_[0-9a-f]{12}$/u.test(id)) return id.startsWith('agy_fast_');

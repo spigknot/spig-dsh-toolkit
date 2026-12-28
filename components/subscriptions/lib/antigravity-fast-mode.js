@@ -110,7 +110,8 @@ function textOf(content) {
 	return typeof content === 'string' ? content : Array.isArray(content) && content.length === 1 && content[0]?.type === 'text' ? content[0].text : undefined;
 }
 const withText = (message, text) => ({ ...message, content: typeof message.content === 'string' ? text : [{ ...message.content[0], text }] });
-const isUser = m => m?.role === 'user' && (m.source?.kind ?? 'user') === 'user';
+const isUser = m => m?.role === 'user' && ((m.source?.kind ?? 'user') === 'user' || m.source?.kind === 'agent-message');
+const isContextNotice = m => m?.role === 'user' && (m.source?.kind === 'runtime-context' || m.source?.kind === 'time-context');
 const callsOf = m => (m?.role === 'assistant' && Array.isArray(m.content) ? m.content.filter(b => b?.type === 'tool-call') : undefined);
 function askOf(message) {
 	const content = message?.content;
@@ -121,6 +122,7 @@ function askOf(message) {
 function stepBefore(messages, index) {
 	const results = new Map();
 	let i = index - 1;
+	while (isContextNotice(messages[i])) i--;
 	for (; messages[i]?.role === 'tool'; i--) {
 		const { toolCallId: id, content, isError } = messages[i];
 		const text = textOf(content);
@@ -135,7 +137,7 @@ function stepBefore(messages, index) {
  * Shortens the copy of tool results that goes on the wire; the messages are not
  * changed. In an ACP delta (`from` > 0) the assistant call before it was already
  * sent and serves as evidence only.
- * @param repeated ID of a result the caller proved to be an exact repeat.
+ * @param repeated ID (or `currentId -> previousId` map) of results the caller proved to be exact repeats.
  * @returns `newSavedBytes` counts only results this request sends for the first
  *   time, because a route that resends the history shortens the old ones again.
  */
@@ -145,17 +147,19 @@ export function projectFastResults(messages, bridge, from = 0, repeated) {
 	const projected = [...selected];
 	const fresh = messages.findLastIndex(m => m?.role === 'assistant');
 	const totals = { fastSavedBytes: 0, newSavedBytes: 0, optimizations: 0 };
+	const repeatRef = (id, index) => (repeated instanceof Map ? repeated.get(id) : id === repeated ? callsOf(messages[index - 3])?.[0]?.id : undefined);
 	let person = from ? messages.findLast((m, i) => i < from && isUser(m)) : undefined;
 	let step;
 	const flush = () => {
 		if (!step?.results.size) return;
 		const results = [...step.results.values()];
 		const views = ask('fastViews', { ask: askOf(person), names: bridge.names, calls: step.calls, prior: step.calls.length > 1 ? stepBefore(messages, step.index) : undefined,
-			results: results.map(({ id, text }) => ({ id, text, ...(id === repeated ? { unchanged: true } : {}) })) });
+			results: results.map(({ id, index, text }) => ({ id, text, ...(repeatRef(id, index) ? { unchanged: true } : {}) })) });
 		if (!Array.isArray(views)) return;
 		for (const { id, index, text } of results) {
 			const view = views.find(v => v?.id === id);
-			const short = view?.op === 'unchanged' && id === repeated ? repeatNote(messages, index) : renderFastView(text, view);
+			const prevId = view?.op === 'unchanged' ? repeatRef(id, index) : undefined;
+			const short = prevId ? repeatNote(prevId) : renderFastView(text, view);
 			if (short === undefined) continue;
 			const saved = Buffer.byteLength(text) - Buffer.byteLength(short);
 			if (saved <= 0) continue;
@@ -179,40 +183,153 @@ export function projectFastResults(messages, bridge, from = 0, repeated) {
 	return { messages: projected, ...totals };
 }
 
-function repeatNote(messages, index) {
-	const previous = callsOf(messages[index - 3])?.[0]?.id;
-	return previous && `[Fast Mode: read unchanged since ${previous}. Use read with offset/limit for exact lines.]`;
+const UNCHANGED_PREFIX = '[Fast Mode: read unchanged since ';
+const HOST_PRUNED = '[... tool result middle pruned ...]';
+const MAX_RECEIPTS = 32;
+const MAX_RECEIPT_TURNS = 12;
+const MUTATING_FILE_TOOLS = new Set(['edit', 'write']);
+
+function repeatNote(previous) {
+	return previous && `${UNCHANGED_PREFIX}${previous}. Use read with offset/limit for exact lines.]`;
+}
+
+function hasEarlierReadCall(messages, from, callId) {
+	for (let i = from - 1; i >= 0; i--) {
+		const calls = callsOf(messages[i]);
+		if (calls?.some(c => c.id === callId && c.name === 'read')) return true;
+	}
+	return false;
+}
+
+function collectMutations(messages, from) {
+	const mutatedPaths = new Set();
+	for (let i = Math.max(0, from - 1); i < messages.length; i++) {
+		const m = messages[i];
+		if (i >= from && m?.source?.kind === 'compact-checkpoint') return { clearAll: true, mutatedPaths };
+		const calls = callsOf(m);
+		if (!calls) continue;
+		for (const call of calls) {
+			if (call.name === 'apply_patch') return { clearAll: true, mutatedPaths };
+			if (!MUTATING_FILE_TOOLS.has(call.name)) continue;
+			let args;
+			try { args = JSON.parse(call.arguments); } catch { args = undefined; }
+			if (string(args?.file_path)) mutatedPaths.add(args.file_path);
+			else return { clearAll: true, mutatedPaths };
+		}
+	}
+	return { clearAll: false, mutatedPaths };
+}
+
+function deltaReads(messages, from, names) {
+	if (!names.includes('read')) return [];
+	const reads = [];
+	const seenIds = new Set();
+	let calls = callsOf(messages[from - 1]);
+	for (let index = from; index < messages.length; index++) {
+		const message = messages[index];
+		if (isUser(message)) { calls = undefined; continue; }
+		const nextCalls = callsOf(message);
+		if (nextCalls) { calls = nextCalls; continue; }
+		if (message?.role !== 'tool' || message.isError || !calls || seenIds.has(message.toolCallId)) continue;
+		const call = calls.find(c => c.id === message.toolCallId);
+		if (!call || call.name !== 'read' || !FAST_CALL_ID.test(call.id)) continue;
+		seenIds.add(call.id);
+		let args;
+		try { args = JSON.parse(call.arguments); } catch { continue; }
+		const text = textOf(message.content);
+		if (!objectWith(args, ['file_path']) || !string(args.file_path) || typeof text !== 'string' || !text.isWellFormed() || text.includes(HOST_PRUNED)) continue;
+		reads.push({
+			id: call.id,
+			index,
+			file_path: args.file_path,
+			digest: createHash('sha256').update(JSON.stringify([args.file_path, text])).digest('hex'),
+		});
+	}
+	return reads;
 }
 
 /**
- * An ACP delta. Its receipt proves that one unrestricted read was delivered
- * whole, so the very next identical read may be answered with a reference. The
- * caller must drop it on paging, correction, client replacement or failure, and
- * never persist it.
+ * An ACP delta. Its receipt tracks unrestricted reads delivered whole across
+ * files and turns in the same live ACP session so identical rereads may be
+ * answered with a reference (without reference chaining, and invalidated by
+ * mutations, compaction, age or cap). The caller must drop it on paging,
+ * correction, client replacement or failure, and never persist it.
  */
 export function projectFastAcpDelta(messages, bridge, from, previous) {
-	const read = bridge?.fast && from >= 1 && messages.length === from + 1 ? singleRead(messages, from, bridge.names) : undefined;
-	const repeated = read && previous?.digest === read.digest && previous.id !== read.id && callsOf(messages[from - 3])?.[0]?.id === previous.id;
-	const projected = projectFastResults(messages, bridge, from, repeated ? read.id : undefined);
-	if (!read) return projected;
-	if (repeated && projected.optimizations) return { ...projected, rereads: 1 };
-	return { ...projected, receipt: read };
+	if (!bridge?.fast || from < 1) return projectFastResults(messages, bridge, from);
+	const turn = (Number.isInteger(previous?.turn) ? previous.turn : 0) + 1;
+	const { clearAll, mutatedPaths } = collectMutations(messages, from);
+	const files = {};
+	if (!clearAll && previous?.files && typeof previous.files === 'object') {
+		for (const [filePath, entry] of Object.entries(previous.files)) {
+			if (mutatedPaths.has(filePath)) continue;
+			if (!entry || typeof entry.id !== 'string' || typeof entry.digest !== 'string') continue;
+			if (Number.isInteger(entry.at) && turn - entry.at > MAX_RECEIPT_TURNS) continue;
+			if (!hasEarlierReadCall(messages, from, entry.id)) continue;
+			files[filePath] = entry;
+		}
+	}
+	const reads = deltaReads(messages, from, bridge.names);
+	const repeated = new Map();
+	for (const read of reads) {
+		const prev = files[read.file_path];
+		if (prev && prev.digest === read.digest && prev.id !== read.id) {
+			repeated.set(read.id, prev.id);
+		}
+	}
+	const projected = projectFastResults(messages, bridge, from, repeated.size ? repeated : undefined);
+	let rereads = 0;
+	const fresh = {};
+	for (const read of reads) {
+		const original = messages[read.index];
+		const after = projected.messages[read.index - from];
+		if (after !== original) {
+			const afterText = textOf(after?.content);
+			if (repeated.has(read.id) && typeof afterText === 'string' && afterText.startsWith(UNCHANGED_PREFIX)) rereads++;
+			delete files[read.file_path];
+			delete fresh[read.file_path];
+			continue;
+		}
+		if (!clearAll && !mutatedPaths.has(read.file_path)) {
+			delete files[read.file_path];
+			const entry = { digest: read.digest, id: read.id, at: turn };
+			files[read.file_path] = entry;
+			fresh[read.file_path] = entry;
+		}
+	}
+	const keys = Object.keys(files);
+	if (keys.length > MAX_RECEIPTS) {
+		for (const oldest of keys.slice(0, keys.length - MAX_RECEIPTS)) {
+			delete files[oldest];
+			delete fresh[oldest];
+		}
+	}
+	const receipt = Object.keys(files).length ? { turn, files, fresh } : undefined;
+	return {
+		...projected,
+		...(rereads ? { rereads } : {}),
+		...(receipt ? { receipt } : {}),
+	};
 }
 
-function singleRead(messages, from, names) {
-	const calls = callsOf(messages[from - 1]), result = messages[from];
-	const call = calls?.[0];
-	if (calls?.length !== 1 || call.name !== 'read' || !names.includes('read') || !FAST_CALL_ID.test(call.id)) return undefined;
-	if (result?.role !== 'tool' || result.isError || result.toolCallId !== call.id) return undefined;
-	let args;
-	try { args = JSON.parse(call.arguments); } catch { return undefined; }
-	const text = textOf(result.content);
-	if (!objectWith(args, ['file_path']) || !string(args.file_path) || typeof text !== 'string' || !text.isWellFormed()) return undefined;
-	return { digest: createHash('sha256').update(JSON.stringify([args.file_path, text])).digest('hex'), id: call.id };
-}
-
-/** Whether the prompt that was sent carries the whole result the receipt names. */
+/** Whether the prompt that was sent carries every newly-delivered whole result the receipt names. */
 export function receiptDelivered(prompt, receipt, messages) {
+	if (typeof prompt !== 'string' || !receipt || typeof receipt !== 'object') return false;
+	if (receipt.files && typeof receipt.files === 'object') {
+		const entries = Object.values(receipt.fresh ?? {});
+		if (!entries.length) return Object.keys(receipt.files).length > 0;
+		const byId = new Map();
+		for (const m of messages ?? []) {
+			if (m?.role === 'tool' && typeof m.toolCallId === 'string') {
+				const text = textOf(m.content);
+				if (typeof text === 'string') byId.set(m.toolCallId, text);
+			}
+		}
+		return entries.every(entry => {
+			const text = byId.get(entry.id);
+			return Boolean(text) && prompt.includes(entry.id) && prompt.includes(text);
+		});
+	}
 	const text = textOf(messages.at(-1)?.content);
 	return Boolean(text) && prompt.includes(receipt.id) && prompt.includes(text);
 }

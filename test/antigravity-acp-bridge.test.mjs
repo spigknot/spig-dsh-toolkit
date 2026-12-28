@@ -148,6 +148,51 @@ test('Fast Mode: only the very next identical unrestricted read in a live ACP ch
 	assert.ok(f.prompts.at(-1).includes(`${raw}!`), 'a single byte difference invalidates the reference');
 });
 
+test('Fast Mode: live ACP chain tracks parallel and multi-turn rereads across files and runtime-context notices', async t => {
+	setFastMode(true);
+	t.after(() => setFastMode(false));
+	const samples = [];
+	const f = await fixture(t, { onMetrics: s => samples.push(s) });
+	const notice = { role: 'user', source: { kind: 'runtime-context' }, content: [{ type: 'text', text: '<system-reminder>ctx</system-reminder>' }] };
+	const rawA = 'alpha-file\n' + 'data '.repeat(1000) + 'endA';
+	const rawB = 'beta-file\n' + 'info '.repeat(1000) + 'endB';
+	const rawC = 'gamma-file\n' + 'more '.repeat(1000) + 'endC';
+	const contents = { 'a.txt': rawA, 'b.txt': rawB, 'c.txt': rawC };
+	let tag;
+	const block = file => `<${tag}>${JSON.stringify({ name: 'read', arguments: { file_path: file } })}</${tag}>`;
+	const plan = [
+		() => `${block('a.txt')}\n${block('b.txt')}`,
+		() => block('c.txt'),
+		() => `${block('a.txt')}\n${block('b.txt')}`,
+		() => 'done',
+	];
+	let turn = 0;
+	f.setReply(prompt => { tag ??= tagOf(prompt); return plan[turn++](prompt); });
+	const messages = [ask('Compare the three files'), notice];
+	let idsAB;
+	for (let step = 0; step < 4; step++) {
+		const chunks = await collect(f.transport.stream(f.options(messages)));
+		const calls = chunks.filter(c => c.block?.type === 'tool-call').map(c => c.block);
+		if (step === 0) idsAB = calls.map(c => c.id);
+		if (calls.length) {
+			messages.push({ role: 'assistant', content: calls });
+			for (const c of calls) {
+				const { file_path } = JSON.parse(c.arguments);
+				messages.push({ role: 'tool', toolCallId: c.id, content: contents[file_path] });
+			}
+			messages.push(notice);
+		}
+	}
+	assert.equal(f.sessions(), 1);
+	// Final step sent the parallel rereads of a.txt and b.txt after intervening c.txt read.
+	assert.equal(samples.at(-1).rereads, 2);
+	assert.equal(samples.at(-1).optimizations, 2);
+	assert.ok(f.prompts.at(-1).includes(`unchanged since ${idsAB[0]}`));
+	assert.ok(f.prompts.at(-1).includes(`unchanged since ${idsAB[1]}`));
+	assert.ok(!f.prompts.at(-1).includes(rawA));
+	assert.ok(!f.prompts.at(-1).includes(rawB));
+});
+
 test('delegated Fast Mode keeps the header once across 16 incremental steps and over 600 KB of raw results', async t => {
 	const events = [];
 	const samples = [];

@@ -665,7 +665,7 @@ export function createAcpTransport({
                   committedTurns: priorTurns + acpTurnsSent, lastReplayAnswerDigest: createHash('sha256').update(lastRawAnswer.trim()).digest('hex')});
                 await save();
                 committed = true;
-                if (receipt && acpTurnsSent === 1 && !payload.archivePath && callNames.length === 1 && callNames[0] === 'read'
+                if (receipt && acpTurnsSent === 1 && !payload.archivePath
                     && receiptDelivered(payload.text, receipt, messages)) rec.readReceipt = receipt;
                 scheduleIdle(key,rec);
                 // Public-answer backup: call-free text, or (for a mixed
