@@ -91,6 +91,15 @@ export class PowerShell {
     return `SPIG Ops requires PowerShell 7+ for pwsh (executor: ${reading?.version ?? 'unverified'}). Check Settings → SPIG Toolkit → SPIG Ops.`;
   }
 
+  /** Async guard check for other SPIG Ops tools that execute shell commands. */
+  async guardCheck(signal) {
+    if (!preference(this.filePath).enabled) return null;
+    if (!this.#current()) await this.status(signal);
+    const reading = this.#current();
+    if (reading?.compatible) return null;
+    return `SPIG Ops requires PowerShell 7+ for shell commands (executor: ${reading?.version ?? 'unverified'}). Check Settings → SPIG Toolkit → SPIG Ops.`;
+  }
+
   async setEnabled(enabled) {
     if (enabled && !this.#available) throw new SeriesError('operations/unavailable', 'DSH guard unavailable.');
     await replaceFile(this.filePath, () => {

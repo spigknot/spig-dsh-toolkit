@@ -1,0 +1,171 @@
+#!/usr/bin/env node
+/**
+ * Offline DSH session efficiency analyzer (read-only, zero prompts/credentials printed).
+ *
+ * Usage:
+ *   node scripts/analyze-session.mjs <path-to-session.jsonl> [--json]
+ *   node scripts/analyze-session.mjs --dir <sessions-dir> [--limit 5] [--json]
+ */
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
+
+const SHELL_BLOAT_BYTES = 8 * 1024;
+
+export function analyzeSessionJsonl(rawText, label = 'session') {
+	const lines = String(rawText ?? '').split(/\r?\n/u).filter(Boolean);
+	let turns = 0;
+	let inputTokens = 0;
+	let outputTokens = 0;
+	let cacheReadTokens = 0;
+	let cacheWriteTokens = 0;
+	const toolCalls = new Map();
+	const toolResultBytes = new Map();
+	const readCounts = new Map();
+	const lastReadAfterEdit = new Map();
+	let redundantRereads = 0;
+	let shellBloatCount = 0;
+	let shellBloatBytes = 0;
+
+	const pendingToolNames = new Map();
+
+	for (const line of lines) {
+		let ev;
+		try { ev = JSON.parse(line); } catch { continue; }
+		if (!ev || typeof ev !== 'object') continue;
+
+		// Usage records
+		const usage = ev.usage ?? ev.message?.usage ?? ev.data?.usage ?? null;
+		if (usage && typeof usage === 'object') {
+			const inp = Number(usage.inputTokens ?? usage.input_tokens ?? usage.prompt_tokens ?? 0) || 0;
+			const out = Number(usage.outputTokens ?? usage.output_tokens ?? usage.completion_tokens ?? 0) || 0;
+			const cr = Number(usage.cacheReadTokens ?? usage.cache_read_input_tokens ?? usage.cached_tokens ?? 0) || 0;
+			const cw = Number(usage.cacheWriteTokens ?? usage.cache_creation_input_tokens ?? 0) || 0;
+			if (inp > 0 || out > 0 || cr > 0 || cw > 0) {
+				turns += 1;
+				inputTokens += inp;
+				outputTokens += out;
+				cacheReadTokens += cr;
+				cacheWriteTokens += cw;
+			}
+		}
+
+		// Tool call tracking
+		const blocks = Array.isArray(ev.content) ? ev.content : Array.isArray(ev.message?.content) ? ev.message.content : [];
+		for (const b of blocks) {
+			if (!b || typeof b !== 'object') continue;
+			if (b.type === 'tool_use' || b.type === 'tool-call' || b.type === 'function_call') {
+				const name = String(b.name ?? 'unknown');
+				toolCalls.set(name, (toolCalls.get(name) ?? 0) + 1);
+				if (b.id) pendingToolNames.set(b.id, name);
+				const args = b.input ?? b.arguments ?? {};
+				const filePath = typeof args?.file_path === 'string' ? args.file_path : typeof args?.path === 'string' ? args.path : null;
+				if (name === 'read' && filePath) {
+					readCounts.set(filePath, (readCounts.get(filePath) ?? 0) + 1);
+					if (lastReadAfterEdit.get(filePath)) redundantRereads += 1;
+					lastReadAfterEdit.set(filePath, true);
+				} else if ((name === 'edit' || name === 'write' || name === 'apply_patch') && filePath) {
+					lastReadAfterEdit.set(filePath, false);
+				} else if (name === 'apply_patch') {
+					lastReadAfterEdit.clear();
+				}
+			} else if (b.type === 'tool_result' || b.type === 'tool-result') {
+				const name = String(b.name ?? pendingToolNames.get(b.tool_use_id ?? b.callId) ?? 'unknown');
+				const payload = typeof b.content === 'string' ? b.content : JSON.stringify(b.content ?? '');
+				const bytes = Buffer.byteLength(payload, 'utf8');
+				toolResultBytes.set(name, (toolResultBytes.get(name) ?? 0) + bytes);
+				if ((name === 'pwsh' || name === 'bash' || name === 'shell') && bytes >= SHELL_BLOAT_BYTES) {
+					shellBloatCount += 1;
+					shellBloatBytes += bytes;
+				}
+			}
+		}
+	}
+
+	const totalPrompt = inputTokens + cacheReadTokens;
+	const cacheHitRatio = totalPrompt > 0 ? Number((cacheReadTokens / totalPrompt).toFixed(4)) : null;
+	const topTools = [...toolCalls.entries()]
+		.map(([name, count]) => ({ name, count, resultBytes: toolResultBytes.get(name) ?? 0 }))
+		.sort((a, b) => b.resultBytes - a.resultBytes || b.count - a.count)
+		.slice(0, 10);
+
+	const recommendations = [];
+	if (cacheHitRatio !== null && cacheHitRatio < 0.5 && turns >= 4) {
+		recommendations.push('Low cache hit ratio (<50%): check tool-catalog stability, mid-session model switches, or idle pauses >5 min.');
+	}
+	if (redundantRereads >= 3) {
+		recommendations.push(`Detected ${redundantRereads} redundant file rereads: enable SPIG Ops readonly tools (quick_outline, read_slices) or Antigravity Fast Mode.`);
+	}
+	if (shellBloatCount >= 2) {
+		recommendations.push(`Detected ${shellBloatCount} verbose shell outputs (${Math.round(shellBloatBytes / 1024)} KB): SPIG Ops post-execute output filter & run_checks can reduce this.`);
+	}
+
+	return {
+		label,
+		turns,
+		inputTokens,
+		outputTokens,
+		cacheReadTokens,
+		cacheWriteTokens,
+		cacheHitRatio,
+		redundantRereads,
+		shellBloatCount,
+		shellBloatBytes,
+		topTools,
+		recommendations,
+	};
+}
+
+export function formatReport(report) {
+	const lines = [
+		`=== Session Efficiency Report: ${report.label} ===`,
+		`Turns: ${report.turns} | Input: ${report.inputTokens} | Output: ${report.outputTokens} | Cache Read: ${report.cacheReadTokens} | Cache Write: ${report.cacheWriteTokens}`,
+		`Cache Hit Ratio: ${report.cacheHitRatio === null ? 'n/a' : `${(report.cacheHitRatio * 100).toFixed(1)}%`} | Redundant Rereads: ${report.redundantRereads} | Shell Bloat (>=8KB): ${report.shellBloatCount} (${Math.round(report.shellBloatBytes / 1024)} KB)`,
+	];
+	if (report.topTools.length > 0) {
+		lines.push('Top tools (by result bytes):');
+		for (const t of report.topTools) {
+			lines.push(`  - ${t.name}: ${t.count} calls, ${(t.resultBytes / 1024).toFixed(1)} KB`);
+		}
+	}
+	if (report.recommendations.length > 0) {
+		lines.push('Recommendations:');
+		for (const r of report.recommendations) lines.push(`  * ${r}`);
+	}
+	return lines.join('\n');
+}
+
+function main() {
+	const args = process.argv.slice(2);
+	if (args.length === 0 || args.includes('--help') || args.includes('-h')) {
+		console.log('Usage: node scripts/analyze-session.mjs <session.jsonl> [--json] | --dir <dir> [--limit 5] [--json]');
+		process.exit(args.length === 0 ? 2 : 0);
+	}
+	const asJson = args.includes('--json');
+	const dirIdx = args.indexOf('--dir');
+	let targets = [];
+	if (dirIdx >= 0 && args[dirIdx + 1]) {
+		const dir = resolve(args[dirIdx + 1]);
+		const limitIdx = args.indexOf('--limit');
+		const limit = limitIdx >= 0 ? Math.max(1, Number.parseInt(args[limitIdx + 1], 10) || 5) : 5;
+		targets = readdirSync(dir)
+			.filter((f) => f.endsWith('.jsonl'))
+			.map((f) => ({ p: join(dir, f), mtime: statSync(join(dir, f)).mtimeMs }))
+			.sort((a, b) => b.mtime - a.mtime)
+			.slice(0, limit)
+			.map((x) => x.p);
+	} else {
+		const fileArg = args.find((a) => !a.startsWith('-'));
+		if (!fileArg) process.exit(2);
+		targets = [resolve(fileArg)];
+	}
+	const reports = targets.map((p) => analyzeSessionJsonl(readFileSync(p, 'utf8'), basename(p)));
+	if (asJson) {
+		console.log(JSON.stringify(reports.length === 1 ? reports[0] : reports, null, 2));
+	} else {
+		console.log(reports.map(formatReport).join('\n\n'));
+	}
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'))) {
+	main();
+}

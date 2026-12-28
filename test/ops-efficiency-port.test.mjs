@@ -130,7 +130,7 @@ test('no model, session event or sibling code; only the Windows module may touch
     '../operations.js', 'agent-tools.js', 'agy-fast.js', 'batch-search.js', 'edit-hints.js',
     'error-hydrate.js', 'fast-mode.js', 'lock.js', 'outliners.js', 'output-filter.js',
     'path-suggest.js', 'post-execute.js', 'powershell.js', 'read-slices.js', 'rpc.js',
-    'samples.js', 'series.js', 'service.js',
+    'run-checks.js', 'samples.js', 'series.js', 'service.js', 'session-snapshot.js',
   ]);
   const source = files.map(f => readFileSync(join(dir, f), 'utf8')).join('\n');
   const imports = [...source.matchAll(/from '([^']+)'/g)].map(m => m[1]).filter(s => !s.startsWith('node:') && !s.startsWith('./'));
@@ -141,7 +141,8 @@ test('no model, session event or sibling code; only the Windows module may touch
     if (file === 'powershell.js') assert.doesNotMatch(code, /\.get\('(?!shell'|tools'|dsh-win-pwsh7')|node:child_process/);
     else if (file === 'post-execute.js') assert.doesNotMatch(code, /\.get\('(?!sessions'|tokenMeter')|tools\/pre-execute|\.guard\(|node:child_process/);
     else if (file === 'agent-tools.js') assert.doesNotMatch(code, /\.get\('(?!tools'|systemPrompt'|sessions')|tools\/pre-execute|\.guard\(|node:child_process/);
-    else if (file === 'batch-search.js') assert.doesNotMatch(code, /(?:ctx|web)\.get\(|tools\/pre-execute|\.guard\(/);
+    else if (file === 'run-checks.js') assert.doesNotMatch(code, /\.get\('(?!shell'|sessions')|tools\/pre-execute|\.guard\(|node:child_process/);
+    else if (file === 'batch-search.js' || file === 'session-snapshot.js') assert.doesNotMatch(code, /(?:ctx|web)\.get\(|tools\/pre-execute|\.guard\(/);
     else assert.doesNotMatch(code, /(?:ctx|web)\.get\('(?!connection')|tools\/pre-execute|\.guard\(/);
   }
 });

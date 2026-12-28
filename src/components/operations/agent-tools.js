@@ -13,6 +13,7 @@ import { resolveInsideCwd } from './error-hydrate.js';
 import { formatOutline, getFileOutline } from './outliners.js';
 import { executeReadSlices } from './read-slices.js';
 import { executeBatchSearch } from './batch-search.js';
+import { buildWorkspaceSnapshot } from './session-snapshot.js';
 
 const VERSION = 1;
 export const VALID_PROFILES = new Set(['off', 'readonly', 'full']);
@@ -131,11 +132,13 @@ export class AgentTools {
 	#toolsScope = null;
 	#promptScope = null;
 	#extraFullFactories = [];
+	#snapshotCwd = null;
 
-	constructor(ctx, filePath, { extraFullFactories = [] } = {}) {
+	constructor(ctx, filePath, { extraFullFactories = [], snapshotCwd = null } = {}) {
 		this.ctx = ctx;
 		this.filePath = filePath;
 		this.#extraFullFactories = extraFullFactories;
+		this.#snapshotCwd = snapshotCwd;
 		this.#read();
 
 		ctx.inject(['tools'], (scope) => {
@@ -170,39 +173,57 @@ export class AgentTools {
 
 	#sync() {
 		this.#clear();
-		const { profile } = this.#read();
-		if (profile === 'off') return;
+		const { profile, snapshot } = this.#read();
 
-		const toolsSvc = this.#toolsScope?.get?.('tools');
-		if (toolsSvc && typeof toolsSvc.register === 'function') {
-			const defs = createReadonlyToolDefinitions(this.#toolsScope);
-			if (profile === 'full') {
-				for (const factory of this.#extraFullFactories) {
-					const extra = factory(this.#toolsScope);
-					if (extra) defs.push(extra);
+		if (profile !== 'off') {
+			const toolsSvc = this.#toolsScope?.get?.('tools');
+			if (toolsSvc && typeof toolsSvc.register === 'function') {
+				const defs = createReadonlyToolDefinitions(this.#toolsScope);
+				if (profile === 'full') {
+					for (const factory of this.#extraFullFactories) {
+						const extra = factory(this.#toolsScope);
+						if (extra) defs.push(extra);
+					}
 				}
-			}
-			for (const def of defs) {
-				try {
-					const dispose = toolsSvc.register(def);
-					if (typeof dispose === 'function') this.#disposers.push(dispose);
-				} catch {
-					this.ctx.logger?.warn?.(`SPIG Ops: could not register tool ${def.name}.`);
+				for (const def of defs) {
+					try {
+						const dispose = toolsSvc.register(def);
+						if (typeof dispose === 'function') this.#disposers.push(dispose);
+					} catch {
+						this.ctx.logger?.warn?.(`SPIG Ops: could not register tool ${def.name}.`);
+					}
 				}
 			}
 		}
 
 		const promptSvc = this.#promptScope?.get?.('systemPrompt');
 		if (promptSvc && typeof promptSvc.section === 'function') {
-			try {
-				const dispose = promptSvc.section({
-					name: 'spig-ops-efficiency',
-					order: 85,
-					text: COMPACT_EFFICIENCY_RULES,
-				});
-				if (typeof dispose === 'function') this.#disposers.push(dispose);
-			} catch {
-				this.ctx.logger?.warn?.('SPIG Ops: could not register efficiency system prompt section.');
+			if (profile !== 'off') {
+				try {
+					const dispose = promptSvc.section({
+						name: 'spig-ops-efficiency',
+						order: 85,
+						text: COMPACT_EFFICIENCY_RULES,
+					});
+					if (typeof dispose === 'function') this.#disposers.push(dispose);
+				} catch {
+					this.ctx.logger?.warn?.('SPIG Ops: could not register efficiency system prompt section.');
+				}
+			}
+			if (snapshot === true) {
+				const text = buildWorkspaceSnapshot(this.#snapshotCwd ?? process.cwd());
+				if (text) {
+					try {
+						const dispose = promptSvc.section({
+							name: 'spig-ops-workspace-snapshot',
+							order: 95,
+							text,
+						});
+						if (typeof dispose === 'function') this.#disposers.push(dispose);
+					} catch {
+						this.ctx.logger?.warn?.('SPIG Ops: could not register workspace snapshot section.');
+					}
+				}
 			}
 		}
 	}

@@ -455,6 +455,8 @@ Eficiência e proteção opcional do PowerShell no Windows, desligadas por padr�
 | `src/components/operations/read-slices.js` | `executeReadSlices` | Tool nativa `read_slices` com `slices`, `lineRanges` (`path:start-end`) e `symbols` (`path::fn,Class.method`) sob orçamento water-filling. |
 | `src/components/operations/batch-search.js` | `executeBatchSearch` | Tool nativa `batch_search` (até 8 queries: `text`, `regex`, `symbol` def-first, `related`, `fuzzy`, `glob` com `mtime`, `git` read-only hardened). |
 | `src/components/operations/agent-tools.js` | `AgentTools`, `createReadonlyToolDefinitions`, `COMPACT_EFFICIENCY_RULES` | Registro nativo por perfil (`off`/`readonly`/`full`), `isConcurrencySafe`, `systemPrompt.section` estável e persistência em `operations-agent-tools.json`. |
+| `src/components/operations/run-checks.js` | `createRunChecksTool`, `executeRunChecks` | Tool nativa `run_checks` (perfil `full`): executa até 8 verificações concorrentes via serviço `shell` + guarda PS7, `failFast`, filtro ANSI e `error-hydrate`. |
+| `src/components/operations/session-snapshot.js` | `buildWorkspaceSnapshot` | Snapshot compacto e estático (opt-in) do workspace: árvore de topo + `git status`/`log` read-only hardened. |
 | `src/components/operations/rpc.js` | `registerOperationsRpc` | `status`, `metrics` (`pause`, `resume`, `clear`, `forget-legacy`), `fast` e `powershell` (`{}` verifica, `{enabled: boolean}` salva e verifica), só para o dono. |
 | `src/client/operations-client.js` | `createOperationsClient` | Aba SPIG Ops (PT/EN): Fast Mode, cartão PowerShell no Windows e métricas dos quatro provedores. |
 
@@ -504,6 +506,7 @@ Provas: `test/ops-powershell.test.mjs`, `test/ops-powershell-dsh.test.mjs`, `tes
 | `docs/ANTIGRAVITY-RECUPERABILIDADE.md` | Limites, proteção da resposta e critérios de recuperação. Provas: `test/agy-regional-dsh.test.mjs`, `test/compaction-regional-routing.test.mjs`, `test/compaction-recovery-plan-dsh.test.mjs`, `test/thinking-compaction-active-turn.test.mjs`. |
 | `scripts/diagnose-antigravity.mjs` + `scripts/antigravity-live-parity.mjs` | Resumo read-only do journal + fingerprints; `--check-live` → `0` paridade, `1` drift, `2` unknown/inativo. |
 | `scripts/session-handoff.mjs` | Gerador determinístico de handoff de sessão v4 (só stdlib, sem rede/API): trilha de modelos, turnos, tarefa recente orçada, checkpoints, pendências, erros e arquivos citados; `--session/--reports/--out/--tail-turns`. |
+| `scripts/analyze-session.mjs` | `analyzeSessionJsonl`, `formatReport` — analisador offline read-only de logs `.jsonl` de sessão (tokens, cache hit ratio, releituras redundantes e bloat de shell sem imprimir prompts/credenciais). |
 | `scripts/subagent-presets.mjs` (`adaptPreset`) | Regenera/valida `subagent-presets.patch.yml` a partir do `dsh-web-app` instalado (`--check`). |
 | `scripts/verify-release.mjs` (`verifyReleaseTarball`) | Valida tgz: `package.json`, `lib/client.js` e identidade host×client. |
 | `scripts/install-hooks.mjs` | `core.hooksPath=.githooks` (com `GIT_CONFIG_COUNT=0`). |

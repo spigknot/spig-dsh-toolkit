@@ -153,7 +153,7 @@ test('AgentTools: registers readonly tools + systemPrompt section on profile cha
 	assert.equal(registeredSections.get('spig-ops-efficiency')?.text, COMPACT_EFFICIENCY_RULES);
 	assert.equal(agentTools.snapshotEnabled(), true);
 
-	await agentTools.setConfig({ profile: 'off' });
+	await agentTools.setConfig({ profile: 'off', snapshot: false });
 	assert.equal(registeredTools.size, 0);
 	assert.equal(registeredSections.size, 0);
 
