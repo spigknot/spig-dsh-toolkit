@@ -1,5 +1,6 @@
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths';
 import { EFFICIENCY_SERVICE, createEfficiencyService } from './operations/service.js';
+import { FastMode } from './operations/fast-mode.js';
 import { EfficiencySeries } from './operations/series.js';
 import { registerOperationsRpc } from './operations/rpc.js';
 
@@ -31,9 +32,13 @@ export const operationsComponent = {
         onWarn: (message) => ctx.logger?.warn?.(message),
       });
       void series.start();
-      const { service, close } = createEfficiencyService({ record: series.record });
+      const fast = new FastMode({
+        filePath: config.settingsPath ?? dshHomePath('plugins', 'spig-dsh-toolkit', 'operations-efficiency.json'),
+        legacyPath: config.legacySettingsPath ?? dshHomePath('plugins', 'subscriptions', 'provider-settings.json'),
+      });
+      const { service, close } = createEfficiencyService({ record: series.record, ...fast });
       ctx.reflect.provide(EFFICIENCY_SERVICE, service);
-      registerOperationsRpc(ctx, series);
+      registerOperationsRpc(ctx, series, fast);
       return () => { close(); return series.close(); };
     },
   },

@@ -21,7 +21,8 @@ async function temp(t) {
   return dir;
 }
 const plugin = operationsComponent.hostPlugin;
-const paths = dir => ({ statePath: join(dir, 'series.json'), legacyMetricsPath: join(dir, 'legacy.json') });
+const paths = dir => ({ statePath: join(dir, 'series.json'), legacyMetricsPath: join(dir, 'legacy.json'), settingsPath: join(dir, 'settings.json'), legacySettingsPath: join(dir, 'provider-settings.json') });
+const off = service => [service.record({}), service.fastEnabled(), service.fastOffer({ tools: [{ name: 'read' }] }), service.fastViews({})];
 
 test('publishes in a bare Host and a sibling mounted before or after finds it', async t => {
   const config = paths(await temp(t));
@@ -44,7 +45,7 @@ test('publishes in a bare Host and a sibling mounted before or after finds it', 
     await ops.dispose();
     assert.equal(look(), undefined, 'the service leaves with its owner');
     assert.equal(held.live, false, 'a held reference knows it is dead');
-    assert.equal(held.record({}), false);
+    assert.deepEqual(off(held), [false, false, undefined, undefined]);
     const again = mountOps(); await again.await();
     assert.equal(look().live, true);
     assert.notEqual(look(), held);
@@ -91,10 +92,10 @@ test('routes exist only with the web services and only for the owner', async t =
     ctx.reflect.provide('connection.authentication', {});
   } });
   await web.await(); await new Promise(setImmediate);
-  assert.deepEqual([...routes.keys()].sort(), ['metrics', 'status'].map(e => `/api/spig-operations.${e}`));
+  assert.deepEqual([...routes.keys()].sort(), ['fast', 'metrics', 'status'].map(e => `/api/spig-operations.${e}`));
   const call = (endpoint, payload) => routes.get(`/api/spig-operations.${endpoint}`).fetch(new Request('http://x/', { method: 'POST',
     headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: 'r', method: `spig-operations.${endpoint}`, payload }) }));
-  for (const endpoint of ['status', 'metrics']) assert.equal((await call(endpoint, {})).status, 403);
+  for (const endpoint of ['status', 'metrics', 'fast']) assert.equal((await call(endpoint, {})).status, 403);
   peer = browser;
   const status = (await (await call('status', {})).json()).result.value;
   assert.deepEqual([status.paused, status.days, status.problem, status.legacyCopy], [true, [], null, false]);
@@ -104,6 +105,10 @@ test('routes exist only with the web services and only for the owner', async t =
   for (const [action, paused] of [['resume', false], ['pause', true], ['clear', true]]) {
     assert.equal((await (await call('metrics', { action })).json()).result.value.paused, paused);
   }
+  assert.deepEqual(status.fast, { enabled: false, problem: null, effect: null });
+  for (const bad of [{}, { enabled: 'yes' }, { enabled: true, provider: 'codex' }]) assert.equal((await (await call('fast', bad)).json()).result.error.code, 'operations/bad-request');
+  assert.equal((await (await call('fast', { enabled: true })).json()).result.value.fast.enabled, true);
+  assert.equal(host.get(EFFICIENCY_SERVICE).fastEnabled(), true, 'it applies to the next chain at once');
   await ops.dispose();
   assert.equal(routes.size, 0);
   await web.dispose();
@@ -117,9 +122,9 @@ test('the Toolkit Config keeps the operations section', () => {
 test('no model, tool, event or sibling code is reachable from the component', () => {
   const dir = join(ROOT, 'src/components/operations');
   const files = ['../operations.js', ...readdirSync(dir)];
-  assert.deepEqual(files.sort(), ['../operations.js', 'lock.js', 'rpc.js', 'samples.js', 'series.js', 'service.js']);
+  assert.deepEqual(files.sort(), ['../operations.js', 'agy-fast.js', 'fast-mode.js', 'lock.js', 'rpc.js', 'samples.js', 'series.js', 'service.js']);
   const source = files.map(f => readFileSync(join(dir, f), 'utf8')).join('\n');
   const imports = [...source.matchAll(/from '([^']+)'/g)].map(m => m[1]).filter(s => !s.startsWith('node:') && !s.startsWith('./'));
-  assert.deepEqual(imports.sort(), ['../../core/browser-owner.js', '@deepseek-ai/dsh-home-paths']);
+  assert.deepEqual(imports.sort(), ['../../core/agy-fast-view.js', '../../core/browser-owner.js', '@deepseek-ai/dsh-home-paths']);
   assert.doesNotMatch(source, /session\/event|llm|import\(|(?:ctx|web)\.get\('(?!connection')/);
 });

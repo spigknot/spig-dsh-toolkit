@@ -3,7 +3,7 @@ import { mkdir, readFile, rename, unlink, writeFile, realpath, lstat } from 'nod
 import path from 'node:path';
 import { ACP_DENIED_ANSWER, createAcpClient } from './antigravity-acp-client.js';
 import { deliverAcpContext } from './antigravity-context-delivery.js';
-import { projectFastResults, projectFastAcpDelta } from './antigravity-fast-mode.js';
+import { projectFastAcpDelta, projectFastResults, receiptDelivered } from './antigravity-fast-mode.js';
 import { AGY_TEXT_LIMITS, measureAgyText } from './antigravity-budget.js';
 import { beginBudgetOperation, emitAgyBudget, noopBudget, recordAgyPrompt } from './antigravity-budget-metrics.js';
 import { agyBridgeFor, agyRouteFix, agyToolBridge, agyTransport, fastModeForRequest, AGY_PROMPT_TOO_LARGE, AgyCliError, buildPrompt, createAgy, finalPrompt, MAX_AGY_PROMPT_BYTES, runAgy, splitPrompt } from './antigravity-cli-local.js';
@@ -666,7 +666,7 @@ export function createAcpTransport({
                 await save();
                 committed = true;
                 if (receipt && acpTurnsSent === 1 && !payload.archivePath && callNames.length === 1 && callNames[0] === 'read'
-                    && payload.text.includes(receipt.id)) rec.readReceipt = receipt;
+                    && receiptDelivered(payload.text, receipt, messages)) rec.readReceipt = receipt;
                 scheduleIdle(key,rec);
                 // Public-answer backup: call-free text, or (for a mixed
                 // step) only the segment emitted after the last observed

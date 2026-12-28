@@ -9,7 +9,8 @@ import { test } from 'node:test';
 import { dshIntegrationRuntime, runDshIntegrationFile } from '../scripts/strict-integration.mjs';
 import { createCliAdapter, streamCliResult } from '../components/subscriptions/lib/antigravity-cli-adapter.js';
 import { createAcpTransport } from '../components/subscriptions/lib/antigravity-acp-transport.js';
-import { AgyCliError, agyBridgeFor, buildPrompt, createAgy, finalPrompt, setAgyFastMode } from '../components/subscriptions/lib/antigravity-cli-local.js';
+import { AgyCliError, agyBridgeFor, buildPrompt, createAgy, finalPrompt } from '../components/subscriptions/lib/antigravity-cli-local.js';
+import { setFastMode } from './fixtures/fast-mode-service.mjs';
 import { installAgyOverflowRecovery } from '../components/subscriptions/lib/antigravity-cli-recovery.js';
 import { AGY_TEXT_LIMITS } from '../components/subscriptions/lib/antigravity-budget.js';
 import { answerChunks } from '../components/subscriptions/lib/antigravity-tool-bridge.js';
@@ -322,8 +323,8 @@ if (executable) {
 	const options = { skip, timeout: 30_000 };
 
 	test('Fast Mode: a single batch uses two DSH executions, real history stays intact, ACP gets only excerpts', options, async t => {
-		setAgyFastMode(true);
-		t.after(() => setAgyFastMode(false));
+		setFastMode(true);
+		t.after(() => setFastMode(false));
 		const f = await fixture(t);
 		const { defineTool } = dsh('tools');
 		const executed = [];

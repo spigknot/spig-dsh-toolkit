@@ -83,7 +83,6 @@ export function mergeLatestAccounts(draft, latest) {
         ...(latest.agyFix === undefined ? {} : { agyFix: latest.agyFix }),
         ...(latest.agyPromptGuard === undefined ? {} : { agyPromptGuard: latest.agyPromptGuard }),
         ...(latest.agyToolBridge === undefined ? {} : { agyToolBridge: latest.agyToolBridge }),
-        ...(latest.agyFastMode === undefined ? {} : { agyFastMode: latest.agyFastMode }),
         ...(latest.fastAllowed === undefined ? {} : { fastAllowed: latest.fastAllowed }),
         ...(latest.rotationAllowed === undefined ? {} : { rotationAllowed: latest.rotationAllowed }),
         ...(latest.accountOrder === undefined ? {} : { accountOrder: latest.accountOrder }),

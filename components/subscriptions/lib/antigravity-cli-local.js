@@ -18,7 +18,7 @@ import { existsSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { bridgeHeader, bridgeTag, serializeToolsCompact, shouldBridge } from './antigravity-tool-bridge.js';
-import { fastCapabilities, projectFastResults } from './antigravity-fast-mode.js';
+import { fastModeEnabled, offerFastMode, projectFastResults } from './antigravity-fast-mode.js';
 import { ANTIGRAVITY_TIMEOUTS, formatTimeoutDiagnostic } from './antigravity-timeouts.js';
 import { isSwitchSummaryMessages, switchSummaryHint } from './compaction-switch-wire.js';
 import { AGY_TEXT_LIMITS, measureAgyText, utf8Bytes } from './antigravity-budget.js';
@@ -189,11 +189,6 @@ export function agyToolBridge() {
 	return agyBridgeEnabled;
 }
 
-// Preference belongs to Google, not to the model, account, or CLI profile.
-let fastModeEnabled = false;
-export function setAgyFastMode(enabled) { fastModeEnabled = enabled === true; }
-export function agyFastMode() { return fastModeEnabled; }
-
 // A chain of tool calls continues with the same header even if the preference
 // changes meanwhile. The preceding bridge call is durable across ACP reloads;
 // no prompt, session map, or transient agent ID has to be retained.
@@ -210,7 +205,7 @@ export function fastModeForRequest({ messages, purpose, fastMode }) {
 			break;
 		}
 	}
-	return agyFastMode();
+	return fastModeEnabled();
 }
 
 /** Bytes of the last bridge header per session: the recovery reserves them when it compacts. */
@@ -240,8 +235,9 @@ export function agyBridgeFor(options, { enabled = agyBridgeEnabled, catalogMaxBy
 	}
 	const catalog = serializeToolsCompact(tools, catalogMaxBytes === undefined ? undefined : { maxBytes: catalogMaxBytes });
 	const tag = bridgeTag(sessionId, preferredTag);
-	const fast = fastModeForRequest(options) ? fastCapabilities(tools, catalog.names) : undefined;
-	const header = bridgeHeader(tag, catalog, fast, options.agySubagent === true);
+	const offer = fastModeForRequest(options) ? offerFastMode({ sessionId, tools, catalog, delegated: options.agySubagent === true }) : undefined;
+	const fast = offer?.capabilities;
+	const header = bridgeHeader(tag, catalog, offer?.instructions);
 	if (known) bridgeReserves.set(String(sessionId), Buffer.byteLength(`${header}\n\n`, 'utf8'));
 	return { tag, header, names: catalog.names, ...(fast ? { fast } : {}), journal: { tools: catalog.names.length, catalogBytes: catalog.bytes, catalogLevel: catalog.level, overBudget: catalog.overBudget } };
 }
@@ -549,7 +545,7 @@ export function createAgy({ spawn = nodeSpawn, bin = defaultBin(), timeoutMs = A
 			journal.promptBytes = textBytes;
 			if (!guard && !fits) journal.budgetOutcome = 'bypass-configured';
 			if (purpose !== 'compaction' && sessionId !== undefined && sessionId !== null) {
-				const nonSurface = Math.max(0, journal.promptBytes - AGY_PROMPT_OVERHEAD_BYTES - estimateMessageBytes(messages));
+				const nonSurface = Math.max(0, journal.promptBytes - AGY_PROMPT_OVERHEAD_BYTES - estimateMessageBytes(list));
 				promptReserves.set(String(sessionId), nonSurface);
 			}
 			// Measured on the exact text that would go to stdin, before anything

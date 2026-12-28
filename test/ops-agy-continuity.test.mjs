@@ -53,8 +53,8 @@ async function acp(t, text) {
 
 const SCENARIOS = {
   absent: async () => async () => {},
-  mounted: async host => { const f = host.plugin(operationsComponent.hostPlugin, { statePath: join(tmpdir(), 'spig-ops-unwritten.json'), legacyMetricsPath: join(tmpdir(), 'spig-ops-absent.json') }); await f.await(); return () => f.dispose(); },
-  removed: async host => { const f = host.plugin(operationsComponent.hostPlugin, { statePath: join(tmpdir(), 'spig-ops-unwritten.json'), legacyMetricsPath: join(tmpdir(), 'spig-ops-absent.json') }); await f.await(); await f.dispose(); return async () => {}; },
+  mounted: async host => { const f = host.plugin(operationsComponent.hostPlugin, { statePath: join(tmpdir(), 'spig-ops-unwritten.json'), legacyMetricsPath: join(tmpdir(), 'spig-ops-absent.json'), settingsPath: join(tmpdir(), 'spig-ops-absent-settings.json'), legacySettingsPath: join(tmpdir(), 'spig-ops-absent.json') }); await f.await(); return () => f.dispose(); },
+  removed: async host => { const f = host.plugin(operationsComponent.hostPlugin, { statePath: join(tmpdir(), 'spig-ops-unwritten.json'), legacyMetricsPath: join(tmpdir(), 'spig-ops-absent.json'), settingsPath: join(tmpdir(), 'spig-ops-absent-settings.json'), legacySettingsPath: join(tmpdir(), 'spig-ops-absent.json') }); await f.await(); await f.dispose(); return async () => {}; },
   throwing: async host => { host.reflect.provide('spigOpsEfficiencyV1', { version: 1, live: true, record() { throw new Error('x'); } }); return async () => {}; },
 };
 

@@ -349,9 +349,7 @@ const en = {
 	agyToolBridgeLabel: "Run DSH tools (shell, files) through the harness",
 	agyToolBridgeHint: "DSH runs the tools with its own sandbox; agy's tools stay blocked.",
 	agyFastModeLabel: "Fast Mode (Beta)",
-	agyFastModeHint: "Batch searches and reads from your next request. This may reopen the ACP context without losing your conversation. Same model and permissions.",
-	agyFastModeCliHint: "Batch searches and reads and shorten large results from your next request. Same model and permissions.",
-	agyFastModeBridgeHint: "Enable the DSH tool bridge above to use Fast Mode. Your saved preference resumes when the bridge is on.",
+	agyFastMovedHint: "Fast Mode is now in the SPIG Ops tab. It was on and stays paused while SPIG Ops is off.",
 	agyFixLabel: "Avoid empty replies (shell off)",
 	agyFixHint: "The CLI's command executor fails on this host, and with it granted the model can end a turn with an empty reply. This keeps the route shell-free so it answers in text; turning it off gives the CLI every tool.",
 	agyPromptGuardLabel: "Avoid replies to an older topic (long prompts)",
@@ -703,9 +701,7 @@ const zh = {
 	agyToolBridgeLabel: "通过 DSH 运行工具（shell、文件）",
 	agyToolBridgeHint: "DSH 在自己的沙箱中执行工具；agy 自带工具保持禁用。",
 	agyFastModeLabel: "快速模式（Beta）",
-	agyFastModeHint: "从下一次请求起批量搜索和读取。可能会重新建立 ACP 上下文，但不会丢失对话。模型和权限保持不变。",
-	agyFastModeCliHint: "从下一次请求起批量搜索、读取并缩短过长的结果。模型和权限保持不变。",
-	agyFastModeBridgeHint: "请先启用上方的 DSH 工具桥接，快速模式会恢复已保存的设置。",
+	agyFastMovedHint: "快速模式已移至 SPIG Ops 标签页。它之前已开启，在 SPIG Ops 关闭期间保持暂停。",
 	agyFixLabel: "避免空回复（不使用 shell）",
 	agyFixHint: "本机的 CLI 命令执行器会失败；授予该权限后，模型可能以空回复结束本轮。开启后该路由不带 shell，模型以文本回复；关闭则授予 CLI 全部工具。",
 	agyPromptGuardLabel: "避免回复旧话题（长提示）",
@@ -1441,7 +1437,6 @@ function mergeLatestAccounts(draft, latest) {
 		...latest.agyFix === void 0 ? {} : { agyFix: latest.agyFix },
 		...latest.agyPromptGuard === void 0 ? {} : { agyPromptGuard: latest.agyPromptGuard },
 		...latest.agyToolBridge === void 0 ? {} : { agyToolBridge: latest.agyToolBridge },
-		...latest.agyFastMode === void 0 ? {} : { agyFastMode: latest.agyFastMode },
 		...latest.fastAllowed === void 0 ? {} : { fastAllowed: latest.fastAllowed },
 		...latest.rotationAllowed === void 0 ? {} : { rotationAllowed: latest.rotationAllowed },
 		...latest.accountOrder === void 0 ? {} : { accountOrder: latest.accountOrder },
@@ -4348,7 +4343,7 @@ function AgyFixSwitch({ on, busy, disabled = false, onChange, t, labelKey = "agy
 		})]
 	});
 }
-function AntigravityTransportSetting({ status, busy, onTransportChange, fixBusy, onFixChange, guardBusy, onGuardChange, bridgeBusy, onBridgeChange, fastBusy, onFastChange, t }) {
+function AntigravityTransportSetting({ status, busy, onTransportChange, fixBusy, onFixChange, guardBusy, onGuardChange, bridgeBusy, onBridgeChange, t }) {
 	const hintId = (0, react.useId)();
 	const mode = status?.agyTransport ?? "compaction";
 	// The DSH tool bridge works on both transports. While it is on, tool calls
@@ -4364,7 +4359,7 @@ function AntigravityTransportSetting({ status, busy, onTransportChange, fixBusy,
 				children: t("agyTransportLabel")
 			}), (0, react_jsx_runtime.jsxs)("select", {
 				value: mode,
-				disabled: !status || busy || fixBusy || guardBusy || bridgeBusy || fastBusy,
+				disabled: !status || busy || fixBusy || guardBusy || bridgeBusy,
 				"aria-describedby": hintId,
 				onChange: (event) => onTransportChange(event.target.value),
 				children: [(0, react_jsx_runtime.jsx)("option", {
@@ -4387,24 +4382,15 @@ function AntigravityTransportSetting({ status, busy, onTransportChange, fixBusy,
 			})]
 		}), (0, react_jsx_runtime.jsx)(AgyFixSwitch, {
 			on: bridgeOn,
-			busy: !status || busy || bridgeBusy || fastBusy,
+			busy: !status || busy || bridgeBusy,
 			onChange: onBridgeChange,
 			labelKey: "agyToolBridgeLabel",
 			hintKey: "agyToolBridgeHint",
 			t
-		}), (0, react_jsx_runtime.jsx)(AgyFixSwitch, {
-			on: bridgeOn && status?.agyFastMode === true,
-			busy: !status || busy || bridgeBusy || fastBusy,
-			disabled: !bridgeOn,
-			onChange: onFastChange,
-			labelKey: "agyFastModeLabel",
-			hintKey: mode === "acp" ? "agyFastModeHint" : "agyFastModeCliHint",
-			disabledHintKey: "agyFastModeBridgeHint",
-			t
-		}), fastBusy && (0, react_jsx_runtime.jsx)("span", {
-			role: "status",
-			style: styles$5.statusLine,
-			children: t("modelDefaultsSaving")
+		}), status?.agyFastWaiting === true && (0, react_jsx_runtime.jsxs)("div", {
+			role: "note",
+			style: { display: "grid", gap: 2 },
+			children: [(0, react_jsx_runtime.jsx)("span", { style: styles$5.agyFixLabel, children: t("agyFastModeLabel") }), (0, react_jsx_runtime.jsx)("span", { style: styles$5.agyFixHint, children: t("agyFastMovedHint") })]
 		}), mode === "compaction" && !bridgeOn && (0, react_jsx_runtime.jsx)(AgyFixSwitch, {
 			on: status?.agyFix !== false,
 			busy: !status || busy || fixBusy,
@@ -4503,7 +4489,6 @@ function SubscriptionsSection(props) {
 	const [agyTransportBusy, setAgyTransportBusy] = (0, react.useState)(false);
 	const [agyFixBusy, setAgyFixBusy] = (0, react.useState)(false);
 	const [agyBridgeBusy, setAgyBridgeBusy] = (0, react.useState)(false);
-	const [agyFastBusy, setAgyFastBusy] = (0, react.useState)(false);
 	const [agyGuardBusy, setAgyGuardBusy] = (0, react.useState)(false);
 	const [codexRotationBusy, setCodexRotationBusy] = (0, react.useState)(false);
 	const [codexFastBusy, setCodexFastBusy] = (0, react.useState)(false);
@@ -4601,9 +4586,6 @@ function SubscriptionsSection(props) {
 	}, [resetConfirmation]);
 	const resetInflight = (0, react.useRef)(false);
 	const mountedRef = (0, react.useRef)(true);
-	const statusesRef = (0, react.useRef)(statuses);
-	statusesRef.current = statuses;
-	const agyFastSaveLock = (0, react.useRef)(false);
 	const pollersRef = (0, react.useRef)(/* @__PURE__ */ new Map());
 	/** Accounts with a `usage` call in flight; guards the auto-fetch effect against re-entry. */
 	const usageInflightRef = (0, react.useRef)(/* @__PURE__ */ new Set());
@@ -4917,41 +4899,6 @@ function SubscriptionsSection(props) {
 			setProviderError("antigravity", error instanceof Error ? error.message : String(error));
 		} finally {
 			setAgyBridgeBusy(false);
-		}
-	}, [
-		rpc,
-		refresh,
-		setProviderError
-	]);
-	/** Persist the Antigravity Fast Mode switch, then re-read the route status. */
-	const setAgyFastMode = (0, react.useCallback)(async (enabled) => {
-		if (rpc === void 0 || agyFastSaveLock.current) return;
-		const status = statusesRef.current?.antigravity;
-		if (status === void 0 || status.agyToolBridge === false) return;
-		agyFastSaveLock.current = true;
-		setAgyFastBusy(true);
-		setProviderError("antigravity", void 0);
-		try {
-			await callSubscriptionsAuth(rpc, "setAgyFastMode", { value: enabled });
-			if (!mountedRef.current) return;
-			// Keep newer account, bridge and display-name updates from a status reload.
-			setStatuses((prev) => {
-				const current = prev.antigravity;
-				if (current === void 0) return prev;
-				return {
-					...prev,
-					antigravity: {
-						...current,
-						agyFastMode: enabled
-					}
-				};
-			});
-			await refresh();
-		} catch (error) {
-			if (mountedRef.current) setProviderError("antigravity", messageOf(error));
-		} finally {
-			agyFastSaveLock.current = false;
-			if (mountedRef.current) setAgyFastBusy(false);
 		}
 	}, [
 		rpc,
@@ -6207,8 +6154,6 @@ function SubscriptionsSection(props) {
 									onGuardChange: setAgyPromptGuard,
 									bridgeBusy: agyBridgeBusy,
 									onBridgeChange: setAgyToolBridge,
-									fastBusy: agyFastBusy,
-									onFastChange: setAgyFastMode,
 									t
 								}),
 								(rotationAllowed || accounts.length > 1) && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {

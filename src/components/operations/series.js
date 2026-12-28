@@ -1,9 +1,6 @@
-import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdir, open, rename, rm } from 'node:fs/promises';
-import { dirname } from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
-import { withFileLock } from './lock.js';
+import { rm } from 'node:fs/promises';
+import { replaceFile } from './lock.js';
 import { createCacheWatch, mergeDays, readDays, toDay } from './samples.js';
 
 const VERSION = 1;
@@ -18,7 +15,7 @@ export class SeriesError extends Error {
   constructor(code, message) { super(message); this.code = code; }
 }
 
-function readJson(path) {
+export function readJson(path) {
   const raw = readFileSync(path, 'utf8');
   if (raw.length > MAX_BYTES) throw new Error('too large');
   return JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw);
@@ -179,17 +176,17 @@ export class EfficiencySeries {
   async #commit(update, replaceInvalid = false) {
     const { generation } = this.#state;
     try {
-      await mkdir(dirname(this.filePath), { recursive: true });
-      await withFileLock(`${this.filePath}.lock`, async (owns) => {
+      let next;
+      await replaceFile(this.filePath, () => {
         const state = this.#load();
         if (this.#broken && !(replaceInvalid && this.#broken === 'invalid')) {
           throw new SeriesError('operations/read-only', 'The metrics file cannot be changed by this version.');
         }
-        const next = update(state);
-        if (next !== state) await this.#publish(next, owns);
-        this.#broken = undefined;
-        this.#state = next;
+        next = update(state);
+        return next === state ? undefined : JSON.stringify({ version: VERSION, ...next });
       });
+      this.#broken = undefined;
+      this.#state = next;
       this.#storageError = false;
     } catch (error) {
       if (error instanceof SeriesError) throw error;
@@ -197,28 +194,6 @@ export class EfficiencySeries {
       throw new SeriesError('operations/unavailable', 'The metrics could not be saved.');
     } finally {
       if (this.#state.generation !== generation) this.#pending.clear();
-    }
-  }
-
-  async #publish(state, owns) {
-    const tmp = `${this.filePath}.${randomUUID()}.tmp`;
-    try {
-      const file = await open(tmp, 'wx', 0o600);
-      try {
-        await file.writeFile(JSON.stringify({ version: VERSION, ...state }), 'utf8');
-        await file.sync();
-      } finally { await file.close(); }
-      for (let attempt = 0; ; attempt += 1) {
-        if (!await owns()) throw new Error('lock lost');
-        // Windows refuses to replace a file while another process reads it.
-        try { await rename(tmp, this.filePath); return; } catch (error) {
-          if (attempt === 9) throw error;
-          await sleep(10);
-        }
-      }
-    } catch (error) {
-      await rm(tmp, { force: true }).catch(() => {});
-      throw error;
     }
   }
 }

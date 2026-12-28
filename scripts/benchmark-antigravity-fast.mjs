@@ -5,6 +5,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createAcpClient } from '../components/subscriptions/lib/antigravity-acp-client.js';
 import { createAcpTransport } from '../components/subscriptions/lib/antigravity-acp-transport.js';
+import { connectFastMode } from '../components/subscriptions/lib/antigravity-fast-mode.js';
+import { fastOffer, fastViews } from '../src/components/operations/agy-fast.js';
 import { EfficiencySeries } from '../src/components/operations/series.js';
 import { answerChunks } from '../components/subscriptions/lib/antigravity-tool-bridge.js';
 
@@ -195,6 +197,8 @@ function offlineClient(scenario) {
     },
   };
 }
+
+connectFastMode(() => ({ version: 1, live: true, fastEnabled: () => false, fastOffer, fastViews }));
 
 async function runCase({ scenario, fast, live, consume, timeoutMs, root }) {
   const workspaceDir = path.join(root, 'workspace');

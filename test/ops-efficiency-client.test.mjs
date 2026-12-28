@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 const source = readFileSync(new URL('../src/client/operations-client.js', import.meta.url), 'utf8');
 const today = new Date().toISOString().slice(0, 10);
 const row = (provider, extra) => ({ date: today, provider, fast: false, transport: provider === 'antigravity' ? 'acp' : 'http', requests: 2, measured: 2, inputTokens: 1000, outputTokens: 4, ...extra });
-const status = extra => ({ paused: false, clearedAt: null, days: [], storageError: false, problem: null, legacyCopy: false, ...extra });
+const status = extra => ({ paused: false, clearedAt: null, days: [], storageError: false, problem: null, legacyCopy: false, fast: { enabled: false, problem: null, effect: null }, ...extra });
 
 /** Mounts the real page with a tiny hook runtime; `t` returns the key or a language. */
 async function page(first, { language } = {}) {
@@ -26,9 +26,10 @@ async function page(first, { language } = {}) {
 }
 
 test('the tab loads once and shows each provider apart from the others', async () => {
-  const p = await page(status({ days: [row('antigravity', { promptBytes: 500 }), row('antigravity', { fast: true, transport: 'cli', savedBytes: 77 }), row('claude', { cacheWriteTokens: 1234, cacheWriteMeasured: 2, cacheLostPause: 3, cacheLostPauseTokens: 7654 }), row('codex')] }));
+  const p = await page(status({ days: [row('antigravity', { promptBytes: 500 }), row('antigravity', { fast: true, transport: 'cli', savedBytes: 77, newSavedBytes: 7, newSavedMeasured: 2 }), row('claude', { cacheWriteTokens: 1234, cacheWriteMeasured: 2, cacheLostPause: 3, cacheLostPauseTokens: 7654 }), row('codex')] }));
   assert.deepEqual([p.tab.id, p.calls], ['operations', [['spig-operations.status', {}]]]);
   assert.deepEqual(p.rows().savedBytes, ['0', '77'], 'Fast Mode off and on side by side');
+  assert.deepEqual(p.rows().newSavedBytes, ['—', '7'], 'older samples did not measure it');
   assert.equal('cacheWrite' in p.rows() || 'lostPause' in p.rows(), false);
   await p.click('CLI');
   assert.deepEqual(p.rows().requests, ['0', '2']);
@@ -67,9 +68,28 @@ test('problems are explained and block what cannot work', async () => {
   assert.ok(offline.text().includes('error'));
 });
 
+test('the Fast Mode switch saves, says what it can do here and what it needs', async () => {
+  const fast = extra => status({ fast: { enabled: true, problem: null, effect: null, ...extra } });
+  const p = await page(status());
+  const toggle = () => p.nodes().find(n => n.props.role === 'switch');
+  assert.equal(toggle().props['aria-checked'], false);
+  assert.ok(p.text().includes('fastNeeds') && !p.text().includes('fastPending'));
+  p.set(fast());
+  toggle().props.onClick(); await new Promise(setImmediate);
+  assert.deepEqual(p.calls.at(-1), ['spig-operations.fast', { enabled: true }]);
+  assert.equal(toggle().props['aria-checked'], true);
+  assert.ok(p.text().includes('fastPending'));
+  for (const [effect, text] of [['full', 'fastFull'], ['partial', 'fastPartial'], ['results', 'fastResults'], ['none', 'fastNone']]) assert.ok((await page(fast({ effect }))).text().includes(text));
+  const newer = await page(fast({ enabled: false, problem: 'newer' }));
+  assert.ok(newer.text().includes('fastNewer') && newer.nodes().find(n => n.props.role === 'switch').props.disabled);
+  const damaged = await page(fast({ enabled: false, problem: 'invalid' }));
+  assert.ok(damaged.text().includes('fastInvalid') && !damaged.nodes().find(n => n.props.role === 'switch').props.disabled);
+});
+
 test('both languages have every text and promise no savings', async () => {
   const everything = status({ paused: true, storageError: true, legacyCopy: true, days: ['antigravity', 'codex', 'claude', 'muse'].map(p => row(p)) });
   for (const language of ['en', 'pt-BR']) {
+    for (const effect of [null, 'full', 'partial', 'results', 'none']) for (const problem of [null, 'invalid', 'newer']) assert.doesNotMatch((await page({ ...everything, fast: { enabled: true, problem, effect } }, { language })).text(), /MISSING/u);
     const p = await page(everything, { language });
     for (const name of ['Antigravity', 'Codex', 'Claude', 'Muse']) { await p.click(name); assert.doesNotMatch(p.text(), /MISSING/u); }
   }

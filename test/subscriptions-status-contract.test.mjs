@@ -31,9 +31,9 @@ function bundledRegion(name) {
 const providerIds = ['codex', 'claude', 'grok', 'copilot', 'antigravity', 'muse', 'commandcode', 'opencode', 'opengateway'];
 
 function loadDispatch() {
-	const factory = new Function('PROVIDER_IDS', 'agyTransport', 'setAgyTransport', 'agyPromptGuard', 'agyToolBridge', 'setAgyToolBridge', 'agyFastMode', 'setAgyFastMode',
+	const factory = new Function('PROVIDER_IDS', 'agyTransport', 'setAgyTransport', 'agyPromptGuard', 'agyToolBridge', 'setAgyToolBridge',
 		`${bundledRegion('auth/rpc')}\nreturn { dispatch, failure, endpoints: SUBSCRIPTIONS_AUTH_ENDPOINTS };`);
-	return factory(providerIds, () => 'compaction', () => {}, () => true, () => true, () => {}, () => false, () => {});
+	return factory(providerIds, () => 'compaction', () => {}, () => true, () => true, () => {});
 }
 
 const { dispatch, failure, endpoints } = loadDispatch();

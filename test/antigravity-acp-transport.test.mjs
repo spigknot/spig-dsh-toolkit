@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import * as adapterModule from '../components/subscriptions/lib/antigravity-cli-adapter.js';
+import { setFastMode } from './fixtures/fast-mode-service.mjs';
 import * as local from '../components/subscriptions/lib/antigravity-cli-local.js';
 
 const message = (role,text,source) => ({role,content:[{type:'text',text}],...(source?{source:{kind:source}}:{})});
@@ -92,9 +93,9 @@ test('a transport failure before output falls back, including after handshake',a
 
 test('Fast Mode ACP fallback measures the same excerpt as CLI, not the oversized original', async t => {
   const f = await fixture(t);
-  local.setAgyFastMode(true);
-  t.after(() => local.setAgyFastMode(false));
-  f.setBehavior(function* () { local.setAgyFastMode(false); throw failure('ACP_TRANSPORT'); });
+  setFastMode(true);
+  t.after(() => setFastMode(false));
+  f.setBehavior(function* () { setFastMode(false); throw failure('ACP_TRANSPORT'); });
   const id = 'agy_fast_grep_0123456789ab';
   const tools = [{ name: 'grep', parameters: { properties: { pattern: { type: 'string' } } } }];
   const options = f.options([ask('look'), { role: 'assistant', content: [{ type: 'tool-call', name: 'grep', id, arguments: '{"pattern":"x"}' }] },

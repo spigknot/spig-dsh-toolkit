@@ -6,8 +6,12 @@ const record = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const only = (v, keys) => record(v) && Object.keys(v).length === keys.length && keys.every((k) => Object.hasOwn(v, k));
 const failure = (code, message) => ({ ok: false, error: { code, message, details: {} } });
 
-async function dispatch(series, endpoint, payload) {
+async function change(series, fast, endpoint, payload) {
   if (endpoint === 'status' && only(payload, [])) return series.status();
+  if (endpoint === 'fast' && only(payload, ['enabled']) && typeof payload.enabled === 'boolean') {
+    await fast.setEnabled(payload.enabled);
+    return series.status();
+  }
   if (endpoint === 'metrics' && only(payload, ['action'])) {
     if (payload.action === 'pause' || payload.action === 'resume') return series.setPaused(payload.action === 'pause');
     if (payload.action === 'clear') return series.clear();
@@ -17,10 +21,10 @@ async function dispatch(series, endpoint, payload) {
 }
 
 /** Owner-only routes. They exist only while the web services do. */
-export function registerOperationsRpc(ctx, series) {
+export function registerOperationsRpc(ctx, series, fast) {
   ctx.inject(['connection', 'connection.authentication'], (web) => {
     const connection = web.get('connection');
-    for (const endpoint of ['status', 'metrics']) {
+    for (const endpoint of ['status', 'metrics', 'fast']) {
       const method = `${OPERATIONS_RPC_PREFIX}${endpoint}`;
       web.effect(() => connection.fetch.register({
         path: `/api/${method}`,
@@ -39,7 +43,7 @@ export function registerOperationsRpc(ctx, series) {
             result = failure('gateway/bad-request', `expected method ${method}`);
           } else {
             try {
-              result = { ok: true, value: await dispatch(series, endpoint, body.payload) };
+              result = { ok: true, value: { ...await change(series, fast, endpoint, body.payload), fast: fast.status() } };
             } catch (error) {
               result = error?.code?.startsWith?.('operations/')
                 ? failure(error.code, error.message)

@@ -1,10 +1,9 @@
 /**
- * Host contract for the opt-in Antigravity Fast Mode preference.
+ * Host contract after Fast Mode moved to SPIG Ops.
  *
  * The host loads `lib/index.js` with an inline ProviderSettingsStore; the
- * standalone module is the source twin kept in lockstep. Fast Mode is a
- * provider preference (not an account preference), off by default and owned
- * by Antigravity only.
+ * standalone module is the source twin kept in lockstep. Subscriptions keeps the
+ * choice saved before the move, unchanged, and only says when it is waiting.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -46,92 +45,41 @@ const BundleStore = loadStore(bundledRegion('provider-settings'));
 const StandaloneStore = loadStore(readFileSync(new URL('provider-settings.js', root), 'utf8')
 	.replace(/^import .*;\r?$/gmu, '').replace(/^export /gmu, ''));
 
-function loadBundleDispatch({ fast = () => false, setFast = () => {} } = {}) {
-	const factory = new Function('PROVIDER_IDS', 'agyTransport', 'setAgyTransport', 'agyPromptGuard', 'agyToolBridge', 'setAgyToolBridge', 'agyFastMode', 'setAgyFastMode',
+function loadBundleDispatch() {
+	const factory = new Function('PROVIDER_IDS', 'agyTransport', 'setAgyTransport', 'agyPromptGuard', 'agyToolBridge', 'setAgyToolBridge',
 		`${bundledRegion('auth/rpc')}\nreturn { dispatch, failure, endpoints: SUBSCRIPTIONS_AUTH_ENDPOINTS };`);
-	return factory(providerIds, () => 'compaction', () => {}, () => true, () => true, () => {}, fast, setFast);
+	return factory(providerIds, () => 'compaction', () => {}, () => true, () => true, () => {});
 }
 
-test('setAgyFastMode is Google-only, validates booleans, persists before switching, and exposes status', async (t) => {
-	const dir = mkdtempSync(join(tmpdir(), 'agy-fast-rpc-'));
-	t.after(() => rmSync(dir, { recursive: true, force: true }));
-	const path = join(dir, 'provider-settings.json');
-	const store = new BundleStore(path);
-	await store.set('antigravity', { displayName: 'Keep me', agyToolBridge: true });
-	let runtime = false;
-	let failSave = false;
-	const providerSettings = {
-		displayName: (provider) => store.get(provider).displayName,
-		async patch(provider, partial) {
-			if (failSave) throw new Error('cannot save');
-			await store.patch(provider, partial);
-		},
-	};
-	const { dispatch, failure, endpoints } = loadBundleDispatch({
-		fast: () => runtime,
-		setFast: (next) => {
-			assert.equal(new BundleStore(path).agyFastMode(), next, 'durable write must precede the runtime switch');
-			runtime = next;
-		},
-	});
+test('there is no Fast Mode route left; status only tells Antigravity that an old choice is waiting', async () => {
+	const { dispatch, failure, endpoints } = loadBundleDispatch();
+	assert.ok(!endpoints.includes('setAgyFastMode'));
 	const controller = { async status() { return { busy: false, accounts: [] }; }, async statusAccounts() { return { busy: false, accounts: [] }; } };
-	const invoke = (endpoint, payload) => dispatch(controller, undefined, undefined, undefined, endpoint, payload, undefined, providerSettings).catch(failure);
-
-	assert.ok(endpoints.includes('setAgyFastMode'), 'exact RPC route must be registered');
-	assert.equal((await invoke('status', {})).value.providers.antigravity.agyFastMode, false);
-	for (const payload of [undefined, {}, { value: 'yes' }, { value: 1 }, { value: null }]) {
-		assert.equal((await invoke('setAgyFastMode', payload)).error.code, 'bad-request');
+	for (const waiting of [true, false]) {
+		for (const endpoint of ['status', 'statusAccounts']) {
+			const { value } = await dispatch(controller, undefined, undefined, undefined, endpoint, {}, undefined, { displayName: () => undefined, agyFastWaiting: () => waiting }).catch(failure);
+			assert.equal(value.providers.antigravity.agyFastWaiting, waiting);
+			for (const id of providerIds) {
+				assert.equal(Object.hasOwn(value.providers[id], 'agyFastMode'), false);
+				if (id !== 'antigravity') assert.equal(Object.hasOwn(value.providers[id], 'agyFastWaiting'), false);
+			}
+		}
 	}
-	assert.equal(runtime, false, 'invalid payloads never touch the runtime switch');
-
-	failSave = true;
-	assert.equal((await invoke('setAgyFastMode', { value: true })).error.code, 'internal');
-	assert.equal(runtime, false, 'a failed save never flips the runtime switch');
-	failSave = false;
-	assert.equal(new BundleStore(path).agyFastMode(), false);
-
-	assert.deepEqual((await invoke('setAgyFastMode', { value: true })).value, { ok: true, agyFastMode: true });
-	assert.equal(runtime, true);
-	assert.equal(new BundleStore(path).agyFastMode(), true);
-	assert.deepEqual(store.get('antigravity'), { displayName: 'Keep me', agyToolBridge: true, agyFastMode: true });
-
-	const providers = (await invoke('status', {})).value.providers;
-	assert.equal(providers.antigravity.agyFastMode, true);
-	assert.equal(providers.antigravity.agyToolBridge, true);
-	assert.equal(providers.antigravity.displayName, 'Keep me');
-	const early = (await invoke('statusAccounts', {})).value.providers;
-	assert.equal(early.antigravity.agyFastMode, true, 'account-only refresh must not reset the switch');
-	assert.equal(early.antigravity.agyToolBridge, true);
-	assert.ok(!Object.hasOwn(early.codex, 'agyFastMode'));
-	for (const id of providerIds.filter(id => id !== 'antigravity')) {
-		assert.equal(Object.hasOwn(providers[id], 'agyFastMode'), false, `${id} must not expose the Google-only switch`);
-	}
+	assert.match(bundle, /agyFastWaiting: \(\) => preferences\.agyFastMode\(\) && !fastModeAvailable\(\)/u);
+	assert.match(bundle, /ctx\.effect\(\(\) => connectFastMode\(\(\) => ctx\.get\("spigOpsEfficiencyV1"\)\)/u);
 });
 
-test('Fast Mode alone does not replace any live provider handles or invalidate account pools', async () => {
-	const start = bundle.indexOf('async set(provider, settings, merge = false)');
-	const end = bundle.indexOf('\n\t}, initFailures);', start);
-	assert.ok(start > 0 && end > start);
-	assert.match(bundle.slice(start, end), /preferences\.set\(provider, validated, false, \{ fromEditor: true \}\)/u);
-	const writes = [], invalidations = [];
-	const settings = new Function('adapters', 'preferences', 'handles', 'poolAdapter', 'validatePreferences',
-		`return { ${bundle.slice(start, end)} };`)(new Map([['antigravity', {}]]),
-		{ patch: async (_provider, patch) => writes.push(patch) },
-		new Map([['codex', { replace: () => invalidations.push('codex') }]]),
-		{ invalidate: () => invalidations.push('pool') }, (_provider, input) => input);
-	await settings.set('antigravity', { agyFastMode: true }, true);
-	assert.deepEqual(writes, [{ agyFastMode: true }]);
-	assert.deepEqual(invalidations, []);
-	await settings.set('antigravity', { displayName: 'Test' }, true);
-	assert.deepEqual(invalidations, ['pool', 'codex']);
-});
-
-test('the saved Fast Mode preference is restored at mount and declared off by default', () => {
-	const declarations = readFileSync(new URL('provider-settings.d.ts', root), 'utf8');
-	assert.match(declarations, /agyFastMode\?: boolean/u);
-	assert.match(declarations, /agyFastMode\(\): boolean/u);
-	assert.match(bundledRegion('provider-settings'), /agyFastMode\(\)\s*\{[^}]*agyFastMode === true/u, 'absent means off');
-	assert.match(bundle, /setAgyFastMode\(preferences\.agyFastMode\(\)\)/u, 'Fast Mode is restored at mount');
+test('saving other settings from the editor keeps the frozen choice, whatever the page sends', async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), 'agy-fast-frozen-'));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	for (const [label, Store] of [['bundle', BundleStore], ['standalone', StandaloneStore]]) {
+		const store = new Store(join(dir, `${label}.json`));
+		await store.set('antigravity', { agyFastMode: true });
+		for (const sent of [{ displayName: 'A' }, { displayName: 'B', agyFastMode: false }]) {
+			await store.set('antigravity', sent, false, { fromEditor: true });
+			assert.deepEqual(store.get('antigravity'), { displayName: sent.displayName, agyFastMode: true }, label);
+		}
+	}
 });
 
 test('agyFastMode defaults off, survives reload, and a toggle patch preserves the stored provider settings', async (t) => {

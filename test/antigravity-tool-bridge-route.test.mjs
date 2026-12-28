@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { createCliAdapter } from '../components/subscriptions/lib/antigravity-cli-adapter.js';
-import { setAgyFastMode } from '../components/subscriptions/lib/antigravity-cli-local.js';
+import { setFastMode } from './fixtures/fast-mode-service.mjs';
 import { AGY_PROMPT_TOO_LARGE, MAX_AGY_PROMPT_BYTES, agyBridgeReserveBytes, agyToolBridge, buildPrompt, createAgy, estimateMessageBytes, setAgyToolBridge } from '../components/subscriptions/lib/antigravity-cli-local.js';
 
 function fakeSpawn(reply = () => 'ok', usage) {
@@ -145,12 +145,12 @@ test('CLI measures successful prompts only, never auxiliary calls, with optional
 	await cli.run({...opts,purpose:'title'});
 	assert.equal(samples.length,1);
 	assert.deepEqual(samples[0],{provider:'antigravity',fast:false,transport:'cli',delegated:false,inputTokens:15,outputTokens:4,cacheReadTokens:60,
-		promptBytes:Buffer.byteLength(calls[0].prompt),durationMs:samples[0].durationMs,savedBytes:0,optimizations:0,rereads:0});
+		promptBytes:Buffer.byteLength(calls[0].prompt),durationMs:samples[0].durationMs,savedBytes:0,newSavedBytes:0,optimizations:0,rereads:0});
 });
 
 test('CLI Fast Mode reports only numeric excerpt savings and keeps ordinary reads unchanged', async t => {
-	setAgyFastMode(true);
-	t.after(() => setAgyFastMode(false));
+	setFastMode(true);
+	t.after(() => setFastMode(false));
 	const { spawn, calls } = fakeSpawn();
 	const events = [];
 	const cli = createAgy({ spawn, bin: 'agy', onBudget: e => events.push(e) });
@@ -172,13 +172,13 @@ test('CLI Fast Mode reports only numeric excerpt savings and keeps ordinary read
 });
 
 test('CLI accepts Fast Mode in a correction and expands it before the DSH executor', async t => {
-	setAgyFastMode(true);
-	t.after(() => setAgyFastMode(false));
+	setFastMode(true);
+	t.after(() => setFastMode(false));
 	const queries = [{ pattern: 'one' }, { pattern: 'two' }];
 	const { spawn, calls } = fakeSpawn(prompt => {
 		const tag = /<(dsh_tc_[a-f0-9]{12})>/u.exec(prompt)[1];
 		if (calls.length === 1) {
-			setAgyFastMode(false); // switch flipped mid-response
+			setFastMode(false); // switch flipped mid-response
 			return `<${tag}>{broken}</${tag}>`;
 		}
 		return `<${tag}>${JSON.stringify({ name: 'batch_search', arguments: { queries } })}</${tag}>`;

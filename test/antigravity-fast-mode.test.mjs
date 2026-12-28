@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { fastOffer } from '../src/components/operations/agy-fast.js';
+import { setFastMode } from './fixtures/fast-mode-service.mjs';
 import * as cli from '../components/subscriptions/lib/antigravity-cli-local.js';
 import * as fastMode from '../components/subscriptions/lib/antigravity-fast-mode.js';
 import { parseToolBridgeOutput } from '../components/subscriptions/lib/antigravity-tool-bridge.js';
@@ -9,8 +11,8 @@ function invoke(bridge, name, args) {
 	return parseToolBridgeOutput(block, bridge.tag, new Set(bridge.names), bridge.fast);
 }
 function enable(t) {
-	cli.setAgyFastMode(true);
-	t.after(() => cli.setAgyFastMode(false));
+	setFastMode(true);
+	t.after(() => setFastMode(false));
 	return cli.agyBridgeFor(request);
 }
 
@@ -24,10 +26,8 @@ const request = { tools, sessionId: 'fast-test', messages: [ask('find definition
 test('Fast Mode is opt-in and only changes the header for ordinary bridged requests', t => {
 	const before = cli.agyBridgeFor(request);
 	assert.doesNotMatch(before.header, /Fast Mode/u);
-	assert.equal(typeof cli.setAgyFastMode, 'function');
-	assert.equal(cli.agyFastMode(), false);
-	cli.setAgyFastMode(true);
-	t.after(() => cli.setAgyFastMode(false));
+	setFastMode(true);
+	t.after(() => setFastMode(false));
 	const after = cli.agyBridgeFor(request);
 	assert.match(after.header, /Fast Mode/u);
 	assert.match(after.header, /independent/u);
@@ -37,7 +37,7 @@ test('Fast Mode is opt-in and only changes the header for ordinary bridged reque
 	assert.equal(cli.agyBridgeFor({ ...request, tools: [] }), undefined);
 	assert.equal(cli.agyBridgeFor({ ...request, purpose: 'compaction' }), undefined);
 	assert.equal(cli.agyBridgeFor({ ...request, purpose: 'title' }).header, before.header);
-	cli.setAgyFastMode(false);
+	setFastMode(false);
 	assert.deepEqual(cli.agyBridgeFor(request), before);
 });
 
@@ -73,13 +73,13 @@ test('search_context maps only named files to bounded read calls, with opaque du
 	assert.match(calls[0].id, /^agy_fast_context_/u);
 	assert.ok(!calls[0].id.includes(args.pattern));
 	assert.notEqual(calls[0].id, calls[1].id);
-	cli.setAgyFastMode(false);
+	setFastMode(false);
 	assert.ok(cli.fastModeForRequest({messages:[{role:'assistant',content:[{type:'tool-call', ...calls[0]}]}]}));
 	for (const bad of [{pattern:'.*'}, {context:13}, {paths:['a','']}, {paths:Array(7).fill('a')}, {command:'ls'}]) {
 		assert.equal(invoke(bridge, 'search_context', {...args,...bad}).calls.length, 0);
 	}
-	assert.equal(fastMode.fastCapabilities(tools, ['grep']).search_context, undefined);
-	assert.equal(fastMode.fastCapabilities(tools, ['read','search_context']).search_context, undefined);
+	assert.equal(fastOffer({ tools: tools.slice(0, 1) }).capabilities.search_context, undefined);
+	assert.equal(fastOffer({ tools: [...tools, { name: 'search_context' }] }).capabilities.search_context, undefined);
 });
 
 test('context windows keep local bodies without guessing matches outside the authorized read', t => {

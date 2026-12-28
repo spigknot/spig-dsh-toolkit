@@ -339,7 +339,7 @@ export class ProviderSettingsStore {
         const run = this.writes.then(async () => {
             const next = structuredClone(this.current);
             const preferences = merge ? { ...next.providers[provider], ...validated } : validated;
-            // Only the dedicated switch owns this preference. Resolve it inside the write queue.
+            // SPIG Ops owns Fast Mode. The choice saved here before stays as it was.
             if (fromEditor && provider === 'antigravity') {
                 const saved = next.providers[provider]?.agyFastMode;
                 if (saved === undefined) delete preferences.agyFastMode;

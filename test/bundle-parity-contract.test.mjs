@@ -51,8 +51,8 @@ test('standalone subscription cards match bundled provider order, names and cate
 test('standalone subscription status matches bundled Codex and Antigravity settings', async () => {
 	const raw = readFileSync(new URL('./auth/rpc.js', bundlePath), 'utf8');
 	const invoke = async source => {
-		const dispatch = new Function('PROVIDER_IDS', 'agyTransport', 'agyPromptGuard', 'agyToolBridge', 'agyFastMode', `${source}\nreturn dispatch;`)(
-			['codex', 'antigravity'], () => 'acp', () => true, () => false, () => false);
+		const dispatch = new Function('PROVIDER_IDS', 'agyTransport', 'agyPromptGuard', 'agyToolBridge', `${source}\nreturn dispatch;`)(
+			['codex', 'antigravity'], () => 'acp', () => true, () => false);
 		return dispatch({ status: async () => ({ accounts: [] }) }, null, null, null, 'status', {}, undefined,
 			{ codexFastAllowed: () => true, codexRotationAllowed: () => false });
 	};

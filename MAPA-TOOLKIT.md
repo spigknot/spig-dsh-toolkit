@@ -51,7 +51,7 @@ Rotas por tarefa: [Rotas por tarefa](MAPA-TOOLKIT.md#rotas-por-tarefa).
   - Quando o módulo tem **irmão extraído** (`translate/*`, `providers/*`, `auth/*`, `client/*`, `antigravity-*.js`, `lifecycle-journal.js`), o irmão é a fonte e a cópia inline precisa manter **paridade**: `test/bundle-parity-contract.test.mjs` executa o código de dentro do bundle e falha se um lado só recebeu a correção. Região marcada `TOOLKIT DIVERGENCE` existe justamente por divergir do irmão e tem contrato próprio — não "sincronize" por reflexo.
   - Host carrega `src/` + `components/*/lib/` direto (sem build); só o browser passa por `npm run build`.
 - Camadas: host (`lib/index.js` → descritores `src/components/*.js` → runtimes, cada componente num fork Cordis isolado) · browser (`lib/client.js` gerado; abas via `registerSettingsTab`, §2) · tooling (`scripts/`, gates `check` + `test` + `code-map`).
-- Rotas RPC críticas: `subscriptions-auth.*` (32 no Host) · `spig-subagent.*` (3, owner) · `spig-search.*` (2, owner) · `spig-archive.*` (29, owner) · `spig-general.*` (2) · `spig-compaction.*` (3, só `set` owner) · `spig-toolkit.*` (2 + SSE) · Mobile: `POST /api/mobile-nav.session.delete` + `/api/dsha/files/{prepare,resolve,content,release}` (§10) · `spig-stt.*` (5, owner; §10.1). Cola rápida em §13.
+- Rotas RPC críticas: `subscriptions-auth.*` (31 no Host) · `spig-subagent.*` (3, owner) · `spig-search.*` (2, owner) · `spig-archive.*` (29, owner) · `spig-general.*` (2) · `spig-compaction.*` (3, só `set` owner) · `spig-toolkit.*` (2 + SSE) · Mobile: `POST /api/mobile-nav.session.delete` + `/api/dsha/files/{prepare,resolve,content,release}` (§10) · `spig-stt.*` (5, owner; §10.1). Cola rápida em §13.
 - Divergências deliberadas: `general-configs/compaction-model.js` legado sem import produtivo; `COMMANDCODE_DEFAULT_MAX_TOKENS` exportada sem consumidor; `clampPromptCacheKey` exportada com cópias locais em Muse/OpenCode; `client/UsageBadgeDisplaySetting.js` em estilo JSX compilado (`jsx-runtime`), destoando do `h()` manual dos demais clients.
 
 ## Integridade e concorrência
@@ -175,7 +175,7 @@ Na aba Direct/Provider, a ordem salva por provedor é independente do login padr
 | `components/subscriptions/lib/antigravity-acp-client.js` | `VERIFIED_CLI_VERSIONS` (`1.5.17`,`1.5.18`), `isSupportedCliVersion`, `ACP_DENIED_ANSWER`, `createAcpClient` | Sessão ACP sobre o CLI, gate de versão e sandbox `--cli_dir_name=spig-acp` em modo `default` fail-closed. |
 | `components/subscriptions/lib/antigravity-acp-transport.js` | `createAcpTransport` | Transporte ACP por workspace com `closeLive`/`disposeAll` e fallback só antes do 1º chunk. |
 | `components/subscriptions/lib/antigravity-answer-backup.js` | `assessPublicAnswer`, `savePublicAnswerIfNeeded`, `neutralizeHistoricalBridgeMarkers` | Cópia pública ACP (`agy-answer-t<N>.md`): texto sem chamadas ou segmento público emitido após a última chamada; sem eco anterior, sem sobrescrita (`-rK`, depois UUID). Sinaliza possível alegação de gravação não verificada; não prova execução. |
-| `components/subscriptions/lib/antigravity-cli-local.js` | `MAX_AGY_PROMPT_BYTES` (180k), `AGY_PROMPT_TOO_LARGE`, `AGY_PROMPT_OVERHEAD_BYTES`, setters `setAgyTransport/RouteFix/PromptGuard/ToolBridge/FastMode`, `agyFastMode`, `fastModeForRequest` + `onAgyTransportChange`, `agyBridgeReserveBytes`, `agyBridgeFor`, `createAgy`, `runAgy`, `listAgyModels`, `readAgyVersion`, `readAgyUsage`, `buildPrompt/renderPrompt/finalPrompt/renderMeasuredPrompt/splitPrompt/estimateMessageBytes`, `classifyFailure`, `parseModels/parseUsage`, `AgyCliError`, `activeRequestStart`, `publicHistoryBytes`, `safeToolCuts`, `isExplicitUserRequest`, `agyDebugEnabled/debugLog` | Núcleo do transporte `stream-json`: spawn, montagem/medição do prompt em bytes, classificação de falha e toggles. |
+| `components/subscriptions/lib/antigravity-cli-local.js` | `MAX_AGY_PROMPT_BYTES` (180k), `AGY_PROMPT_TOO_LARGE`, `AGY_PROMPT_OVERHEAD_BYTES`, setters `setAgyTransport/RouteFix/PromptGuard/ToolBridge`, `fastModeForRequest` + `onAgyTransportChange`, `agyBridgeReserveBytes`, `agyBridgeFor`, `createAgy`, `runAgy`, `listAgyModels`, `readAgyVersion`, `readAgyUsage`, `buildPrompt/renderPrompt/finalPrompt/renderMeasuredPrompt/splitPrompt/estimateMessageBytes`, `classifyFailure`, `parseModels/parseUsage`, `AgyCliError`, `activeRequestStart`, `publicHistoryBytes`, `safeToolCuts`, `isExplicitUserRequest`, `agyDebugEnabled/debugLog` | Núcleo do transporte `stream-json`: spawn, montagem/medição do prompt em bytes, classificação de falha e toggles. |
 | `components/subscriptions/lib/antigravity-cli-adapter.js` | `CLI_CONTEXT_WINDOW` (1 048 576), `CLI_DEFAULT_MAX_TOKENS` (32 768), `streamCliResult`, `createCliAdapter` | Adapta o CLI ao contrato `LlmAdapter`. |
 | `components/subscriptions/lib/antigravity-cli-catalog.js` | `groupCliModels`, `pickCliModel` | Agrupa variantes e escolhe o wire id por effort. |
 | `components/subscriptions/lib/antigravity-cli-recovery.js` | `activeTailStart`, `surfaceBytes`, `chooseCompactionRange`, `compactHistoryForAgy`, `installAgyOverflowRecovery`, `installAdapterRecovery` | Compactação oldest-first quando o prompt estoura o teto; instalada pelo registro do adapter. |
@@ -185,7 +185,7 @@ Na aba Direct/Provider, a ordem salva por provedor é independente do login padr
 | `components/subscriptions/lib/antigravity-budget-event.js` | `safeBudgetEvent` | Sanitiza (allowlist) o evento de budget antes do journal. |
 | `components/subscriptions/lib/antigravity-timeouts.js` | `ANTIGRAVITY_TIMEOUTS`, `formatTimeoutDiagnostic` | Fonte única de timeouts (startup/aux/ACP/CLI). |
 | `components/subscriptions/lib/antigravity-context-delivery.js` | `deliverAcpContext` | Entrega incremental de contexto ao ACP dentro do teto, arquivando `.md`. |
-| `components/subscriptions/lib/antigravity-fast-mode.js` | `fastCapabilities`, `fastInstructions`, `expandFastCall`, `projectFastResults`, `projectFastAcpDelta`, `BATCH_LIMIT` | Fast Mode (Beta): atalhos de leitura, condensação de progresso e recibo efêmero ACP na ponte Google, sem MCP ou I/O. Configuração `agyFastMode` desligada por padrão. [Desenho](docs/ANTIGRAVITY-FAST-MODE.md), [teste](test/antigravity-fast-mode.test.mjs). |
+| `components/subscriptions/lib/antigravity-fast-mode.js` | `connectFastMode`, `offerFastMode`, `expandFastCall`, `projectFastResults`, `projectFastAcpDelta`, `receiptDelivered` | Lado da rota do Fast Mode: valida a oferta do SPIG Ops, traduz atalhos em chamadas comuns, aplica as posições escolhidas e termina a cadeia se ele sair. Provas: `test/antigravity-fast-mode.test.mjs`, `test/ops-fast-mode.test.mjs`. |
 | `components/subscriptions/lib/antigravity-tool-bridge.js` | `bridgeTag`, `forgetBridgeTag`, `shouldBridge`, `DEFAULT_CATALOG_MAX_BYTES` (32k), `serializeToolsCompact`, `bridgeHeader`, `parseToolBridgeOutput`, `noteInvalidCalls`, `answerChunks`, `canonicalAnswer`, `invalidCallFeedback`, `deniedNativeToolFeedback` | Tool calling DSH ↔ `agy` por blocos taggeados (módulo puro, sem I/O). |
 | `components/subscriptions/lib/antigravity-model-id.js` | `antigravityModelId`, `sameAntigravityModel`, `ANTIGRAVITY_QUOTA_SCOPES`, `antigravityQuotaScope/Applies` | Normaliza ids (remove sufixo de effort) e mapeia escopo de quota. |
 
@@ -236,7 +236,7 @@ Na aba Direct/Provider, a ordem salva por provedor é independente do login padr
 | Arquivo | Exports | Função |
 |---|---|---|
 | `components/subscriptions/lib/auth/store.js` | `PROVIDER_IDS` (8), `accountKeyOf`, `resolveAccountKey`, `authFilePath`, `loadStore`, `listAccounts`, `get/save/deleteAccountSession`, `setDefaultAccount` | `auth.json` (0600): `{provider:{accounts,defaultAccount}}`, migra single→multi-conta. |
-| `components/subscriptions/lib/auth/rpc.js` | `SUBSCRIPTIONS_AUTH_PREFIX`, `SUBSCRIPTIONS_AUTH_ENDPOINTS` (25 no módulo isolado), `registerAuthRpc`, `BadRequest`, `normalizeServerResult` | Base: `providerSettings`, `setProviderSettings`, `status`, `statusAccounts`, `servingAccount`, `login`, `loginApiKey`, `manual`, `cancel`, `logout`, `setDefault`, `usage`, `image`, `video`, `prepareReset`, `consumeReset`, `speed`, `setSpeed`, `setAccountRotation`, `setRotationPreferences`, `proxyGet`, `proxySet`, `proxyTest`, `modelDefaults`, `setModelDefault`. O Host usa `components/subscriptions/lib/index.js`, que acrescenta `setAgyTransport`, `setAgyFix`, `setAgyPromptGuard`, `setAgyToolBridge`, `setAgyFastMode`, `setCodexRotation` e `setCodexFast`. |
+| `components/subscriptions/lib/auth/rpc.js` | `SUBSCRIPTIONS_AUTH_PREFIX`, `SUBSCRIPTIONS_AUTH_ENDPOINTS` (25 no módulo isolado), `registerAuthRpc`, `BadRequest`, `normalizeServerResult` | Base: `providerSettings`, `setProviderSettings`, `status`, `statusAccounts`, `servingAccount`, `login`, `loginApiKey`, `manual`, `cancel`, `logout`, `setDefault`, `usage`, `image`, `video`, `prepareReset`, `consumeReset`, `speed`, `setSpeed`, `setAccountRotation`, `setRotationPreferences`, `proxyGet`, `proxySet`, `proxyTest`, `modelDefaults`, `setModelDefault`. O Host usa `components/subscriptions/lib/index.js`, que acrescenta `setAgyTransport`, `setAgyFix`, `setAgyPromptGuard`, `setAgyToolBridge`, `setCodexRotation` e `setCodexFast`. |
 | `components/subscriptions/lib/auth/oauth-flow.js` | `DEFAULT_FLOW_TIMEOUT_MS` (180 s), `OAuthFlowManager` | Authorization-code com loopback duplo (127.0.0.1 + ::1). |
 | `components/subscriptions/lib/auth/device-flow.js` | `DeviceFlowManager` | Device-authorization RFC 8628 com polling (Copilot, Muse). |
 | `components/subscriptions/lib/auth/jwt.js` | `decodeJwtPayload` | Lê claims sem verificar assinatura. |
@@ -433,19 +433,21 @@ Provas: `test/stt-host.test.mjs`, `test/stt-client.test.mjs`.
 
 ### 10.2 SPIG Ops — `src/components/operations/`
 
-Eficiência opcional, desligada por padrão. Nenhum provedor depende dele. Já é dono das métricas locais de uso; o Fast Mode do Antigravity continua em Subscriptions.
+Eficiência opcional, desligada por padrão. Nenhum provedor depende dele. É dono das métricas locais de uso e do Fast Mode do Antigravity; ponte, permissões, transporte e limites continuam em Subscriptions.
 
 | Arquivo | Exports | Função |
 |---|---|---|
 | `src/components/operations.js` | `operationsComponent` | Descritor sem injeção obrigatória: publica o serviço e registra as rotas quando houver web. |
-| `src/components/operations/service.js` | `EFFICIENCY_SERVICE`, `createEfficiencyService` | Contrato síncrono `spigOpsEfficiencyV1`, consultado com `ctx.get`: `record(sample)`. |
+| `src/components/operations/service.js` | `EFFICIENCY_SERVICE`, `createEfficiencyService` | Contrato síncrono `spigOpsEfficiencyV1`, consultado com `ctx.get`: `record`, `fastEnabled`, `fastOffer`, `fastViews`. |
 | `src/components/operations/series.js` | `EfficiencySeries`, `SeriesError` | Totais diários comuns a todos os processos do mesmo `DSH_HOME`: importação única do legado, gerações, pausa, limpeza e arquivo ilegível preservado. |
 | `src/components/operations/samples.js` | `toDay`, `readDays`, `mergeDays`, `createCacheWatch` | Valida amostras e linhas, cobertura de cache e perda de cache por causa (só em memória). |
-| `src/components/operations/lock.js` | `withFileLock` | Trava entre processos, com retomada quando o dono morreu. |
-| `src/components/operations/rpc.js` | `registerOperationsRpc` | `status` e `metrics` (`pause`, `resume`, `clear`, `forget-legacy`), só para o dono. |
-| `src/client/operations-client.js` | `createOperationsClient` | Aba SPIG Ops (PT/EN) com as métricas dos quatro provedores. |
+| `src/components/operations/lock.js` | `withFileLock`, `replaceFile` | Trava entre processos, com retomada quando o dono morreu, e troca atômica de arquivo. |
+| `src/components/operations/fast-mode.js` | `FastMode` | Interruptor do Fast Mode em `operations-efficiency.json`; herda a escolha antiga até haver uma nova. |
+| `src/components/operations/agy-fast.js` | `fastOffer`, `fastViews` | Política pura do Fast Mode: o que anunciar e quais posições manter. |
+| `src/components/operations/rpc.js` | `registerOperationsRpc` | `status`, `metrics` (`pause`, `resume`, `clear`, `forget-legacy`) e `fast`, só para o dono. |
+| `src/client/operations-client.js` | `createOperationsClient` | Aba SPIG Ops (PT/EN): Fast Mode e métricas dos quatro provedores. |
 
-Provas: `test/ops-efficiency-port.test.mjs`, `test/ops-efficiency-series.test.mjs`, `test/ops-efficiency-client.test.mjs`, `test/ops-agy-continuity.test.mjs`, `test/universal-removal.test.mjs`.
+Provas: `test/ops-efficiency-port.test.mjs`, `test/ops-efficiency-series.test.mjs`, `test/ops-efficiency-client.test.mjs`, `test/ops-fast-mode.test.mjs`, `test/ops-agy-continuity.test.mjs`, `test/universal-removal.test.mjs`.
 
 ## 11. Core — `src/core/`
 
@@ -466,6 +468,7 @@ Provas: `test/ops-efficiency-port.test.mjs`, `test/ops-efficiency-series.test.mj
 | `src/core/rpc.js` | `TOOLKIT_RPC_PREFIX`, `TOOLKIT_RPC_ENDPOINTS` (`status`,`setComponent`,`setProviderOrder`,`checkVersions`), `dispatchToolkitRpc`, `registerToolkitRpc` | `POST /api/spig-toolkit.status|setComponent|setProviderOrder|checkVersions` + `GET /api/spig-toolkit.events` (SSE), no envelope `client-request/rpcId`. |
 | `src/core/versions.js` | `GITHUB_REPO`, `parseSemver`, `compareSemver`, `createVersionChecker` | Consulta releases/tags no GitHub (`spigknot/spig-dsh-toolkit`) pelo Host com cache TTL e semver para a seção Versions. Prova: `test/versions.test.mjs`. |
 | `src/core/trash-registry.js` | `TRASH_FORMAT`, `PURGE_TOKEN_TTL_MS` (2 min), `TrashError`, `defaultTrashPath`, `defaultSafePath`, `withRegistryLock`, `readHiddenSessionIds`, `TrashStore`, `peekPurgeToken` | Lixeira e Cofre: `archive-trash.json`/`archive-safe.json` v2 (lê v1); lock de diretório compartilhado entre instâncias/processos + sync de disco; Cofre sem purge. `beginPurge`/`reserveSessions` persistem `purging` antes da exclusão. `completePurge` finaliza pai e descendentes; `abortPurge` só após recusa pré-efeito. |
+| `src/core/agy-fast-view.js` | `renderFastView`, `symbolKey`, `FAST_ITEMS`, `FAST_CALL_ID` | Vocabulário comum do Fast Mode: monta o trecho a partir de posições validadas, nunca de texto recebido. Prova: `test/ops-fast-mode.test.mjs`. |
 | `src/core/browser-owner.js` | `isBrowserOwner`, `admittedBrowserOwner` | DSH 0.3: autenticação por Peer de login no Device Hub, sem promover clientes de API a navegador. Prova: `test/search-host-rpc.test.mjs`. |
 | `src/core/build-identity.js` | `computeBuildIdentity`, `compareBuildIdentity`, `getDefaultBuildIdentity` | SHA-256 (16 hex) de `package.json` + `lib/index.js` + patches + `src/**` + `components/**`, excluindo `lib/client.js` (evita hash circular). Normaliza CRLF e ignora diretórios transitórios do editor. O SHA-256 do tarball é calculado sobre os bytes originais. |
 
@@ -502,13 +505,13 @@ Provas: `test/ops-efficiency-port.test.mjs`, `test/ops-efficiency-series.test.mj
 | Área | RPCs | Persistência |
 |---|---|---|
 | Toolkit | `POST /api/spig-toolkit.status`, `.setComponent`, `.setProviderOrder`, `.checkVersions` (salvamento automático e inclusão de IDs novos), `GET .events` (SSE) | `plugins/spig-dsh-toolkit/components.json` |
-| Subscriptions | 32 endpoints `/api/subscriptions-auth.*` no Host | `plugins/subscriptions/auth.json` (0600), `agy-metrics.json` (legado congelado, só lido na importação do SPIG Ops), `muse-usage/<hash>.json` (cotas do evento SSE `response.subscription_usage` por conta), `proxy.json`, `models.json`, `model-defaults.json`, `model-speeds.json`, `provider-settings.json`, `subscriptions-lifecycle.log` |
+| Subscriptions | 31 endpoints `/api/subscriptions-auth.*` no Host | `plugins/subscriptions/auth.json` (0600), `agy-metrics.json` (legado congelado, só lido na importação do SPIG Ops), `muse-usage/<hash>.json` (cotas do evento SSE `response.subscription_usage` por conta), `proxy.json`, `models.json`, `model-defaults.json`, `model-speeds.json`, `provider-settings.json`, `subscriptions-lifecycle.log` |
 | Subagentes | `POST /api/spig-subagent.get/set/switch` (owner; `scope:global`, `role:fallback`) | `plugins/spig-dsh-toolkit/subagent-model-selection.json` (0600). Herança chega ao picker sem persistir (`inheritedRoute`). |
 | Busca | `spig-search.scanSession`, `spig-search.scanGlobal` (owner; lote global ≤200 ids) | nada (cursores stateless, `GLOBAL_CURSOR_VERSION:3` no global); elegibilidade = `workspaceRegistry.archivedSessionIds` lido em tempo de chamada |
 | Archive | 29 métodos `spig-archive.*` (owner) | `archive-trash.json`, `archive-safe.json`, `archive-favorites.json`, `archive-settings.json` (purge executa deleção física quando suportado) |
 | General | `POST /api/spig-general.get/update` | `general-configs.json` |
 | STT | `POST /api/spig-stt.get/setKey/update/ticket/transcribe` (owner) | `stt.json`; chaves no cofre `credentials` do DSH |
-| SPIG Ops | `POST /api/spig-operations.status/metrics` (owner) | `operations-efficiency-metrics.json` |
+| SPIG Ops | `POST /api/spig-operations.status/metrics/fast` (owner) | `operations-efficiency-metrics.json`, `operations-efficiency.json` |
 | Compaction | `POST /api/spig-compaction.get/set/notices` (só `set` owner) | `compaction-selector.json` (legados migrados 1×) |
 | Mobile | `POST /api/mobile-nav.session.delete` (Fetch autenticado, streaming até 1 MiB); `/api/dsha/files/{prepare,resolve,release}` (POST) e `/content` (GET/HEAD) | Manifestos em `.dsha-file-transfers/` sob a raiz do `sessionPersistence`; deleção move logs para `.sessions-trash` (`*.trash`) |
 

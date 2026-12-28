@@ -44,5 +44,5 @@ test('Subscriptions reports usage from its four adapters and keeps no metrics of
     assert.match(read(file), new RegExp(`observeUsage\\([\\s\\S]*?provider:\\s*['"]${provider}['"]`, 'u'), `${file} ${provider}`);
   }
   for (const file of ['index.js', 'client.js', 'auth/rpc.js']) assert.doesNotMatch(read(file), /agyMetrics|AgyMetrics|providerMetrics|agy-metrics\.json/u, file);
-  for (const kept of ['agyToolBridge', 'agyTransport', 'agyFastMode', 'agyPromptGuard']) assert.ok(read('client.js').includes(kept), kept);
+  for (const kept of ['agyToolBridge', 'agyTransport', 'agyPromptGuard']) assert.ok(read('client.js').includes(kept), kept);
 });

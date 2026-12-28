@@ -12,7 +12,7 @@ import { ACP_DENIED_ANSWER } from '../components/subscriptions/lib/antigravity-a
 import { createAcpTransport } from '../components/subscriptions/lib/antigravity-acp-transport.js';
 import { deliverAcpContext } from '../components/subscriptions/lib/antigravity-context-delivery.js';
 import { forgetBridgeTag } from '../components/subscriptions/lib/antigravity-tool-bridge.js';
-import { setAgyFastMode } from '../components/subscriptions/lib/antigravity-cli-local.js';
+import { setFastMode } from './fixtures/fast-mode-service.mjs';
 
 const ask = (text) => ({ role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } });
 const tools = [
@@ -62,7 +62,7 @@ test('ACP records one numeric sample per successful wire prompt including correc
 	for (const [i,s] of samples.entries()) {
 		assert.ok(Number.isSafeInteger(s.durationMs) && s.durationMs >= 0);
 		assert.deepEqual(s,{provider:'antigravity',transport:'acp',fast:true,delegated:true,promptBytes:Buffer.byteLength(f.prompts[i]),durationMs:s.durationMs,
-			inputTokens:100,cacheReadTokens:58,outputTokens:2,savedBytes:0,optimizations:0,rereads:0});
+			inputTokens:100,cacheReadTokens:58,outputTokens:2,savedBytes:0,newSavedBytes:0,optimizations:0,rereads:0});
 	}
 });
 
@@ -81,8 +81,8 @@ test('a refused prompt is neither counted, saved as an answer nor kept as the li
 });
 
 test('Fast Mode expands native reads, preserves an in-flight ACP chain and switches on the next request', async t => {
-	setAgyFastMode(true);
-	t.after(() => setAgyFastMode(false));
+	setFastMode(true);
+	t.after(() => setFastMode(false));
 	const events = [];
 	const f = await fixture(t, { onBudget: e => events.push(e) });
 	const slices = ['a', 'b'].map(file_path => ({ file_path, offset: 7, limit: 3 }));
@@ -97,7 +97,7 @@ test('Fast Mode expands native reads, preserves an in-flight ACP chain and switc
 	const chunks = await collect(f.transport.stream(opts([first])));
 	const calls = chunks.filter(c => c.block?.type === 'tool-call').map(c => c.block);
 	assert.deepEqual(calls.map(c => [c.name, JSON.parse(c.arguments)]), slices.map(s => ['read', s]));
-	setAgyFastMode(false);
+	setFastMode(false);
 	f.setReply(() => 'done');
 	const messages = [first, { role: 'assistant', content: calls }, ...calls.map(c => ({ role: 'tool', toolCallId: c.id, content: 'found' }))];
 	await collect(f.transport.stream(opts(messages)));
@@ -111,8 +111,8 @@ test('Fast Mode expands native reads, preserves an in-flight ACP chain and switc
 });
 
 test('Fast Mode: only the very next identical unrestricted read in a live ACP chain can reference a fully delivered result', async t => {
-	setAgyFastMode(true);
-	t.after(() => setAgyFastMode(false));
+	setFastMode(true);
+	t.after(() => setFastMode(false));
 	const events = [];
 	const samples = [];
 	const f = await fixture(t, {onBudget:e => events.push(e),onMetrics:s=>samples.push(s)});
@@ -139,6 +139,7 @@ test('Fast Mode: only the very next identical unrestricted read in a live ACP ch
 	assert.equal(samples.at(-1).rereads,1);
 	assert.equal(samples.at(-1).optimizations,1);
 	assert.equal(samples.at(-1).savedBytes,events.at(-1).fastSavedBytes);
+	assert.equal(samples.at(-1).newSavedBytes,samples.at(-1).savedBytes);
 	assert.equal(samples.at(-1).inputTokens,undefined);
 	assert.equal(messages[4].content, raw);
 	await next(`${raw}!`);

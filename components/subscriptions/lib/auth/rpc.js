@@ -8,7 +8,7 @@
  */
 import { AttachmentId } from '@deepseek-ai/dsh-attachment';
 import { PROVIDER_IDS } from './store.js';
-import { agyFastMode, agyTransport, agyPromptGuard, agyToolBridge } from '../antigravity-cli-local.js';
+import { agyTransport, agyPromptGuard, agyToolBridge } from '../antigravity-cli-local.js';
 /**
  * Endpoint-name prefix under the shared `/api` channel: endpoint `status`
  * is served at `/api/subscriptions-auth.status`. The browser half calls
@@ -404,7 +404,7 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
                                 fastAllowed: providerSettings?.codexFastAllowed?.() === true,
                                 rotationAllowed: providerSettings?.codexRotationAllowed?.() === true } : {}),
                             ...(provider === 'antigravity' ? {
-                                agyTransport: agyTransport(), agyPromptGuard: agyPromptGuard(), agyToolBridge: agyToolBridge(), agyFastMode: agyFastMode() } : {}),
+                                agyTransport: agyTransport(), agyPromptGuard: agyPromptGuard(), agyToolBridge: agyToolBridge(), agyFastWaiting: providerSettings?.agyFastWaiting?.() === true } : {}),
                             ...(provider === 'commandcode' || provider === 'opencode' || provider === 'opengateway' || provider === 'aistudio' || provider === 'liquid' ? {
                                 rotationAllowed: providerSettings?.rotationAllowedFor?.(provider) === true } : {}) }];
                 })) });
@@ -429,7 +429,7 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
             return ok({ providers: Object.fromEntries(entries.map(([provider, status]) => {
                     const displayName = providerSettings?.displayName?.(provider);
                     return [provider, { ...status, ...providerSettings?.rotationStatus?.(provider, status.accounts),
-                        ...(provider === 'antigravity' ? { agyTransport: agyTransport(), agyPromptGuard: agyPromptGuard(), agyToolBridge: agyToolBridge(), agyFastMode: agyFastMode() } : {}),
+                        ...(provider === 'antigravity' ? { agyTransport: agyTransport(), agyPromptGuard: agyPromptGuard(), agyToolBridge: agyToolBridge(), agyFastWaiting: providerSettings?.agyFastWaiting?.() === true } : {}),
                         ...(providerInitFailures?.has?.(provider) === true ? { initFailure: { code: 'provider-init-failed' } } : {}), ...(displayName ? { displayName } : {}) }];
                 })) });
         }

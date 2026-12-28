@@ -2,10 +2,11 @@ import { orderedAccounts, rotationCandidates, rotationQueue } from "./providers/
 import { createCliAdapter } from "./antigravity-cli-adapter.js";
 import { createAcpTransport } from "./antigravity-acp-transport.js";
 import { installAdapterRecovery } from "./antigravity-cli-recovery.js";
+import { connectFastMode, fastModeAvailable } from "./antigravity-fast-mode.js";
 import { observeUsage, usageSink } from "./usage-observer.js";
 import { agyBudgetLog, registerAdapterWithJournal } from "./lifecycle-journal.js";
 import { createParseMemo, createSharedReader } from "./shared-read.js";
-import { agyFastMode, agyPromptGuard, agyRouteFix, agyToolBridge, setAgyFastMode, setAgyToolBridge, agyTransport, debugLog, listAgyModels, readAgyUsage, readAgyVersion, onAgyTransportChange, setAgyPromptGuard, setAgyRouteFix, setAgyTransport } from "./antigravity-cli-local.js";
+import { agyPromptGuard, agyRouteFix, agyToolBridge, setAgyToolBridge, agyTransport, debugLog, listAgyModels, readAgyUsage, readAgyVersion, onAgyTransportChange, setAgyPromptGuard, setAgyRouteFix, setAgyTransport } from "./antigravity-cli-local.js";
 import { MUSE_DEFAULT_MODELS, MUSE_PREEMPT_MS, completeMuseLogin, createMuseUsageCache, createMuseAdapterClass, createMuseApiKeySession, fetchMuseUsage, isMusePermanentRefreshError, museDeviceFlow, refreshMuse } from "./muse-provider.js";
 import { CommandCodeLoginListener } from "./commandcode-login.js";
 import { COMMANDCODE_DISPLAY_NAME, COMMANDCODE_PREEMPT_MS, createCommandCodeAdapterClass, createCommandCodeApiKeySession, createCommandCodeSubscriptionSession, fetchCommandCodeModels, fetchCommandCodeUsage, isCommandCodeApiKey, isCommandCodePermanentAuthError, parseLoginCallback, refreshCommandCode } from "./commandcode-provider.js";
@@ -1760,7 +1761,6 @@ const SUBSCRIPTIONS_AUTH_ENDPOINTS = [
 	"setAgyFix",
 	"setAgyPromptGuard",
 	"setAgyToolBridge",
-	"setAgyFastMode",
 	"setCodexRotation",
 	"setCodexFast",
 	"setAccountRotation",
@@ -2140,14 +2140,6 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
 			setAgyToolBridge(enabled);
 			return ok({ ok: true, agyToolBridge: enabled });
 		}
-		case "setAgyFastMode": {
-			if (!providerSettings) throw new BadRequest("provider settings are unavailable");
-			const enabled = readToggleValue(payload, "value");
-			// Durable first, then the runtime switch read by the next call.
-			await providerSettings.patch("antigravity", { agyFastMode: enabled });
-			setAgyFastMode(enabled);
-			return ok({ ok: true, agyFastMode: enabled });
-		}
 		case "setCodexRotation": {
 			if (!providerSettings) throw new BadRequest("provider settings are unavailable");
 			const enabled = readToggleValue(payload, "value");
@@ -2202,7 +2194,7 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
 					...provider === "commandcode" || provider === "opencode" || provider === "opengateway" || provider === "aistudio" || provider === "liquid" ? {
 						rotationAllowed: providerSettings?.rotationAllowedFor?.(provider) === true
 					} : {},
-					...provider === "antigravity" ? { agyTransport: agyTransport(), agyPromptGuard: agyPromptGuard(), agyToolBridge: agyToolBridge(), agyFastMode: agyFastMode() } : {}
+					...provider === "antigravity" ? { agyTransport: agyTransport(), agyPromptGuard: agyPromptGuard(), agyToolBridge: agyToolBridge(), agyFastWaiting: providerSettings?.agyFastWaiting?.() === true } : {}
 				}];
 			})) });
 		}
@@ -2227,7 +2219,7 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
 					...status,
 					...providerInitFailures?.has?.(provider) === true ? { initFailure: { code: "provider-init-failed" } } : {},
 					...providerSettings?.rotationStatus?.(provider, status.accounts),
-					...provider === "antigravity" ? { agyTransport: agyTransport(), agyPromptGuard: agyPromptGuard(), agyToolBridge: agyToolBridge(), agyFastMode: agyFastMode() } : {},
+					...provider === "antigravity" ? { agyTransport: agyTransport(), agyPromptGuard: agyPromptGuard(), agyToolBridge: agyToolBridge(), agyFastWaiting: providerSettings?.agyFastWaiting?.() === true } : {},
 					...displayName ? { displayName } : {}
 				}];
 			})) });
@@ -13571,7 +13563,7 @@ var ProviderSettingsStore = class {
 		const run = this.writes.then(async () => {
 			const next = structuredClone(this.current);
 			const preferences = merge ? { ...next.providers[provider], ...validated } : validated;
-			// Only the dedicated switch owns this preference. Resolve it inside the write queue.
+			// SPIG Ops owns Fast Mode. The choice saved here before stays as it was.
 			if (fromEditor && provider === "antigravity") {
 				const saved = next.providers[provider]?.agyFastMode;
 				if (saved === void 0) delete preferences.agyFastMode;
@@ -14482,7 +14474,7 @@ function apply(ctx, config) {
 	setAgyRouteFix(preferences.agyFix());
 	setAgyPromptGuard(preferences.agyPromptGuard());
 	setAgyToolBridge(preferences.agyToolBridge());
-	setAgyFastMode(preferences.agyFastMode());
+	ctx.effect(() => connectFastMode(() => ctx.get("spigOpsEfficiencyV1")), "dsh-plugin-subscriptions: optional Fast Mode");
 	setAgyTransport(preferences.agyTransport());
 	agyAccountLabelValue = preferences.agyAccountLabel();
 	const codexVersion = new CodexClientVersionCache();
@@ -15404,6 +15396,8 @@ function apply(ctx, config) {
 		set: (input) => proxySetConfig(input),
 		test: (payload) => proxyTestConnection(payload.url, payload.proxy)
 	}, modelDefaults, {
+		// Fast Mode was on before it moved to SPIG Ops, which is off or absent.
+		agyFastWaiting: () => preferences.agyFastMode() && !fastModeAvailable(),
 		displayName: (provider) => preferences.get(provider).displayName,
 		visibleModels: (provider) => preferences.get(provider).visibleModels,
 		codexFastAllowed: () => preferences.codexFastAllowed(),
@@ -15515,8 +15509,6 @@ function apply(ctx, config) {
 			}
 			if (merge) await preferences.patch(provider, validated);
 			else await preferences.set(provider, validated, false, { fromEditor: true });
-			// This bridge-only toggle does not affect models, accounts or route registration.
-			if (merge && provider === "antigravity" && Object.keys(validated).length === 1 && validated.agyFastMode !== void 0) return;
 			poolAdapter?.invalidate();
 			for (const [route, handle] of handles) handle.replace([route]);
 		}

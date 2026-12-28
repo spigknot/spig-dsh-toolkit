@@ -5,7 +5,8 @@ const COUNTERS = [
   'requests', 'measured', 'inputTokens', 'outputTokens',
   // A provider that does not report cache is unknown, not zero: the coverage tells them apart.
   'cacheReadTokens', 'cacheReadMeasured', 'cacheWriteTokens', 'cacheWriteMeasured',
-  'promptBytes', 'savedBytes', 'optimizations', 'rereads', 'durationMs', 'delegated',
+  // `savedBytes` repeats on every resend of a history; `newSavedBytes` counts each result once.
+  'promptBytes', 'savedBytes', 'newSavedBytes', 'newSavedMeasured', 'optimizations', 'rereads', 'durationMs', 'delegated',
   ...Object.values(LOSS).flatMap((field) => [field, `${field}Tokens`]),
 ];
 const DAY_MS = 86_400_000;
@@ -87,6 +88,7 @@ export function toDay(sample, now, watch) {
   if (!id) return undefined;
   const day = { date: utcDate(now), ...id, ...Object.fromEntries(COUNTERS.map((f) => [f, 0])) };
   for (const f of ['promptBytes', 'savedBytes', 'optimizations', 'rereads', 'durationMs']) day[f] = count(sample[f]);
+  if (reported(sample.newSavedBytes)) { day.newSavedBytes = count(sample.newSavedBytes); day.newSavedMeasured = 1; }
   day.requests = 1;
   day.delegated = sample.delegated === true ? 1 : 0;
   if (!reported(sample.inputTokens) || !reported(sample.outputTokens)) return day;

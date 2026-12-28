@@ -16,7 +16,8 @@
  * Pure module: no process, no I/O. Everything here is unit-testable.
  */
 import { randomBytes, randomUUID } from 'node:crypto';
-import { BATCH_LIMIT, expandFastCall, fastInstructions } from './antigravity-fast-mode.js';
+import { FAST_ITEMS } from '../../../src/core/agy-fast-view.js';
+import { expandFastCall } from './antigravity-fast-mode.js';
 
 /** Tag of every bridge block: `dsh_tc_` + 12 hex digits. */
 const TAG_PREFIX = 'dsh_tc_';
@@ -125,16 +126,16 @@ export function serializeToolsCompact(tools, { maxBytes = DEFAULT_CATALOG_MAX_BY
 /**
  * The protocol header that replaces the read-only route note while the bridge
  * is active. English, short, and placed first so it is a stable prefix.
+ * @param instructions - extra lines of the Fast Mode offer, if any.
  */
-export function bridgeHeader(tag, catalog, fast = false, delegated = false) {
+export function bridgeHeader(tag, catalog, instructions = []) {
 	return [
 		'Tool protocol (DeepSeek Harness bridge): the harness running this conversation executes tools for you — shell, file reads and edits, search and the rest listed below. This CLI\'s own built-in tools are disabled on this route; do not call them.',
 		'To call a tool, write one block per call, with strict JSON and an object in "arguments":',
 		`<${tag}>{"name":"TOOL_NAME","arguments":{...}}</${tag}>`,
 		'Several blocks in one reply run as parallel calls. After the last block stop: write nothing after it and never invent a result. The harness runs the calls and sends each result back as "Tool result: [id=... name=...]".',
 		`When you need no tool, answer normally without any <${tag}> block.`,
-		...(fast ? fastInstructions(fast) : []),
-		...(fast && delegated ? ['Delegated task: reuse verified findings, batch independent checks. Unless instructed otherwise, report concise findings with file:line evidence, checks and unresolved issues; avoid raw logs.'] : []),
+		...instructions,
 		'Available tools (name: description; params as compact JSON Schema):',
 		catalog.text
 	].join('\n');
@@ -260,7 +261,7 @@ function parseBlock(body, allowedTools, fast, remaining) {
  * blocks are reported in `invalid` and never emitted.
  */
 export function parseToolBridgeOutput(raw, tag, allowedTools, fast) {
-	let remaining = BATCH_LIMIT;
+	let remaining = FAST_ITEMS;
 	const text = String(raw ?? '');
 	const open = `<${tag}>`;
 	const close = `</${tag}>`;
