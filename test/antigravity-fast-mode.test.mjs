@@ -381,7 +381,17 @@ test('only large successful shortcut results are excerpted; exact UTF-8 accounti
 
 test('subagent agent-message prompts drive symbol focus, respect full-output opt-outs, and survive runtime-context notices', t => {
 	const bridge = enable(t);
-	const relay = text => ({ role: 'user', source: { kind: 'agent-message', form: 'relay' }, content: [{ type: 'text', text }] });
+	const DELIVERY_GUIDANCE = 'Your final answer is delivered automatically if your parent is still online. Include the result and relevant evidence in that answer; the parent does not receive your full transcript, tool output, or reasoning. If your last action is a message to your parent, the completion notice omits your final answer; include the result and relevant evidence in that message.';
+	const relay = text => ({
+		role: 'user',
+		source: { kind: 'agent-message', form: 'relay' },
+		content: [{ type: 'text', text: 'Agent lead sent a message: ' }, { type: 'text', text }, { type: 'text', text: DELIVERY_GUIDANCE }],
+	});
+	const followUp = text => ({
+		role: 'user',
+		source: { kind: 'agent-message', form: 'relay' },
+		content: [{ type: 'text', text: 'Agent lead sent a message: ' }, { type: 'text', text }],
+	});
 	const notice = kind => ({ role: 'user', source: { kind }, content: [{ type: 'text', text: '<system-reminder>ctx</system-reminder>' }] });
 	const calls = ['a.ts', 'b.ts'].map(file_path => ({ type: 'tool-call', ...invoke(bridge, 'read', { file_path }).calls[0] }));
 	const raw = 'filler line\n'.repeat(900) + 'export function resolveSubagentToken() {\n  return 42;\n}\n' + 'other line\n'.repeat(900);
@@ -397,12 +407,23 @@ test('subagent agent-message prompts drive symbol focus, respect full-output opt
 	assert.equal(projected.optimizations, 2);
 	assert.ok(projected.messages[0].content.includes('return 42;'));
 	assert.ok(projected.messages[1].content.includes('return 42;'));
-	// Opt-out in agent-message must preserve full output.
+	// Opt-out in the delegated body must still preserve full output, while DSH delivery guidance alone must not.
 	assert.equal(fastMode.projectFastResults([relay('Show the full content of resolveSubagentToken'), ...msgs.slice(1)], bridge, 3).fastSavedBytes, 0);
+	// Reread deduplication also survives the DSH 3-block relay envelope containing "full transcript".
+	const r1 = { type: 'tool-call', ...invoke(bridge, 'read', { file_path: 'same.ts' }).calls[0] };
+	const r2 = { type: 'tool-call', ...invoke(bridge, 'read', { file_path: 'same.ts' }).calls[0] };
+	const body = 'subagent-body '.repeat(400);
+	const m1 = [relay('Check same.ts'), { role: 'assistant', content: [r1] }, { role: 'tool', toolCallId: r1.id, content: body }];
+	const d1 = fastMode.projectFastAcpDelta(m1, bridge, 2);
+	assert.ok(d1.receipt?.files?.['same.ts']);
+	const m2 = [...m1, { role: 'assistant', content: [r2] }, { role: 'tool', toolCallId: r2.id, content: body }];
+	const d2 = fastMode.projectFastAcpDelta(m2, bridge, 4, d1.receipt);
+	assert.equal(d2.rereads, 1);
+	assert.ok(d2.messages[0].content.includes(`unchanged since ${r1.id}`));
 	// priorSearch skips benign runtime-context / time-context notices between grep and parallel reads.
 	const search = { type: 'tool-call', ...invoke(bridge, 'grep', { pattern: 'resolveSubagentToken', path: 'a.ts' }).calls[0] };
 	const chained = [
-		relay('Investigate the controller'),
+		followUp('Investigate the controller'),
 		{ role: 'assistant', content: [search] },
 		{ role: 'tool', toolCallId: search.id, content: 'Line 10: export function resolveSubagentToken() {' },
 		notice('runtime-context'),

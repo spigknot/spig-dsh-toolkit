@@ -113,9 +113,18 @@ const withText = (message, text) => ({ ...message, content: typeof message.conte
 const isUser = m => m?.role === 'user' && ((m.source?.kind ?? 'user') === 'user' || m.source?.kind === 'agent-message');
 const isContextNotice = m => m?.role === 'user' && (m.source?.kind === 'runtime-context' || m.source?.kind === 'time-context');
 const callsOf = m => (m?.role === 'assistant' && Array.isArray(m.content) ? m.content.filter(b => b?.type === 'tool-call') : undefined);
+const AGENT_RELAY_PREFIX = /^Agent [^\n]+ sent a message:\s*$/u;
+const AGENT_DELIVERY_GUIDANCE = /^Your final answer is delivered automatically if your parent is still online\b/u;
 function askOf(message) {
 	const content = message?.content;
-	return typeof content === 'string' ? content : Array.isArray(content) ? content.filter(b => b?.type === 'text').map(b => b.text).join(' ') : message && '';
+	if (typeof content === 'string') return content;
+	if (!Array.isArray(content)) return message && '';
+	let texts = content.filter(b => b?.type === 'text' && typeof b.text === 'string').map(b => b.text);
+	if (message?.source?.kind === 'agent-message' && texts.length > 1) {
+		if (AGENT_RELAY_PREFIX.test(texts[0])) texts = texts.slice(1);
+		if (texts.length > 1 && AGENT_DELIVERY_GUIDANCE.test(texts.at(-1))) texts = texts.slice(0, -1);
+	}
+	return texts.join(' ');
 }
 
 /** The completed step right before `index`, only when every result is plain text. */
