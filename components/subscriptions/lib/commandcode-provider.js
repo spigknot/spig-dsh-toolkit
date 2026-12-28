@@ -21,6 +21,7 @@
  */
 
 import { createAggregatorAdapterClass } from './aggregator-adapter.js';
+import { clampPromptCacheKey as defaultClampPromptCacheKey } from './translate/responses.js';
 
 export const COMMANDCODE_PROVIDER_ID = 'commandcode';
 export const COMMANDCODE_DISPLAY_NAME = 'CommandCode';
@@ -578,14 +579,17 @@ export function createCommandCodeAdapterClass(deps) {
             const input = typeof deps.reconcileResponsesInputToolCalls === 'function'
               ? deps.reconcileResponsesInputToolCalls(converted.input)
               : converted.input;
+            const clampKey = typeof deps.clampPromptCacheKey === 'function' ? deps.clampPromptCacheKey : defaultClampPromptCacheKey;
+            const cacheKey = clampKey(options.sessionId);
             const body = {
               model: options.model,
               ...(converted.instructions === undefined ? {} : { instructions: converted.instructions }),
               input,
-              ...(options.tools !== undefined && options.tools.length > 0 ? { tools: deps.toResponsesTools(options.tools, { strict: false }), tool_choice: 'auto' } : {}),
+              ...(options.tools !== undefined && options.tools.length > 0 ? { tools: deps.toResponsesTools(options.tools, { strict: false }), tool_choice: 'auto', parallel_tool_calls: true } : {}),
               ...(options.maxTokens !== undefined ? { max_output_tokens: options.maxTokens } : {}),
               ...(effort === undefined ? {} : { reasoning: { effort, summary: 'auto' } }),
               include: ['reasoning.encrypted_content'],
+              ...(cacheKey === undefined ? {} : { prompt_cache_key: cacheKey }),
               store: false,
               stream: true,
             };

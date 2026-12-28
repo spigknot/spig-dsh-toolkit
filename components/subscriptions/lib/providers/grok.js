@@ -6,7 +6,7 @@
 import { attributionHeaders, EMPTY_RESPONSE_CODE, errorChain, LlmAdapter, LlmError, ReasoningEffortId } from '@deepseek-ai/dsh-llm';
 import { decodeJwtPayload } from '../auth/jwt.js';
 import { resolveImages } from '../translate/resolved.js';
-import { streamResponses, toResponsesInput, toResponsesTools } from '../translate/responses.js';
+import { clampPromptCacheKey, streamResponses, toResponsesInput, toResponsesTools } from '../translate/responses.js';
 import { httpLlmError, idleWatchdog, mapFetchFailure, mergeReasoning, ModelCatalogCache, discoverAcrossAccounts, discoverOrRetryAuth, isDiscoveryAborted, isMissingOrInvalidCredential, oauthEndpointError, OAuthEndpointError, } from './common.js';
 import { AccountTokenManager, DISCOVERY_TIMEOUT_MS, unionAccountCatalogs } from './accounts.js';
 import { proxiedFetch } from '../http.js';
@@ -490,6 +490,7 @@ export async function fetchGrokModels(session, fetchFn = proxiedFetch, onWarn, p
  * compatibility measure separate from assumptions about other backends.
  */
 export function grokRequestBody(options, resolved) {
+    const cacheKey = clampPromptCacheKey(options.sessionId);
     return {
         model: options.model,
         ...resolved.instructions === undefined ? {} : { instructions: resolved.instructions },
@@ -508,7 +509,7 @@ export function grokRequestBody(options, resolved) {
         // requests back to the cache-holding shard — without it every turn's
         // cache hit is shard-routing luck. The session id is the stable key
         // xAI's own docs recommend.
-        ...options.sessionId !== undefined ? { prompt_cache_key: String(options.sessionId) } : {},
+        ...cacheKey === undefined ? {} : { prompt_cache_key: cacheKey },
         store: false,
         stream: true,
     };

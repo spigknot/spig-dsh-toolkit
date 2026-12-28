@@ -248,7 +248,9 @@ export function toChatMessages(messages, system, options) {
  * @returns the wire `tools` array.
  */
 export function toChatTools(tools) {
-    return tools.map(tool => ({
+    return [...tools]
+        .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0))
+        .map(tool => ({
         type: 'function',
         function: {
             name: tool.name,

@@ -7186,6 +7186,7 @@ function codexWireEffort(effort) {
 * matching the CLI (it never sends an explicit standard tier).
 */
 function codexRequestBody(options, resolved, fast) {
+	const cacheKey = clampPromptCacheKey(options.sessionId);
 	return {
 		model: options.model,
 		instructions: resolved.instructions ?? DEFAULT_CODEX_INSTRUCTIONS,
@@ -7202,7 +7203,7 @@ function codexRequestBody(options, resolved, fast) {
 		store: false,
 		stream: true,
 		include: ["reasoning.encrypted_content"],
-		...options.sessionId !== void 0 ? { prompt_cache_key: String(options.sessionId) } : {},
+		...cacheKey === void 0 ? {} : { prompt_cache_key: cacheKey },
 		...fast ? { service_tier: CODEX_FAST_SERVICE_TIER } : {}
 	};
 }
@@ -9508,6 +9509,7 @@ async function fetchGrokModels(session, fetchFn = proxiedFetch, onWarn, previous
 * compatibility measure separate from assumptions about other backends.
 */
 function grokRequestBody(options, resolved) {
+	const cacheKey = clampPromptCacheKey(options.sessionId);
 	return {
 		model: options.model,
 		...resolved.instructions === void 0 ? {} : { instructions: resolved.instructions },
@@ -9519,7 +9521,7 @@ function grokRequestBody(options, resolved) {
 		} : {},
 		...options.maxTokens !== void 0 ? { max_output_tokens: options.maxTokens } : {},
 		...options.reasoningEffort !== void 0 ? { reasoning: { effort: String(options.reasoningEffort) } } : {},
-		...options.sessionId !== void 0 ? { prompt_cache_key: String(options.sessionId) } : {},
+		...cacheKey === void 0 ? {} : { prompt_cache_key: cacheKey },
 		store: false,
 		stream: true
 	};
@@ -9929,7 +9931,7 @@ function toChatMessages(messages, system, options) {
 * @returns the wire `tools` array.
 */
 function toChatTools(tools) {
-	return tools.map((tool) => ({
+	return [...tools].sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0).map((tool) => ({
 		type: "function",
 		function: {
 			name: tool.name,
@@ -11393,7 +11395,7 @@ function replayBlocks(message, model, wireModel = model) {
 function toAntigravityTools(tools, model = "gemini") {
 	if (tools.length === 0) return [];
 	const legacy = /^(claude-|gpt-oss-)/.test(model);
-	return [{ functionDeclarations: tools.map((tool) => ({
+	return [{ functionDeclarations: [...tools].sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0).map((tool) => ({
 		name: tool.name,
 		description: tool.description,
 		[legacy ? "parameters" : "parametersJsonSchema"]: antigravityToolParameters(tool.parameters, legacy)
@@ -14632,6 +14634,7 @@ function apply(ctx, config) {
 		toResponsesInput,
 		toResponsesTools,
 		reconcileResponsesInputToolCalls,
+		clampPromptCacheKey,
 		streamResponses,
 		toAnthropicMessages: (messages) => assembleAnthropicMessages(messages).messages,
 		toAnthropicSystem,

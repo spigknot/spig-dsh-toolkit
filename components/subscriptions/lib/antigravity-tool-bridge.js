@@ -112,7 +112,9 @@ function renderCatalog(tools, [toolMax, propertyMax]) {
  * budget, which `overBudget` reports).
  */
 export function serializeToolsCompact(tools, { maxBytes = DEFAULT_CATALOG_MAX_BYTES } = {}) {
-	const list = (tools ?? []).filter((tool) => typeof tool?.name === 'string' && tool.name.length > 0);
+	const list = (tools ?? [])
+		.filter((tool) => typeof tool?.name === 'string' && tool.name.length > 0)
+		.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
 	let text = '';
 	let level = 0;
 	for (; level < LEVELS.length; level += 1) {

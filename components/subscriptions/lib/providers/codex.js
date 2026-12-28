@@ -9,7 +9,7 @@ import { attributionHeaders, EMPTY_RESPONSE_CODE, errorChain, LlmAdapter, LlmErr
 import { ToolCallId } from '../compat.js';
 import { decodeJwtPayload } from '../auth/jwt.js';
 import { resolveImages } from '../translate/resolved.js';
-import { streamResponses, toResponsesInput, toResponsesTools } from '../translate/responses.js';
+import { clampPromptCacheKey, streamResponses, toResponsesInput, toResponsesTools } from '../translate/responses.js';
 import { observeUsage } from '../usage-observer.js';
 import { deterministicSessionId, effortDisplayName, httpLlmError, idleWatchdog, mapFetchFailure, mergeReasoning, ModelCatalogCache, discoverAcrossAccounts, discoverOrRetryAuth, isDiscoveryAborted, isDiscoveryAuthFailure, isMissingOrInvalidCredential, oauthEndpointError, OAuthEndpointError, } from './common.js';
 import { AccountTokenManager, DISCOVERY_TIMEOUT_MS, unionAccountCatalogs } from './accounts.js';
@@ -601,6 +601,7 @@ export function codexWireEffort(effort) {
  * matching the CLI (it never sends an explicit standard tier).
  */
 export function codexRequestBody(options, resolved, fast) {
+    const cacheKey = clampPromptCacheKey(options.sessionId);
     return {
         model: options.model,
         instructions: resolved.instructions ?? DEFAULT_CODEX_INSTRUCTIONS,
@@ -617,7 +618,7 @@ export function codexRequestBody(options, resolved, fast) {
         store: false,
         stream: true,
         include: ['reasoning.encrypted_content'],
-        ...options.sessionId !== undefined ? { prompt_cache_key: String(options.sessionId) } : {},
+        ...cacheKey === undefined ? {} : { prompt_cache_key: cacheKey },
         ...fast ? { service_tier: CODEX_FAST_SERVICE_TIER } : {},
     };
 }

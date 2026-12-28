@@ -54,7 +54,7 @@ test('with tools the prompt opens with the bridge header, no read-only note, and
 	const result = await agy.run({ model: 'm', messages: [ask('list the repo')], tools, sessionId: 'route-1' });
 	const { prompt, settings } = calls[0];
 	assert.match(result.bridge.tag, /^dsh_tc_[0-9a-f]{12}$/u);
-	assert.deepEqual(result.bridge.tools, ['read', 'pwsh']);
+	assert.deepEqual(result.bridge.tools, ['pwsh', 'read']);
 	assert.ok(prompt.startsWith('Tool protocol (DeepSeek Harness bridge)'));
 	assert.ok(prompt.includes(`<${result.bridge.tag}>{"name":"TOOL_NAME"`));
 	assert.ok(prompt.endsWith('list the repo'));

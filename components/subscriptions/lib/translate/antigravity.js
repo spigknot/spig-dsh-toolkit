@@ -61,7 +61,9 @@ export function toAntigravityTools(tools, model = 'gemini') {
         return [];
     const legacy = /^(claude-|gpt-oss-)/.test(model);
     return [{
-            functionDeclarations: tools.map(tool => ({
+            functionDeclarations: [...tools]
+                .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0))
+                .map(tool => ({
                 name: tool.name,
                 description: tool.description,
                 [legacy ? 'parameters' : 'parametersJsonSchema']: antigravityToolParameters(tool.parameters, legacy),

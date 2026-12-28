@@ -538,7 +538,7 @@ export function toAiStudioRequest(options, messages, deps) {
   const tools = typeof toAntigravityTools === 'function'
     ? toAntigravityTools(options.tools ?? [], options.model)
     : (options.tools ?? []).length > 0
-      ? [{ functionDeclarations: (options.tools ?? []).map(t => ({ name: t.name, description: t.description, parametersJsonSchema: t.parameters })) }]
+      ? [{ functionDeclarations: [...(options.tools ?? [])].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)).map(t => ({ name: t.name, description: t.description, parametersJsonSchema: t.parameters })) }]
       : [];
   const thinkingConfig = aiStudioThinkingConfig(options.model, options.reasoningEffort, options.maxTokens, LlmError);
   const generationConfig = {
