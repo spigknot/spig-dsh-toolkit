@@ -5,6 +5,7 @@ import { FastMode } from './operations/fast-mode.js';
 import { EfficiencySeries } from './operations/series.js';
 import { registerOperationsRpc } from './operations/rpc.js';
 import { PowerShell } from './operations/powershell.js';
+import { registerPostExecuteEnrichment } from './operations/post-execute.js';
 
 /**
  * SPIG Ops: optional efficiency and Windows shell policy. Off by default.
@@ -42,6 +43,7 @@ export const operationsComponent = {
       ctx.reflect.provide(EFFICIENCY_SERVICE, service);
       const powershell = process.platform === 'win32'
         ? new PowerShell(ctx, join(dirname(fast.filePath), 'operations-powershell.json')) : null;
+      registerPostExecuteEnrichment(ctx);
       registerOperationsRpc(ctx, series, fast, powershell);
       return () => { close(); return series.close(); };
     },

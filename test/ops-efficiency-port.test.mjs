@@ -126,14 +126,19 @@ test('the Toolkit Config keeps the operations section', () => {
 test('no model, session event or sibling code; only the Windows module may touch shell and tools', () => {
   const dir = join(ROOT, 'src/components/operations');
   const files = ['../operations.js', ...readdirSync(dir)];
-  assert.deepEqual(files.sort(), ['../operations.js', 'agy-fast.js', 'fast-mode.js', 'lock.js', 'powershell.js', 'rpc.js', 'samples.js', 'series.js', 'service.js']);
+  assert.deepEqual(files.sort(), [
+    '../operations.js', 'agy-fast.js', 'edit-hints.js', 'error-hydrate.js', 'fast-mode.js',
+    'lock.js', 'output-filter.js', 'path-suggest.js', 'post-execute.js', 'powershell.js',
+    'rpc.js', 'samples.js', 'series.js', 'service.js',
+  ]);
   const source = files.map(f => readFileSync(join(dir, f), 'utf8')).join('\n');
   const imports = [...source.matchAll(/from '([^']+)'/g)].map(m => m[1]).filter(s => !s.startsWith('node:') && !s.startsWith('./'));
   assert.deepEqual(imports.sort(), ['../../core/agy-fast-view.js', '../../core/browser-owner.js', '@deepseek-ai/dsh-home-paths', '@deepseek-ai/dsh-tools']);
   assert.doesNotMatch(source, /session\/event|llm|import\(/);
   for (const file of files) {
     const code = readFileSync(join(dir, file), 'utf8');
-    if (file !== 'powershell.js') assert.doesNotMatch(code, /(?:ctx|web)\.get\('(?!connection')|tools\/pre-execute|\.guard\(/);
-    else assert.doesNotMatch(code, /\.get\('(?!shell'|tools'|dsh-win-pwsh7')|node:child_process/);
+    if (file === 'powershell.js') assert.doesNotMatch(code, /\.get\('(?!shell'|tools'|dsh-win-pwsh7')|node:child_process/);
+    else if (file === 'post-execute.js') assert.doesNotMatch(code, /\.get\('(?!sessions'|tokenMeter')|tools\/pre-execute|\.guard\(|node:child_process/);
+    else assert.doesNotMatch(code, /(?:ctx|web)\.get\('(?!connection')|tools\/pre-execute|\.guard\(/);
   }
 });

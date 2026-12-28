@@ -446,6 +446,11 @@ Eficiência e proteção opcional do PowerShell no Windows, desligadas por padr�
 | `src/components/operations/fast-mode.js` | `FastMode` | Interruptor do Fast Mode em `operations-efficiency.json`; herda a escolha antiga até haver uma nova. |
 | `src/components/operations/agy-fast.js` | `fastOffer`, `fastViews` | Política pura do Fast Mode: o que anunciar e quais posições manter. |
 | `src/components/operations/powershell.js` | `PowerShell` | Windows: lê `shell.program`, verifica a versão pelo executor do DSH, registra `spig_pwsh_status` (só consulta) e protege apenas `pwsh` com `tools.guard` quando solicitado. Sem dependência do plugin externo. |
+| `src/components/operations/output-filter.js` | `stripAnsiAndSpinners`, `computeWaterFillBudgets`, `filterShellOutput` | Normalização ANSI/spinner, water-filling, folding de fases verdes, alertas exit-0 e Head-Tail (28%/72%) em falhas de shell. |
+| `src/components/operations/error-hydrate.js` | `hydrateErrorContext`, `parseErrorLocations`, `resolveInsideCwd` | Hidratação de contexto de código (±2 linhas, até 3 locais) em falhas de build/teste, confinada ao `cwd` e bloqueando arquivos sensíveis. |
+| `src/components/operations/path-suggest.js` | `suggestPaths`, `clearPathSuggestCache` | Sugestão rápida (<40 ms) de caminhos existentes no workspace em erros `ENOENT`. |
+| `src/components/operations/edit-hints.js` | `detectWhitespaceMismatchHint`, `findClosestRegionSnippet`, `buildEditFailureHint` | Diagnóstico de tabs/espaços, CRLF/LF e região mais próxima em falhas de `edit`/`apply_patch`. |
+| `src/components/operations/post-execute.js` | `enrichPostExecute`, `registerPostExecuteEnrichment` | Waterfall `tools/post-execute` transparente (shell filter + error-hydrate, ENOENT suggest, edit hints e aviso multimodal `>150k` via `tokenMeter`). |
 | `src/components/operations/rpc.js` | `registerOperationsRpc` | `status`, `metrics` (`pause`, `resume`, `clear`, `forget-legacy`), `fast` e `powershell` (`{}` verifica, `{enabled: boolean}` salva e verifica), só para o dono. |
 | `src/client/operations-client.js` | `createOperationsClient` | Aba SPIG Ops (PT/EN): Fast Mode, cartão PowerShell no Windows e métricas dos quatro provedores. |
 
