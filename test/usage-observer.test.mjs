@@ -36,11 +36,18 @@ test('the stream is the same with no listener, a dead one or a throwing one', as
   for (const sink of sinks) assert.deepEqual(await run(good, { sink, options: {} }), good);
 });
 
-test('Subscriptions reports usage from its four adapters and keeps no metrics of its own', () => {
+test('Subscriptions reports usage from all provider adapters and keeps no metrics of its own', () => {
   const read = f => readFileSync(new URL(`../components/subscriptions/lib/${f}`, import.meta.url), 'utf8');
   const host = read('index.js');
-  assert.equal(host.match(/onMetrics: onUsage/gu).length, 4);
-  for (const [file, provider] of [['index.js', 'claude'], ['index.js', 'codex'], ['providers/claude.js', 'claude'], ['providers/codex.js', 'codex'], ['muse-provider.js', 'muse']]) {
+  assert.equal(host.match(/onMetrics: onUsage/gu).length, 11);
+  for (const [file, provider] of [
+    ['index.js', 'claude'], ['index.js', 'codex'], ['index.js', 'grok'], ['index.js', 'copilot'],
+    ['providers/claude.js', 'claude'], ['providers/codex.js', 'codex'],
+    ['providers/grok.js', 'grok'], ['providers/copilot.js', 'copilot'],
+    ['muse-provider.js', 'muse'], ['commandcode-provider.js', 'commandcode'],
+    ['opengateway-provider.js', 'opengateway'], ['opencode-provider.js', 'opencode'],
+    ['aistudio-provider.js', 'aistudio'], ['liquid-provider.js', 'liquid'],
+  ]) {
     assert.match(read(file), new RegExp(`observeUsage\\([\\s\\S]*?provider:\\s*['"]${provider}['"]`, 'u'), `${file} ${provider}`);
   }
   for (const file of ['index.js', 'client.js', 'auth/rpc.js']) assert.doesNotMatch(read(file), /agyMetrics|AgyMetrics|providerMetrics|agy-metrics\.json/u, file);

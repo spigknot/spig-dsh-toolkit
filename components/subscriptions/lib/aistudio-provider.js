@@ -14,6 +14,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { createAggregatorAdapterClass } from './aggregator-adapter.js';
+import { observeUsage } from './usage-observer.js';
 
 export const AISTUDIO_PROVIDER_ID = 'aistudio';
 export const AISTUDIO_LLM_ROUTE = 'spig-aistudio';
@@ -788,7 +789,12 @@ export function createAiStudioAdapterClass(deps) {
         if (!response.body) {
           throw new LlmError('Google AI Studio returned an empty response body.', 'STREAM_CLOSED');
         }
-        yield* streamAiStudio(response.body, deps, attachments, watchdog.signal, watchdog.pulse);
+        yield* observeUsage(streamAiStudio(response.body, deps, attachments, watchdog.signal, watchdog.pulse), {
+          sink: this.options.onMetrics,
+          provider: 'aistudio',
+          options,
+          delegated: this.options.isDelegated?.(options.sessionId) === true,
+        });
       } catch (error) {
         if (error instanceof LlmError) throw error;
         throw mapFetchFailure('Google AI Studio', error, watchdog, options.signal);

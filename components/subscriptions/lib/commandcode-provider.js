@@ -22,6 +22,7 @@
 
 import { createAggregatorAdapterClass } from './aggregator-adapter.js';
 import { clampPromptCacheKey as defaultClampPromptCacheKey } from './translate/responses.js';
+import { observeUsage } from './usage-observer.js';
 
 export const COMMANDCODE_PROVIDER_ID = 'commandcode';
 export const COMMANDCODE_DISPLAY_NAME = 'CommandCode';
@@ -660,9 +661,17 @@ export function createCommandCodeAdapterClass(deps) {
         }
         if (response.body === null) throw new deps.LlmError('commandcode API returned no response body', deps.EMPTY_RESPONSE_CODE);
         const pulse = () => watchdog.pulse();
-        if (wire === 'messages') yield* deps.streamAnthropic(response.body, pulse);
-        else if (wire === 'responses') yield* deps.streamResponses(response.body, pulse);
-        else yield* deps.streamChatCompletions(response.body, pulse);
+        const rawStream = wire === 'messages'
+          ? deps.streamAnthropic(response.body, pulse)
+          : wire === 'responses'
+            ? deps.streamResponses(response.body, pulse)
+            : deps.streamChatCompletions(response.body, pulse);
+        yield* observeUsage(rawStream, {
+          sink: this.options.onMetrics,
+          provider: 'commandcode',
+          options,
+          delegated: this.options.isDelegated?.(options.sessionId) === true,
+        });
       } catch (error) {
         throw deps.mapFetchFailure('commandcode API', error, watchdog, options.signal);
       } finally {

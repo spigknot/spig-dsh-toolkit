@@ -30,6 +30,7 @@
 
 import { createAggregatorAdapterClass } from "./aggregator-adapter.js";
 import { OPENGATEWAY_API_BASE } from "./opengateway-account.js";
+import { observeUsage } from "./usage-observer.js";
 
 export { OPENGATEWAY_API_BASE };
 
@@ -701,9 +702,17 @@ export function createOpenGatewayAdapterClass(deps = {}) {
 					);
 				}
 				const pulse = () => watchdog.pulse?.();
-				if (dispatch.translator === "chat") yield* streamChatCompletions(response.body, pulse);
-				else if (dispatch.translator === "responses") yield* streamResponses(response.body, pulse);
-				else yield* streamAnthropic(response.body, pulse, undefined);
+				const rawStream = dispatch.translator === "chat"
+					? streamChatCompletions(response.body, pulse)
+					: dispatch.translator === "responses"
+						? streamResponses(response.body, pulse)
+						: streamAnthropic(response.body, pulse, undefined);
+				yield* observeUsage(rawStream, {
+					sink: this.options.onMetrics,
+					provider: "opengateway",
+					options,
+					delegated: this.options.isDelegated?.(options.sessionId) === true,
+				});
 			} catch (error) {
 				if (typeof mapFetchFailure === "function") throw mapFetchFailure("opengateway API", error, watchdog, options.signal);
 				throw error;

@@ -55,6 +55,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { createAggregatorAdapterClass } from "./aggregator-adapter.js";
+import { observeUsage } from "./usage-observer.js";
 
 // ---------------------------------------------------------------------------
 // Identity & fixed origins (allowlist — no custom bases, no row URLs)
@@ -1011,9 +1012,17 @@ export function createOpenCodeAdapterClass(deps = {}) {
 					throw new ErrorCtor("opencode API returned no response body", typeof EMPTY_RESPONSE_CODE === "string" ? EMPTY_RESPONSE_CODE : "EMPTY_RESPONSE");
 				}
 				const pulse = () => watchdog.pulse?.();
-				if (translator === "chat") yield* streamChatCompletions(response.body, pulse);
-				else if (translator === "anthropic") yield* streamAnthropic(response.body, pulse, undefined);
-				else yield* streamResponses(response.body, pulse);
+				const rawStream = translator === "chat"
+					? streamChatCompletions(response.body, pulse)
+					: translator === "anthropic"
+						? streamAnthropic(response.body, pulse, undefined)
+						: streamResponses(response.body, pulse);
+				yield* observeUsage(rawStream, {
+					sink: this.options.onMetrics,
+					provider: "opencode",
+					options,
+					delegated: this.options.isDelegated?.(options.sessionId) === true,
+				});
 			} catch (error) {
 				if (typeof mapFetchFailure === "function") throw mapFetchFailure("opencode API", error, watchdog, options.signal);
 				throw error;

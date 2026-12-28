@@ -9698,8 +9698,13 @@ var GrokAdapter = class extends LlmAdapter {
 				...this.options.onWarn === void 0 ? {} : { onWarn: this.options.onWarn }
 			});
 			if (response.body === null) throw new LlmError("grok API returned no response body", EMPTY_RESPONSE_CODE);
-			yield* streamResponses(response.body, () => {
+			yield* observeUsage(streamResponses(response.body, () => {
 				watchdog.pulse();
+			}), {
+				sink: this.options.onMetrics,
+				provider: "grok",
+				options,
+				delegated: this.options.isDelegated?.(options.sessionId) === true
 			});
 		} catch (error) {
 			throw mapFetchFailure("grok API", error, watchdog, options.signal);
@@ -10960,12 +10965,18 @@ var CopilotAdapter = class CopilotAdapter extends LlmAdapter {
 			const pulse = () => {
 				watchdog.pulse();
 			};
-			if (wire === "responses") {
+			const rawStream = wire === "responses" ? (() => {
 				const normalizer = new CopilotResponsesItemNormalizer((callIds, items) => {
 					this.captureReasoning(scope, callIds, items);
 				});
-				yield* streamResponses(response.body, pulse, (event) => normalizer.push(event));
-			} else yield* streamChatCompletions(response.body, pulse);
+				return streamResponses(response.body, pulse, (event) => normalizer.push(event));
+			})() : streamChatCompletions(response.body, pulse);
+			yield* observeUsage(rawStream, {
+				sink: this.options.onMetrics,
+				provider: "copilot",
+				options,
+				delegated: this.options.isDelegated?.(options.sessionId) === true
+			});
 		} catch (error) {
 			throw mapFetchFailure("copilot API", error, watchdog, options.signal);
 		} finally {
@@ -14785,6 +14796,8 @@ function apply(ctx, config) {
 				onCatalogChanged: catalogChanged,
 				accountCatalogStore: (account) => accountCatalogStore("grok", account),
 				defaultEffortOf: (model) => defaultEffortOf("grok", model),
+				onMetrics: onUsage,
+				isDelegated: isDelegatedSession,
 				pool: () => poolAdapter
 			});
 			adapters.set("grok", adapter);
@@ -14817,6 +14830,8 @@ function apply(ctx, config) {
 				onCatalogChanged: catalogChanged,
 				accountCatalogStore: (account) => accountCatalogStore("copilot", account),
 				defaultEffortOf: (model) => defaultEffortOf("copilot", model),
+				onMetrics: onUsage,
+				isDelegated: isDelegatedSession,
 				pool: () => poolAdapter
 			});
 			adapters.set("copilot", copilotAdapter);
@@ -14982,6 +14997,8 @@ function apply(ctx, config) {
 				onCatalogChanged: catalogChanged,
 				accountCatalogStore: (account) => accountCatalogStore("commandcode", account),
 				defaultEffortOf: (model) => defaultEffortOf("commandcode", model),
+				onMetrics: onUsage,
+				isDelegated: isDelegatedSession,
 				pool: () => preferences.rotationAllowedFor("commandcode") ? poolAdapter : void 0
 			});
 			adapters.set("commandcode", adapter);
@@ -15008,6 +15025,8 @@ function apply(ctx, config) {
 				catalogStore: catalogStore("opengateway"), onCatalogChanged: catalogChanged,
 				accountCatalogStore: (account) => accountCatalogStore("opengateway", account),
 				defaultEffortOf: (model) => defaultEffortOf("opengateway", model),
+				onMetrics: onUsage,
+				isDelegated: isDelegatedSession,
 				pool: () => preferences.rotationAllowedFor("opengateway") ? poolAdapter : void 0
 			});
 			adapters.set("opengateway", adapter);
@@ -15042,6 +15061,8 @@ function apply(ctx, config) {
 				onCatalogChanged: catalogChanged,
 				accountCatalogStore: (account) => accountCatalogStore("opencode", account),
 				defaultEffortOf: (model) => defaultEffortOf("opencode", model),
+				onMetrics: onUsage,
+				isDelegated: isDelegatedSession,
 				pool: () => preferences.rotationAllowedFor("opencode") ? poolAdapter : void 0
 			});
 			adapters.set("opencode", adapter);
@@ -15104,6 +15125,8 @@ function apply(ctx, config) {
 				onCatalogChanged: catalogChanged,
 				accountCatalogStore: (account) => accountCatalogStore("aistudio", account),
 				defaultEffortOf: (model) => defaultEffortOf("aistudio", model),
+				onMetrics: onUsage,
+				isDelegated: isDelegatedSession,
 				pool: () => preferences.rotationAllowedFor("aistudio") ? poolAdapter : void 0
 			});
 			adapters.set("aistudio", adapter);
@@ -15139,6 +15162,8 @@ function apply(ctx, config) {
 				onCatalogChanged: catalogChanged,
 				accountCatalogStore: (account) => accountCatalogStore("liquid", account),
 				defaultEffortOf: (model) => defaultEffortOf("liquid", model),
+				onMetrics: onUsage,
+				isDelegated: isDelegatedSession,
 				pool: () => preferences.rotationAllowedFor("liquid") ? poolAdapter : void 0
 			});
 			adapters.set("liquid", adapter);

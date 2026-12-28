@@ -12,6 +12,7 @@
  */
 
 import { createAggregatorAdapterClass } from './aggregator-adapter.js';
+import { observeUsage } from './usage-observer.js';
 
 export const LIQUID_PROVIDER_ID = 'liquid';
 export const LIQUID_LLM_ROUTE = 'spig-liquid';
@@ -347,7 +348,12 @@ export function createLiquidAdapterClass(deps) {
         if (!response.body) {
           throw new LlmError('Liquid AI returned an empty response body.', 'STREAM_CLOSED');
         }
-        yield* streamChatCompletions(response.body, watchdog.pulse);
+        yield* observeUsage(streamChatCompletions(response.body, watchdog.pulse), {
+          sink: this.options.onMetrics,
+          provider: 'liquid',
+          options,
+          delegated: this.options.isDelegated?.(options.sessionId) === true,
+        });
       } catch (error) {
         if (error instanceof LlmError) throw error;
         throw mapFetchFailure('Liquid AI', error, watchdog, options.signal);

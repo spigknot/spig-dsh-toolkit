@@ -11,6 +11,7 @@ import { httpLlmError, idleWatchdog, mapFetchFailure, mergeReasoning, ModelCatal
 import { AccountTokenManager, DISCOVERY_TIMEOUT_MS, unionAccountCatalogs } from './accounts.js';
 import { proxiedFetch } from '../http.js';
 import { DEFAULT_RATE_LIMIT_WAIT, DEFAULT_RETRY, jsonBody, resetFromFields, subscriptionRetryPolicy, } from './rate-limit.js';
+import { observeUsage } from '../usage-observer.js';
 export const GROK_CLIENT_ID = 'b1a00492-073a-47ea-816f-4c329264a828';
 export const GROK_DISCOVERY_URL = 'https://auth.x.ai/.well-known/openid-configuration';
 export const GROK_API_URL = 'https://api.x.ai/v1/responses';
@@ -720,7 +721,12 @@ export class GrokAdapter extends LlmAdapter {
             if (response.body === null) {
                 throw new LlmError('grok API returned no response body', EMPTY_RESPONSE_CODE);
             }
-            yield* streamResponses(response.body, () => { watchdog.pulse(); });
+            yield* observeUsage(streamResponses(response.body, () => { watchdog.pulse(); }), {
+                sink: this.options.onMetrics,
+                provider: 'grok',
+                options,
+                delegated: this.options.isDelegated?.(options.sessionId) === true,
+            });
         }
         catch (error) {
             throw mapFetchFailure('grok API', error, watchdog, options.signal);

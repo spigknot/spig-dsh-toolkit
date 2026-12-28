@@ -14,6 +14,7 @@
  * unchanged.
  */
 import { EMPTY_RESPONSE_CODE, errorChain, LlmAdapter, LlmError, ReasoningEffortId } from '@deepseek-ai/dsh-llm';
+import { observeUsage } from '../usage-observer.js';
 import { resolveImages } from '../translate/resolved.js';
 import { streamChatCompletions, toChatMessages, toChatTools, } from '../translate/chat-completions.js';
 import { streamResponses, toResponsesInput, toResponsesTools } from '../translate/responses.js';
@@ -861,16 +862,19 @@ export class CopilotAdapter extends LlmAdapter {
                 throw new LlmError('copilot API returned no response body', EMPTY_RESPONSE_CODE);
             }
             const pulse = () => { watchdog.pulse(); };
-            if (wire === 'responses') {
+            const rawStream = wire === 'responses' ? (() => {
                 // The normalizer doubles as the capture point for completed reasoning.
                 const normalizer = new CopilotResponsesItemNormalizer((callIds, items) => {
                     this.captureReasoning(scope, callIds, items);
                 });
-                yield* streamResponses(response.body, pulse, event => normalizer.push(event));
-            }
-            else {
-                yield* streamChatCompletions(response.body, pulse);
-            }
+                return streamResponses(response.body, pulse, event => normalizer.push(event));
+            })() : streamChatCompletions(response.body, pulse);
+            yield* observeUsage(rawStream, {
+                sink: this.options.onMetrics,
+                provider: 'copilot',
+                options,
+                delegated: this.options.isDelegated?.(options.sessionId) === true,
+            });
         }
         catch (error) {
             throw mapFetchFailure('copilot API', error, watchdog, options.signal);
