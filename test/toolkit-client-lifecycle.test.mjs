@@ -652,6 +652,10 @@ test('plugins.detail.section renders Versions only for spig-dsh-toolkit and call
       ok: true,
       value: { status: 'listed', installed: '2.4.0-rc.2', checkedAt: 1000, repo: 'spigknot/spig-dsh-toolkit', source: 'github', versions: [] },
     }),
+    'spig-toolkit.installVersion': async (payload) => ({
+      ok: true,
+      value: { status: 'installed', from: '2.4.0-rc.2', to: payload.version, application: 'applied', rebootRequired: true },
+    }),
   });
   t.after(h.dispose);
   const versionsSlot = h.slots.get('spig-dsh-toolkit-versions');
@@ -663,4 +667,61 @@ test('plugins.detail.section renders Versions only for spig-dsh-toolkit and call
   const checked = await injected.controller.checkVersions({ force: true });
   assert.equal(checked.status, 'listed');
   assert.ok(h.calls.includes('spig-toolkit.checkVersions'));
+  const installed = await injected.controller.installVersion('2.5.0');
+  assert.equal(installed.to, '2.5.0');
+  assert.equal(installed.rebootRequired, true);
+  assert.ok(h.calls.includes('spig-toolkit.installVersion'));
+});
+
+test('SpigToolkitVersionsSection shows Install button, confirmation, link warning, and reboot banner', async t => {
+  const stateValues = [
+    {
+      phase: 'done',
+      data: {
+        status: 'listed',
+        installed: '2.6.0-rc.4',
+        checkedAt: 1000,
+        repo: 'spigknot/spig-dsh-toolkit',
+        source: 'github',
+        installKind: 'link',
+        pendingRestart: { from: '2.6.0-rc.4', to: '2.6.0-rc.5', application: 'applied' },
+        versions: [{
+          version: '2.6.0-rc.6',
+          tag: 'v2.6.0-rc.6',
+          prerelease: true,
+          publishedAt: 1000,
+          url: 'https://github.com/spigknot/spig-dsh-toolkit/releases/tag/v2.6.0-rc.6',
+          assetUrl: 'https://github.com/spigknot/spig-dsh-toolkit/releases/download/v2.6.0-rc.6/spig-dsh-toolkit-2.6.0-rc.6.tgz',
+        }],
+      },
+    },
+    true,
+    { version: '2.6.0-rc.6', assetUrl: 'https://github.com/spigknot/spig-dsh-toolkit/releases/download/v2.6.0-rc.6/spig-dsh-toolkit-2.6.0-rc.6.tgz' },
+    { phase: 'idle', version: null, result: null, error: null },
+  ];
+  let idx = 0;
+  const statefulReact = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState: (initial) => [idx < stateValues.length ? stateValues[idx++] : initial, () => {}],
+    useCallback: (fn) => fn,
+    useEffect() {},
+  };
+  const h = harness([], {}, {}, statefulReact);
+  t.after(h.dispose);
+  const versionsSlot = h.slots.get('spig-dsh-toolkit-versions');
+  const injected = versionsSlot.options.inject();
+  const tree = versionsSlot.component({ ...injected, subject: { kind: 'bundle', pkg: { name: 'spig-dsh-toolkit', version: '2.6.0-rc.4', source: 'link:D:/dev' } } });
+  const found = { installLatest: false, installRow: false, confirmBox: false, rebootNotice: false, linkWarn: false };
+  function walk(node) {
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (typeof node === 'string' && /link:/i.test(node)) found.linkWarn = true;
+    if (!node || typeof node !== 'object') return;
+    if (node.props?.['data-spig-install-latest'] === '2.6.0-rc.6') found.installLatest = true;
+    if (node.props?.['data-spig-install-version'] === '2.6.0-rc.6') found.installRow = true;
+    if (node.props?.['data-spig-install-confirm'] === '2.6.0-rc.6') found.confirmBox = true;
+    if (node.props?.['data-spig-reboot-notice'] === '2.6.0-rc.5') found.rebootNotice = true;
+    walk(node.children);
+  }
+  walk(tree);
+  assert.deepEqual(found, { installLatest: true, installRow: true, confirmBox: true, rebootNotice: true, linkWarn: true });
 });

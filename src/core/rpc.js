@@ -4,10 +4,12 @@
  * browser client can call `rpc.call('/api', 'spig-toolkit.status', {})` and
  * `rpc.call('/api', 'spig-toolkit.setComponent', { id, enabled })`.
  */
-import { createVersionChecker } from "./versions.js";
+import { admittedBrowserOwner } from "./browser-owner.js";
+import { createVersionChecker, createVersionInstaller } from "./versions.js";
 
 export const TOOLKIT_RPC_PREFIX = "spig-toolkit.";
-export const TOOLKIT_RPC_ENDPOINTS = ["status", "setComponent", "setProviderOrder", "checkVersions"];
+export const TOOLKIT_RPC_ENDPOINTS = ["status", "setComponent", "setProviderOrder", "checkVersions", "installVersion"];
+const OWNER_ONLY_ENDPOINTS = new Set(["installVersion"]);
 
 function readEnvelope(body) {
   if (typeof body !== "object" || body === null) return undefined;
@@ -61,6 +63,25 @@ export async function dispatchToolkitRpc(manager, endpoint, payload, options = {
         const force = Boolean(payload && typeof payload === "object" && payload.force === true);
         return { ok: true, value: await checker.check({ force }) };
       }
+      case "installVersion": {
+        if (!payload || typeof payload !== "object" || typeof payload.version !== "string" || payload.version.trim() === "") {
+          return rpcError("toolkit/bad-request", "installVersion requires { version: string }");
+        }
+        const installer = options.versionInstaller;
+        if (!installer || typeof installer.install !== "function") {
+          return rpcError("toolkit/unavailable", "Version installer is unavailable.");
+        }
+        const outcome = await installer.install({ version: payload.version.trim() });
+        if (!outcome?.ok) {
+          return rpcError("toolkit/install-failed", outcome?.message ?? "Installation failed.", {
+            code: outcome?.code ?? "install-failed",
+            restored: Boolean(outcome?.restored),
+            ...(outcome?.from ? { from: outcome.from } : {}),
+            ...(outcome?.to ? { to: outcome.to } : {}),
+          });
+        }
+        return { ok: true, value: outcome.value };
+      }
       default:
         return rpcError("toolkit/not-found", `unknown endpoint "${endpoint}"`);
     }
@@ -69,13 +90,17 @@ export async function dispatchToolkitRpc(manager, endpoint, payload, options = {
   }
 }
 
-function fetchRouteFor(endpoint, manager, options) {
+function fetchRouteFor(endpoint, manager, options, connection = null) {
   const method = `${TOOLKIT_RPC_PREFIX}${endpoint}`;
+  const requireOwner = OWNER_ONLY_ENDPOINTS.has(endpoint);
   return {
     path: `/api/${method}`,
     methods: ["POST"],
     requestBody: "buffered",
     fetch: async (request) => {
+      if (requireOwner && !admittedBrowserOwner(connection, request)) {
+        return new Response("forbidden", { status: 403 });
+      }
       if (request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") {
         return new Response("content type must be application/json", { status: 415 });
       }
@@ -150,17 +175,27 @@ function eventsRouteFor(manager) {
 }
 
 export function registerToolkitRpc(ctx, manager, options = {}) {
+  const getPluginManager = options.getPluginManager ?? (() => ctx?.get?.("pluginManager"));
+  const hasHmr = options.hasHmr ?? (() => ctx?.get?.("hmr") !== undefined);
   const versionChecker = options.versionChecker ?? createVersionChecker({
     getInstalledVersion: () => manager.identity?.version || undefined,
+    getPluginManager,
   });
-  const dispatchOptions = { ...options, versionChecker };
+  const versionInstaller = options.versionInstaller ?? createVersionInstaller({
+    versionChecker,
+    getPluginManager,
+    getInstalledVersion: () => manager.identity?.version || undefined,
+    hasHmr,
+  });
+  const dispatchOptions = { ...options, versionChecker, versionInstaller };
   ctx.inject(["connection"], (connCtx) => {
     const connection = connCtx.get("connection");
     const register = connection?.fetch?.register;
     if (typeof register !== "function") return;
     for (const endpoint of TOOLKIT_RPC_ENDPOINTS) {
+      if (OWNER_ONLY_ENDPOINTS.has(endpoint)) continue;
       connCtx.effect(
-        () => register(fetchRouteFor(endpoint, manager, dispatchOptions)),
+        () => register(fetchRouteFor(endpoint, manager, dispatchOptions, connection)),
         `spig-dsh-toolkit: /api/${TOOLKIT_RPC_PREFIX}${endpoint} route`,
       );
     }
@@ -168,5 +203,16 @@ export function registerToolkitRpc(ctx, manager, options = {}) {
       () => register(eventsRouteFor(manager)),
       `spig-dsh-toolkit: /api/${TOOLKIT_RPC_PREFIX}events route`,
     );
+  });
+  ctx.inject(["connection", "connection.authentication"], (connCtx) => {
+    const connection = connCtx.get("connection");
+    const register = connection?.fetch?.register;
+    if (typeof register !== "function") return;
+    for (const endpoint of OWNER_ONLY_ENDPOINTS) {
+      connCtx.effect(
+        () => register(fetchRouteFor(endpoint, manager, dispatchOptions, connection)),
+        `spig-dsh-toolkit: /api/${TOOLKIT_RPC_PREFIX}${endpoint} route`,
+      );
+    }
   });
 }
