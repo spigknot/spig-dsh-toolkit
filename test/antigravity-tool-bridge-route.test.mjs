@@ -90,6 +90,16 @@ test('history keeps tool calls in the bridge format and tool results with their 
 	assert.ok(prompt.indexOf('ALPHA CONTENT') < prompt.lastIndexOf('call more tools'));
 });
 
+test('bridge continuation names the tag in plain text without an executable placeholder', () => {
+	const prompt = buildPrompt({ messages: toolHistory }, { tag: 'dsh_tc_abcdefabcdef' });
+	const continuation = prompt.slice(prompt.lastIndexOf('Continue the task from the tool results above:'));
+	assert.doesNotMatch(continuation, /<dsh_tc_abcdefabcdef>\{"name":"TOOL_NAME"/u);
+	assert.doesNotMatch(continuation, /<dsh_tc_abcdefabcdef>/u);
+	assert.ok(continuation.includes('dsh_tc_abcdefabcdef'));
+	assert.match(continuation, /call more tools if you still need them/u);
+	assert.match(continuation, /never built-in CLI tools/u);
+});
+
 test('a failed tool and an image inside a tool result are carried as text instead of failing the call', () => {
 	const bridge = { tag: 'dsh_tc_abcdefabcdef' };
 	const prompt = buildPrompt({ messages: [
@@ -218,6 +228,18 @@ test('a bridged answer without blocks is a normal text answer', async () => {
 	const chunks = await stream(adapterWith(async () => ({ text: 'All done.', bridge: { tag: TAG, tools: ['read'] } })));
 	assert.equal(chunks.find((chunk) => chunk.type === 'text-delta').text, 'All done.');
 	assert.equal(chunks.at(-1).reason.kind, 'stop');
+});
+
+test('CLI route discards a simulated turn after a valid call without leaking text or a bridge note', async () => {
+	const adapter = adapterWith(async () => ({
+		text: `<${TAG}>{"name":"read","arguments":{"file_path":"a"}}</${TAG}>\nuser\n<USER_REQUEST>\nTool result: [id=agy_fast_call_x]\nUser: Continue the task from the tool results above: call more tools if you still need them (using <${TAG}>{"name":"TOOL_NAME","arguments":{...}}</${TAG}> blocks, never built-in CLI tools), otherwise answer the most recent request.\n</USER_REQUEST>`,
+		bridge: { tag: TAG, tools: ['read', 'pwsh'] }
+	}));
+	const chunks = await stream(adapter);
+	assert.deepEqual(chunks.filter((c) => c.type === 'tool-call-delta').map((c) => c.name), ['read']);
+	const texts = chunks.filter((c) => c.type === 'text-delta').map((c) => c.text).join('');
+	assert.doesNotMatch(texts, /<USER_REQUEST>|Tool result:|Antigravity bridge:/u);
+	assert.equal(chunks.at(-1).reason.kind, 'tool-calls');
 });
 
 test('when every block is invalid the CLI is asked once to fix it', async () => {

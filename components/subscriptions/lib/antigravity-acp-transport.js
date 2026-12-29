@@ -258,6 +258,7 @@ async function* bridged(source, bridge, retry, limitBytes, budget) {
   let turn = await collectOne(source);
   if (!turn.done) { yield* turn.buffered; return; }
   let parsed = parseToolBridgeOutput(turn.text, bridge.tag, new Set(bridge.names), bridge.fast);
+  if (parsed.hallucinatedTurn === true) budget?.onHallucinatedTurn?.();
   if (retry && (turn.text === ACP_DENIED_ANSWER || (parsed.calls.length === 0 && parsed.invalid.length > 0))) {
     const feedback = turn.text === ACP_DENIED_ANSWER
       ? deniedNativeToolFeedback(bridge.tag)
@@ -278,6 +279,7 @@ async function* bridged(source, bridge, retry, limitBytes, budget) {
     if (second.text.trim()) {
       turn = second;
       parsed = parseToolBridgeOutput(second.text, bridge.tag, new Set(bridge.names), bridge.fast);
+      if (parsed.hallucinatedTurn === true) budget?.onHallucinatedTurn?.();
     }
   }
   yield* answerChunks({text: noteInvalidCalls(parsed.text, parsed.invalid), calls: parsed.calls, usage: turn.usage, reasoning: turn.reasoning});
@@ -611,6 +613,7 @@ export function createAcpTransport({
           let textAfterLastCall = [];
           let acpTurnsSent = 0;
           let lastRawAnswer = '';
+          let hallucinatedTurn = false;
           const promptAcp = (promptText, images) => {
             assertCurrent();
             const budget = measureAgyText(promptText, 'acp', limitBytes);
@@ -647,7 +650,7 @@ export function createAcpTransport({
             emitAgyBudget(onBudget, { transport: 'acp', stage, outcome: 'retry', reasonCode: 'bridge-correction',
               limitBytes, retryAttempt, startedAt, requestCorrelation });
           };
-          for await (const chunk of bridge === undefined ? source : bridged(source, bridge, promptAcp, limitBytes, { onBudget, requestCorrelation, retryAttempt, startedAt, limitBytes, onCorrection })) {
+          for await (const chunk of bridge === undefined ? source : bridged(source, bridge, promptAcp, limitBytes, { onBudget, requestCorrelation, retryAttempt, startedAt, limitBytes, onCorrection, onHallucinatedTurn: () => { hallucinatedTurn = true; } })) {
             if (chunk.type === 'text-delta') {
               text.push(chunk.text);
               if (callNames.length > 0) textAfterLastCall.push(chunk.text);
@@ -660,14 +663,22 @@ export function createAcpTransport({
             if (chunk.type === 'finish' && chunk.reason.kind !== 'error' && chunk.reason.kind !== 'aborted' && text.join('') !== ACP_DENIED_ANSWER) {
               if (generation === epoch && !stopped) {
                 const priorTurns = incremental && Number.isInteger(entry?.committedTurns) ? entry.committedTurns : 0;
-                map.set(key, {agySessionId:rec.agySessionId,model:options.model,workspaceDir,effort:options.reasoningEffort ?? null,bridgeKey,bridgeTag:bridge?.tag ?? null,
-                  syncedCount:(options.messages ?? []).length,lastFingerprint:fingerprint(options.messages ?? [],options.system),answerFingerprint:digest(notice + text.join('') + calls),
-                  committedTurns: priorTurns + acpTurnsSent, lastReplayAnswerDigest: createHash('sha256').update(lastRawAnswer.trim()).digest('hex')});
-                await save();
-                committed = true;
-                if (receipt && acpTurnsSent === 1 && !payload.archivePath
-                    && receiptDelivered(payload.text, receipt, messages)) rec.readReceipt = receipt;
-                scheduleIdle(key,rec);
+                if (hallucinatedTurn) {
+                  // The raw agy history now holds a simulated turn; do not
+                  // commit the binding. `committed` stays false so the
+                  // finally closes this poisoned ACP process and the next
+                  // step opens a clean session from DSH's clean history.
+                  warn('Antigravity ACP reply contained a simulated follow-up turn after tool calls; discarded trailing turn and reset the ACP session for the next step.');
+                } else {
+                  map.set(key, {agySessionId:rec.agySessionId,model:options.model,workspaceDir,effort:options.reasoningEffort ?? null,bridgeKey,bridgeTag:bridge?.tag ?? null,
+                    syncedCount:(options.messages ?? []).length,lastFingerprint:fingerprint(options.messages ?? [],options.system),answerFingerprint:digest(notice + text.join('') + calls),
+                    committedTurns: priorTurns + acpTurnsSent, lastReplayAnswerDigest: createHash('sha256').update(lastRawAnswer.trim()).digest('hex')});
+                  await save();
+                  committed = true;
+                  if (receipt && acpTurnsSent === 1 && !payload.archivePath
+                      && receiptDelivered(payload.text, receipt, messages)) rec.readReceipt = receipt;
+                  scheduleIdle(key,rec);
+                }
                 // Public-answer backup: call-free text, or (for a mixed
                 // step) only the segment emitted after the last observed
                 // tool call. Best effort and silent on success (a notice

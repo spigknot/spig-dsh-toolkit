@@ -71,7 +71,7 @@ export function isContextSource(source) {
 const LABELS = { system: 'System', developer: 'Developer', assistant: 'Assistant', tool: 'Tool result', user: 'User', context: 'Context' };
 const RETRY_REQUEST = 'Retry the last request: the previous attempt did not complete. Answer the most recent request above.';
 const TOOL_CONTINUATION = 'Continue the task from the tool results above and answer the most recent request.';
-const bridgeContinuation = (tag) => `Continue the task from the tool results above: call more tools if you still need them (using <${tag}>{"name":"TOOL_NAME","arguments":{...}}</${tag}> blocks, never built-in CLI tools), otherwise answer the most recent request.`;
+const bridgeContinuation = (tag) => `Continue the task from the tool results above: call more tools if you still need them (using the bridge tool blocks from the protocol header — tag ${tag}, never built-in CLI tools), otherwise answer the most recent request.`;
 /** Same length as a real tag, so estimates match what is sent. */
 const ESTIMATE_BRIDGE = { tag: 'dsh_tc_000000000000' };
 

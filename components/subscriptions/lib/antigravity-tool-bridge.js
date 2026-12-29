@@ -145,8 +145,34 @@ export function bridgeHeader(tag, catalog, instructions = []) {
 
 /** Strip a ```json fence a model may put around the block body. */
 function unfence(body) {
-	const match = /^```[a-z]*\s*\n?([\s\S]*?)\n?```$/iu.exec(body);
-	return match === null ? body : match[1].trim();
+	if (!body.startsWith('```') || !body.endsWith('```') || body.length < 6) return body;
+	const open = /^```[a-z]*[ \t]*\r?\n?/iu.exec(body);
+	if (open === null || open[0].length > body.length - 3) return body;
+	return body.slice(open[0].length, -3).trim();
+}
+
+/** Markers of a harness/CLI turn the model simulated after a real block. */
+const SIMULATED_TURN_PATTERNS = [
+	/(?:^|\r?\n)[ \t]*(?:user[ \t]*\r?\n[ \t]*)?<USER_REQUEST>(?:\b|\s|$)/u,
+	/(?:^|\r?\n)[ \t]*Tool result:/u,
+	/(?:^|\r?\n)[ \t]*Context:[ \t]*<system-reminder>/u,
+	/(?:^|\r?\n)[ \t]*<ADDITIONAL_METADATA>/u,
+	/(?:^|\r?\n)[ \t]*User:[ \t]*Continue the task from the tool results above\b/u,
+];
+
+/** Index where a simulated follow-up turn starts in `segment`, or -1. */
+function findSimulatedTurnStart(segment) {
+	let earliest = -1;
+	for (const pattern of SIMULATED_TURN_PATTERNS) {
+		const match = pattern.exec(segment);
+		if (match !== null && (earliest < 0 || match.index < earliest)) earliest = match.index;
+	}
+	return earliest;
+}
+
+/** Whether `body` is only the literal protocol placeholder, not a real call. */
+function isProtocolPlaceholder(body) {
+	return /^\{\s*"name"\s*:\s*"TOOL_NAME"\s*,\s*"arguments"\s*:\s*\{\s*(?:\.\.\.\s*)?\}\s*\}$/u.test(unfence(body.trim()));
 }
 
 /**
@@ -274,22 +300,39 @@ export function parseToolBridgeOutput(raw, tag, allowedTools, fast) {
 	let cursor = 0;
 	let blocks = 0;
 	let tail = '';
+	let hallucinatedTurn = false;
 	for (;;) {
 		const start = text.indexOf(open, cursor);
 		if (start < 0) {
 			tail = text.slice(cursor);
 			break;
 		}
-		before.push(text.slice(cursor, start));
+		const gap = text.slice(cursor, start);
+		// Only after at least one block: a simulated harness turn in the gap
+		// (or a protocol-placeholder echo after a valid call) ends the real
+		// answer. Everything from the last real block onward is discarded:
+		// no invented turn leaks and no post-hallucination call ever runs.
+		if (blocks > 0 && findSimulatedTurnStart(gap) >= 0) {
+			hallucinatedTurn = true;
+			tail = text.slice(cursor);
+			break;
+		}
 		const bodyStart = start + open.length;
 		const end = text.indexOf(close, bodyStart);
 		let body = end < 0 ? text.slice(bodyStart) : text.slice(bodyStart, end);
-		cursor = end < 0 ? text.length : end + close.length;
+		let nextCursor = end < 0 ? text.length : end + close.length;
 		const unclosed = body.includes(open) ? unclosedLength(body, open) : undefined;
 		if (unclosed !== undefined) {
 			body = body.slice(0, unclosed);
-			cursor = bodyStart + unclosed;
+			nextCursor = bodyStart + unclosed;
 		}
+		if (calls.length > 0 && body.trim().length > 0 && isProtocolPlaceholder(body)) {
+			hallucinatedTurn = true;
+			tail = text.slice(cursor);
+			break;
+		}
+		before.push(gap);
+		cursor = nextCursor;
 		if (body.trim().length === 0) continue;
 		blocks += 1;
 		const { call, expanded, reason, snippet } = parseBlock(body, allowed, fast, remaining);
@@ -299,9 +342,20 @@ export function parseToolBridgeOutput(raw, tag, allowedTools, fast) {
 		} else if (call !== undefined) calls.push(call);
 		else invalid.push({ reason, body: body.trim().slice(0, 300), ...(snippet ? { snippet } : {}) });
 	}
-	if (blocks === 0) return { text, calls, invalid, droppedTrailing: 0 };
-	if (calls.length === 0) return { text: [...before, tail].join('').trim(), calls, invalid, droppedTrailing: 0 };
-	return { text: before.join('').trim(), calls, invalid, droppedTrailing: Buffer.byteLength(tail.trim(), 'utf8') };
+	if (blocks === 0) return { text, calls, invalid, droppedTrailing: 0, hallucinatedTurn: false };
+	if (calls.length === 0) {
+		if (!hallucinatedTurn) {
+			const simStart = findSimulatedTurnStart(tail);
+			if (simStart >= 0) hallucinatedTurn = true;
+			else return { text: [...before, tail].join('').trim(), calls, invalid, droppedTrailing: 0, hallucinatedTurn: false };
+		}
+		const simStart = findSimulatedTurnStart(tail);
+		const kept = simStart >= 0 ? tail.slice(0, simStart) : '';
+		const dropped = simStart >= 0 ? tail.slice(simStart) : tail;
+		return { text: [...before, kept].join('').trim(), calls, invalid, droppedTrailing: Buffer.byteLength(dropped.trim(), 'utf8'), hallucinatedTurn: true };
+	}
+	if (!hallucinatedTurn && findSimulatedTurnStart(tail) >= 0) hallucinatedTurn = true;
+	return { text: before.join('').trim(), calls, invalid, droppedTrailing: Buffer.byteLength(tail.trim(), 'utf8'), hallucinatedTurn };
 }
 
 /** Text of an answer with its invalid blocks named, so the person and the model both see them. */

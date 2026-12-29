@@ -240,3 +240,136 @@ test('invalidCallFeedback excludes positional snippets and omits a correction th
 	assert.doesNotMatch(feedback, /near:|onWarn/u);
 	assert.equal(invalidCallFeedback(tag, parsed.invalid, 32), undefined);
 });
+
+test('hallucinated <USER_REQUEST> turn with TOOL_NAME placeholder after a valid call is discarded', () => {
+	const tag = bridgeTag('h1');
+	const raw = `<${tag}>{"name":"pwsh","arguments":{"command":"git status"}}</${tag}>\nuser\n<USER_REQUEST>\nTool result: [id=agy_fast_call_5e188a0f7fe4]\n...\nContext: <system-reminder>ctx</system-reminder>\nUser: Continue the task from the tool results above: call more tools if you still need them (using <${tag}>{"name":"TOOL_NAME","arguments":{...}}</${tag}> blocks, never built-in CLI tools), otherwise answer the most recent request.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>meta</ADDITIONAL_METADATA>`;
+	const parsed = parseToolBridgeOutput(raw, tag, allowed);
+	assert.equal(parsed.calls.length, 1);
+	assert.equal(parsed.calls[0].name, 'pwsh');
+	assert.equal(parsed.text, '');
+	assert.equal(parsed.invalid.length, 0);
+	assert.ok(parsed.droppedTrailing > 0);
+	assert.equal(parsed.hallucinatedTurn, true);
+});
+
+test('hallucinated Tool result without <USER_REQUEST> plus placeholder is discarded', () => {
+	const tag = bridgeTag('h2');
+	const raw = `Checking.\n<${tag}>{"name":"read","arguments":{"file_path":"a"}}</${tag}>\n\nTool result: [id=agy_fast_call_abc]\nfake\n<${tag}>{"name":"TOOL_NAME","arguments":{...}}</${tag}>`;
+	const parsed = parseToolBridgeOutput(raw, tag, allowed);
+	assert.equal(parsed.calls.length, 1);
+	assert.equal(parsed.text, 'Checking.');
+	assert.doesNotMatch(parsed.text, /Tool result:/u);
+	assert.equal(parsed.invalid.length, 0);
+	assert.equal(parsed.hallucinatedTurn, true);
+});
+
+test('calls emitted after an invented Tool result are never executed (d19f1437)', () => {
+	const tag = bridgeTag('h3');
+	const raw = `<${tag}>{"name":"read","arguments":{"file_path":"a"}}</${tag}>\n\nTool result: [id=agy_tc_fake]\ninvented\nAssistant:\n<${tag}>{"name":"pwsh","arguments":{"command":"npm test"}}</${tag}>`;
+	const parsed = parseToolBridgeOutput(raw, tag, allowed);
+	assert.deepEqual(parsed.calls.map((c) => c.name), ['read']);
+	assert.doesNotMatch(parsed.text, /Tool result:/u);
+	assert.equal(parsed.invalid.length, 0);
+	assert.equal(parsed.hallucinatedTurn, true);
+	assert.ok(parsed.droppedTrailing > 0);
+});
+
+test('simulated turn in tail with no second block still flags hallucinatedTurn', () => {
+	const tag = bridgeTag('h4');
+	const raw = `<${tag}>{"name":"read","arguments":{"file_path":"a"}}</${tag}>\nuser\n<USER_REQUEST>\nTool result: [id=x]\n</USER_REQUEST>`;
+	const parsed = parseToolBridgeOutput(raw, tag, allowed);
+	assert.equal(parsed.calls.length, 1);
+	assert.equal(parsed.text, '');
+	assert.equal(parsed.invalid.length, 0);
+	assert.ok(parsed.droppedTrailing > 0);
+	assert.equal(parsed.hallucinatedTurn, true);
+});
+
+test('invalid first block plus simulated TOOL_NAME turn keeps only the real invalid', () => {
+	const tag = bridgeTag('h5');
+	const raw = `<${tag}>{not json}</${tag}>\nuser\n<USER_REQUEST>\nTool result: [id=x]\nUser: Continue the task from the tool results above: call more tools (using <${tag}>{"name":"TOOL_NAME","arguments":{...}}</${tag}> blocks)\n</USER_REQUEST>`;
+	const parsed = parseToolBridgeOutput(raw, tag, allowed);
+	assert.equal(parsed.calls.length, 0);
+	assert.equal(parsed.invalid.length, 1);
+	assert.doesNotMatch(parsed.text, /<USER_REQUEST>|Tool result:/u);
+	assert.equal(parsed.hallucinatedTurn, true);
+	assert.ok(parsed.droppedTrailing > 0);
+});
+
+test('no false positives: plain text, pre-block discussion, arguments, lone placeholder, parallel calls', () => {
+	const tag = bridgeTag('h6');
+	const plain = parseToolBridgeOutput('Discussing <USER_REQUEST> and Tool result: [id=abc] here.', tag, allowed);
+	assert.deepEqual(plain.calls, []);
+	assert.equal(plain.hallucinatedTurn, false);
+	assert.equal(plain.text, 'Discussing <USER_REQUEST> and Tool result: [id=abc] here.');
+	const before = parseToolBridgeOutput(`About <USER_REQUEST>:\n<${tag}>{"name":"read","arguments":{"file_path":"a"}}</${tag}>`, tag, allowed);
+	assert.equal(before.calls.length, 1);
+	assert.equal(before.hallucinatedTurn, false);
+	assert.match(before.text, /<USER_REQUEST>/u);
+	const inArgs = parseToolBridgeOutput(`<${tag}>${JSON.stringify({ name: 'read', arguments: { file_path: 'a', note: '<USER_REQUEST>\nTool result: [id=abc]' } })}</${tag}>`, tag, allowed);
+	assert.equal(inArgs.calls.length, 1);
+	assert.equal(inArgs.hallucinatedTurn, false);
+	assert.match(inArgs.calls[0].arguments, /USER_REQUEST/u);
+	const lone = parseToolBridgeOutput(`<${tag}>{"name":"TOOL_NAME","arguments":{...}}</${tag}>`, tag, allowed);
+	assert.equal(lone.calls.length, 0);
+	assert.equal(lone.invalid.length, 1);
+	assert.equal(lone.hallucinatedTurn, false);
+	const parallel = parseToolBridgeOutput(`<${tag}>{"name":"read","arguments":{"file_path":"a"}}</${tag}>\nbrief note\n<${tag}>{"name":"pwsh","arguments":{"command":"ls"}}</${tag}>`, tag, allowed);
+	assert.equal(parallel.calls.length, 2);
+	assert.equal(parallel.hallucinatedTurn, false);
+});
+
+test('protocol placeholder echo after a valid call or other harness markers flags hallucinatedTurn', () => {
+	const tag = bridgeTag('h7');
+	const echo = parseToolBridgeOutput(`<${tag}>{"name":"read","arguments":{"file_path":"a"}}</${tag}>\n(using <${tag}>{"name":"TOOL_NAME","arguments":{...}}</${tag}> blocks)`, tag, allowed);
+	assert.deepEqual(echo.calls.map((c) => c.name), ['read']);
+	assert.equal(echo.text, '');
+	assert.equal(echo.invalid.length, 0);
+	assert.equal(echo.hallucinatedTurn, true);
+	for (const marker of [
+		'\nContext: <system-reminder>x</system-reminder>',
+		'\n<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>',
+		'\nUser: Continue the task from the tool results above: call more tools',
+	]) {
+		const res = parseToolBridgeOutput(`<${tag}>{"name":"read","arguments":{"file_path":"a"}}</${tag}>${marker}`, tag, allowed);
+		assert.equal(res.calls.length, 1);
+		assert.equal(res.invalid.length, 0);
+		assert.equal(res.hallucinatedTurn, true, marker);
+	}
+});
+
+test('bare Tool result: header (LF and CRLF) blocks post-hallucination calls in standard and Fast Mode', () => {
+	const tag = bridgeTag('h8');
+	for (const sep of ['\n', '\r\n']) {
+		const raw = `<${tag}>{"name":"read","arguments":{"file_path":"a"}}</${tag}>${sep}Tool result:${sep}fake output${sep}<${tag}>{"name":"pwsh","arguments":{"command":"npm test"}}</${tag}>`;
+		const parsed = parseToolBridgeOutput(raw, tag, allowed);
+		assert.deepEqual(parsed.calls.map((c) => c.name), ['read']);
+		assert.equal(parsed.text, '');
+		assert.equal(parsed.invalid.length, 0);
+		assert.equal(parsed.hallucinatedTurn, true);
+		assert.ok(parsed.droppedTrailing > 0);
+	}
+	const fast = { read_slices: true };
+	const fastRaw = `<${tag}>{"name":"read_slices","arguments":{"slices":[{"file_path":"a","offset":1,"limit":20}]}}</${tag}>\r\nTool result:\r\nfake\r\n<${tag}>{"name":"read_slices","arguments":{"slices":[{"file_path":"b","offset":1,"limit":20}]}}</${tag}>`;
+	const fastParsed = parseToolBridgeOutput(fastRaw, tag, allowed, fast);
+	assert.equal(fastParsed.calls.length, 1);
+	assert.match(fastParsed.calls[0].arguments, /"file_path":"a"/u);
+	assert.equal(fastParsed.hallucinatedTurn, true);
+});
+
+test('placeholder and unfence stay linear on adversarial large whitespace and unclosed fences', () => {
+	const tag = bridgeTag('h9');
+	const bigWs = `<${tag}>{"name":"read","arguments":{"file_path":"a"}}</${tag}>\n<${tag}>{"name":"TOOL_NAME","arguments":{${' '.repeat(64000)}x}}</${tag}>`;
+	const unclosedFence = `<${tag}>{"name":"read","arguments":{"file_path":"a"}}</${tag}>\n<${tag}>\`\`\`${'a'.repeat(32000)}</${tag}>`;
+	const t0 = performance.now();
+	const r1 = parseToolBridgeOutput(bigWs, tag, allowed);
+	const r2 = parseToolBridgeOutput(unclosedFence, tag, allowed);
+	const elapsed = performance.now() - t0;
+	assert.equal(r1.calls.length, 1);
+	assert.equal(r1.invalid.length, 1);
+	assert.equal(r1.hallucinatedTurn, false);
+	assert.equal(r2.calls.length, 1);
+	assert.equal(r2.invalid.length, 1);
+	assert.ok(elapsed < 500, `expected linear parse (<500ms), took ${elapsed.toFixed(1)}ms`);
+});

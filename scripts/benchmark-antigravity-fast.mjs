@@ -135,7 +135,7 @@ function offlineClient(scenario) {
   return {
     alive: true, async initialize() {}, async newSession() { return 'dry'; }, async dispose() {},
     async *prompt({ text }) {
-      const tag = /<(dsh_tc_[a-f0-9]{12})>/u.exec(text)?.[1];
+      const tag = (savedTag = /<(dsh_tc_[a-f0-9]{12})>/u.exec(text)?.[1] ?? savedTag);
       const block = (name, args) => `<${tag}>${JSON.stringify({ name, arguments: args })}</${tag}>`;
       let reply;
       if (scenario === 'continuity') {
