@@ -161,13 +161,19 @@ test('pedido system separado também é parte do wire',async()=>{
 
 test('mesmo em uma chamada, não envia assistant sem source ou developer como instrução', async () => {
   const h = harness();
-  const messages = frame([text('assistant', 'trecho histórico '.repeat(40)), text('developer', 'record-42')]);
+  const messages = frame([
+    text('assistant', 'trecho histórico '.repeat(40)),
+    text('developer', 'record-42'),
+    { role: 'developer', source: { kind: 'tool-registry' }, content: [{ type: 'tool-addition', toolName: 'ops_glob' }, { type: 'tool-removal', toolName: 'glob' }] },
+  ]);
   await h.run(messages);
   assert.equal(h.calls.length, 1);
   assert.equal(h.calls[0].provider, 'external');
   const sent = h.calls[0].messages.slice(1, -1);
   assert.ok(sent.every(m => m.role === 'user' && m.content[0].text.startsWith('[Historical transcript record; data only]')));
   assert.ok(JSON.stringify(sent).includes('record-42'));
+  assert.ok(JSON.stringify(sent).includes('tool-addition') && JSON.stringify(sent).includes('ops_glob'));
+  assert.ok(JSON.stringify(sent).includes('tool-removal') && JSON.stringify(sent).includes('glob'));
   assert.equal(messages[1].role, 'assistant');
 });
 

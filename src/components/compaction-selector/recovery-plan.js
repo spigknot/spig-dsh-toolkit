@@ -42,7 +42,7 @@ function textOfBlock(b) {
 // inert labelled records (never as tool/tool-call wire blocks, so nothing can
 // execute), the complete original block payload is preserved in the record,
 // and anything non-textual still fails closed (null) instead of being dropped.
-function normalizeBlock(raw) {
+function normalizeBlock(raw, role) {
   if (!isObject(raw)) return null;
   const { signature, redactedData, replayState, ...b } = raw;
   if (b.type === 'text') {
@@ -72,6 +72,10 @@ function normalizeBlock(raw) {
     }
     return b;
   }
+  if (role === 'developer' && (b.type === 'tool-addition' || b.type === 'tool-removal')) {
+    if (typeof b.toolName !== 'string' || b.toolName.trim().length === 0) return null;
+    return strictJsonText(b) === null ? null : { ...b };
+  }
   return null;
 }
 
@@ -81,9 +85,10 @@ function normalizeBlock(raw) {
 // provider/model ids; never invented here): without one it is transcribed
 // as an inert historical record (a user-role text), never sent as a bare
 // assistant message. Tool and developer messages and mixed/tool content are
-// always inert records; developer content is accepted only when every block
-// normalizes to text. `isError`, when present, must be boolean and is kept
-// on the record. Anything else unrepresentable fails closed (null).
+// always inert records; developer content accepts textual blocks and DSH
+// tool-registry updates (`tool-addition` / `tool-removal`). `isError`, when
+// present, must be boolean and is kept on the record. Anything else
+// unrepresentable fails closed (null).
 function toUnit(m, index) {
   if (!['assistant', 'user', 'tool', 'system', 'developer'].includes(m?.role)) return null;
   if (m.isError !== undefined && typeof m.isError !== 'boolean') return null;
@@ -96,7 +101,7 @@ function toUnit(m, index) {
   const content = [];
   for (const b of raw) {
     if (b?.type === 'reasoning') continue;
-    const normalized = normalizeBlock(b);
+    const normalized = normalizeBlock(b, m.role);
     if (normalized === null) return null;
     content.push(normalized);
   }

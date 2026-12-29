@@ -128,7 +128,7 @@ test('isError is preserved on inert tool records and non-boolean isError fails c
 	assert.equal(assembledRecords(q)[0].content[0].isError,true);
 	assert.equal(await planRecoveryBlocks([head,msg('user',giant),{role:'tool',toolCallId:'e3',isError:'yes',content:[{type:'text',text:'x'}]},tail],fits),null);
 });
-test('developer messages are accepted only as strictly textual inert records',async()=>{
+test('developer messages accept textual blocks and tool-registry updates as inert records, and fail closed otherwise',async()=>{
 	const p=await planRecoveryBlocks([head,{role:'developer',content:[{type:'text',text:giant}]},tail],fits);
 	assertInertWire(p);
 	assert.ok(p.flatMap(x=>x.slice(1,-1)).every(m=>m.role==='user'));
@@ -136,7 +136,14 @@ test('developer messages are accepted only as strictly textual inert records',as
 	assert.equal(assembledRecords(p)[0].content[0].text,giant);
 	const multi=await planRecoveryBlocks([head,{role:'developer',content:[{type:'text',text:'a'},{type:'text',text:giant}]},tail],fits);
 	assert.equal(assembledRecords(multi)[0].content.length,2);
-	assert.equal(await planRecoveryBlocks([head,msg('user',giant),{role:'developer',content:[{type:'tool-addition',toolName:'read'}]},tail],fits),null);
+	const reg=await planRecoveryBlocks([head,msg('user',giant),{role:'developer',source:{kind:'tool-registry'},content:[{type:'tool-addition',toolName:'read'},{type:'tool-removal',toolName:'bash'}]},tail],fits);
+	assertInertWire(reg);
+	const regRec=assembledRecords(reg).find(r=>r.role==='developer');
+	assert.deepEqual(regRec,{role:'developer',content:[{type:'tool-addition',toolName:'read'},{type:'tool-removal',toolName:'bash'}]});
+	assert.equal(await planRecoveryBlocks([head,msg('user',giant),{role:'developer',content:[{type:'tool-addition',toolName:''}]},tail],fits),null);
+	assert.equal(await planRecoveryBlocks([head,msg('user',giant),{role:'developer',content:[{type:'tool-removal',toolName:42}]},tail],fits),null);
+	assert.equal(await planRecoveryBlocks([head,msg('user',giant),{role:'user',content:[{type:'tool-addition',toolName:'read'}]},tail],fits),null);
+	assert.equal(await planRecoveryBlocks([head,msg('user',giant),{role:'developer',content:[{type:'unknown-control',payload:'x'}]},tail],fits),null);
 	assert.equal(await planRecoveryBlocks([head,{role:'developer',content:[{type:'text',text:giant},{type:'image',data:giant}]},tail],fits),null);
 });
 test('even short pages exclude replay and signatures without deleting similarly named argument fields',async()=>{
