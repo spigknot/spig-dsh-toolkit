@@ -136,7 +136,7 @@ export function createArchivePreview({
     }
     let observation;
     try {
-      observation = await sessionQuery.observeSession(sessionId, { projectionMode: 'none' }, combined);
+      observation = await sessionQuery.observeSession(sessionId, { signal: combined, projectionMode: 'none' });
       const events = observation?.events ?? [];
       const messages = extractConversationMessages(sessionId, events, buildSessionEventRecords);
       return {

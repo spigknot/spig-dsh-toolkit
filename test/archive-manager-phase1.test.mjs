@@ -201,3 +201,26 @@ test('host supports listUnarchived, archive, idleCandidates, favorites filter, a
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('createArchivePreview passes AbortSignal inside options to sessionQuery.observeSession', async () => {
+  const { createArchivePreview } = await import('../src/components/archive-manager/preview.js');
+  const observedCalls = [];
+  const controller = new AbortController();
+  const preview = createArchivePreview({
+    sessionQuery: {
+      async observeSession(...args) {
+        observedCalls.push(args);
+        return {
+          events: [{ seq: 0, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'Hi' }] } }],
+          [Symbol.dispose]() {},
+        };
+      },
+    },
+  });
+  const res = await preview.previewSession({ sessionId: 's1' }, controller.signal);
+  assert.equal(res.messages.length, 1);
+  assert.equal(observedCalls.length, 1);
+  assert.equal(observedCalls[0].length, 2, 'observeSession must be called with (sessionId, options)');
+  assert.equal(observedCalls[0][1]?.projectionMode, 'none');
+  assert.equal(observedCalls[0][1]?.signal, controller.signal);
+});
