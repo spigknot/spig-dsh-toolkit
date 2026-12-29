@@ -457,12 +457,13 @@ Eficiência e proteção opcional do PowerShell no Windows, desligadas por padr�
 | `src/components/operations/agent-tools.js` | `AgentTools`, `createReadonlyToolDefinitions`, `COMPACT_EFFICIENCY_RULES` | Registro nativo por perfil (`off`/`readonly`/`full`), `isConcurrencySafe`, `systemPrompt.section` estável e persistência em `operations-agent-tools.json`. |
 | `src/components/operations/run-checks.js` | `createRunChecksTool`, `executeRunChecks` | Tool nativa `run_checks` (perfil `full`): executa até 8 verificações concorrentes via serviço `shell` + guarda PS7, `failFast`, filtro ANSI e `error-hydrate`. |
 | `src/components/operations/session-snapshot.js` | `buildWorkspaceSnapshot` | Snapshot compacto e estático (opt-in) do workspace: árvore de topo + `git status`/`log` read-only hardened. |
-| `src/components/operations/rpc.js` | `registerOperationsRpc` | `status`, `metrics` (`pause`, `resume`, `clear`, `forget-legacy`), `fast` e `powershell` (`{}` verifica, `{enabled: boolean}` salva e verifica), só para o dono. |
-| `src/client/operations-client.js` | `createOperationsClient` | Aba SPIG Ops (PT/EN): Fast Mode, cartão PowerShell no Windows e métricas dos quatro provedores. |
+| `src/components/operations/capabilities.js` | `createHostCapabilities`, `isAndroidHost`, `isSafeSnapshotCwd`, `probeAntigravityAvailable`, `hasUsableShell`, `probeCommand` | Detecção de capacidades do host (Windows, Android/Termux, `shell`, `git`, Antigravity, snapshot seguro) com observação dinâmica do serviço `shell`. |
+| `src/components/operations/rpc.js` | `registerOperationsRpc` | `status`, `metrics` (`pause`, `resume`, `clear`, `forget-legacy`), `fast`, `tools` e `powershell` (`{}` verifica, `{enabled: boolean}` salva e verifica), só para o dono, com `capabilities`. |
+| `src/client/operations-client.js` | `createOperationsClient` | Aba Spig Ops (PT/EN): Fast Mode, ferramentas nativas, cartão PowerShell no Windows e métricas dos provedores adaptados às capacidades do host. |
 
 PowerShell: o controle vale para as janelas que usam o mesmo `DSH_HOME` com SPIG Ops ativo. O bloqueio impede o despacho do comando do agente em versões anteriores à 7 ou não verificadas. A consulta de versão é fixa, feita pelo executor, e não depende de liberar a ferramenta. A Microsoft Store exige a confirmação do usuário no PC do DSH. Reinicie o DSH após instalar: o executor guarda o caminho em memória. Não muda `pwshPath` nem desativa outra proteção. Para migrar, confirme a versão e a proteção ativa no SPIG Ops antes de desativar `dsh-win-pwsh7` em Plugins.
 
-Provas: `test/ops-powershell.test.mjs`, `test/ops-powershell-dsh.test.mjs`, `test/ops-efficiency-port.test.mjs`, `test/ops-efficiency-series.test.mjs`, `test/ops-efficiency-client.test.mjs`, `test/ops-fast-mode.test.mjs`, `test/ops-agy-continuity.test.mjs`, `test/universal-removal.test.mjs`.
+Provas: `test/ops-capabilities.test.mjs`, `test/ops-powershell.test.mjs`, `test/ops-powershell-dsh.test.mjs`, `test/ops-efficiency-port.test.mjs`, `test/ops-efficiency-series.test.mjs`, `test/ops-efficiency-client.test.mjs`, `test/ops-fast-mode.test.mjs`, `test/ops-agy-continuity.test.mjs`, `test/universal-removal.test.mjs`.
 
 ## 11. Core — `src/core/`
 

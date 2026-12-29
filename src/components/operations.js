@@ -8,6 +8,7 @@ import { PowerShell } from './operations/powershell.js';
 import { registerPostExecuteEnrichment } from './operations/post-execute.js';
 import { AgentTools } from './operations/agent-tools.js';
 import { createRunChecksTool } from './operations/run-checks.js';
+import { createHostCapabilities } from './operations/capabilities.js';
 
 /**
  * SPIG Ops: optional efficiency and Windows shell policy. Off by default.
@@ -43,14 +44,24 @@ export const operationsComponent = {
       });
       const { service, close } = createEfficiencyService({ record: series.record, ...fast });
       ctx.reflect.provide(EFFICIENCY_SERVICE, service);
-      const powershell = process.platform === 'win32'
+      const capabilities = createHostCapabilities(ctx, {
+        platform: config.platform,
+        env: config.env,
+        hasGit: config.hasGit,
+        hasAntigravity: config.hasAntigravity,
+        hasShell: config.hasShell,
+        snapshotCwd: config.snapshotCwd,
+      });
+      const powershell = capabilities.snapshot().windows
         ? new PowerShell(ctx, join(dirname(fast.filePath), 'operations-powershell.json')) : null;
       const agentTools = new AgentTools(ctx, join(dirname(fast.filePath), 'operations-agent-tools.json'), {
         extraFullFactories: [(scope) => createRunChecksTool(scope, powershell)],
+        snapshotCwd: config.snapshotCwd ?? null,
+        capabilities,
       });
       registerPostExecuteEnrichment(ctx);
-      registerOperationsRpc(ctx, series, fast, powershell, agentTools);
-      return () => { agentTools.close(); close(); return series.close(); };
+      registerOperationsRpc(ctx, series, fast, powershell, agentTools, capabilities);
+      return () => { agentTools.close(); capabilities.close(); close(); return series.close(); };
     },
   },
 };

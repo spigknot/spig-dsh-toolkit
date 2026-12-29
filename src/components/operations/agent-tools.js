@@ -32,6 +32,22 @@ export const FULL_EFFICIENCY_RULES = [
 	'- Use run_checks (checks: [{name, command}]) to run 2+ independent verification commands (tests, lint, typecheck, build) concurrently in 1 call with filtered output.',
 ].join('\n');
 
+export function buildEfficiencyRules({ full = false, git = true } = {}) {
+	if (git) return full ? FULL_EFFICIENCY_RULES : COMPACT_EFFICIENCY_RULES;
+	const lines = [
+		'SPIG Ops Efficiency Mode:',
+		'- Explore with quick_outline (mode: "outline" or "skeleton") before broad file reads.',
+		'- Use read_slices (symbols: ["path::fn,Class.method"] or lineRanges) to fetch multiple targeted bodies in 1 turn.',
+		'- Use batch_search (type: text|regex|symbol|related|fuzzy|glob) to combine up to 8 independent lookups in 1 call.',
+		'- Batch independent read-only tool calls in parallel; prefer apply_patch for multi-file or multi-hunk edits.',
+		'- Above 150k tokens or for batch image reviews, delegate visual inspection to a fresh subagent returning concise text findings.',
+	];
+	if (full) {
+		lines.push('- Use run_checks (checks: [{name, command}]) to run 2+ independent verification commands (tests, lint, typecheck, build) concurrently in 1 call with filtered output.');
+	}
+	return lines.join('\n');
+}
+
 function resolveCwd(ctx, exec) {
 	if (typeof exec?.host?.cwd === 'string' && exec.host.cwd) return exec.host.cwd;
 	const id = exec?.agent?.id;
@@ -60,7 +76,7 @@ function loadPrefs(filePath) {
 	}
 }
 
-export function createReadonlyToolDefinitions(ctx) {
+export function createReadonlyToolDefinitions(ctx, { git = true } = {}) {
 	const quickOutline = defineTool({
 		name: 'quick_outline',
 		description: 'Extract lexical symbol outlines or skeletons (with line ranges) for 1-12 files in one call.',
@@ -101,9 +117,14 @@ export function createReadonlyToolDefinitions(ctx) {
 		execute: async (args, exec) => executeReadSlices(args, resolveCwd(ctx, exec)),
 	});
 
+	const searchTypes = git
+		? ['text', 'regex', 'symbol', 'related', 'fuzzy', 'glob', 'git']
+		: ['text', 'regex', 'symbol', 'related', 'fuzzy', 'glob'];
 	const batchSearch = defineTool({
 		name: 'batch_search',
-		description: 'Run up to 8 independent queries (text, regex, symbol, related, fuzzy, glob, or read-only git) in one call.',
+		description: git
+			? 'Run up to 8 independent queries (text, regex, symbol, related, fuzzy, glob, or read-only git) in one call.'
+			: 'Run up to 8 independent queries (text, regex, symbol, related, fuzzy, or glob) in one call.',
 		parameters: {
 			queries: {
 				type: 'array',
@@ -112,7 +133,7 @@ export function createReadonlyToolDefinitions(ctx) {
 					type: 'object',
 					additionalProperties: false,
 					properties: {
-						type: { oneOf: [{ type: 'string', enum: ['text', 'regex', 'symbol', 'related', 'fuzzy', 'glob', 'git'] }, { type: 'null' }] },
+						type: { oneOf: [{ type: 'string', enum: searchTypes }, { type: 'null' }] },
 						pattern: { oneOf: [{ type: 'string' }, { type: 'null' }] },
 						path: { oneOf: [{ type: 'string' }, { type: 'null' }] },
 						include: { oneOf: [{ type: 'string' }, { type: 'null' }] },
@@ -125,7 +146,7 @@ export function createReadonlyToolDefinitions(ctx) {
 		},
 		output: { schema: { type: 'string' }, render: (_, text) => [{ type: 'text', text }] },
 		isConcurrencySafe: () => true,
-		execute: async (args, exec) => executeBatchSearch(args, resolveCwd(ctx, exec)),
+		execute: async (args, exec) => executeBatchSearch(args, resolveCwd(ctx, exec), { git }),
 	});
 
 	return [quickOutline, readSlices, batchSearch];
@@ -138,13 +159,19 @@ export class AgentTools {
 	#promptScope = null;
 	#extraFullFactories = [];
 	#snapshotCwd = null;
+	#capabilities = null;
+	#unsubCapabilities = null;
 
-	constructor(ctx, filePath, { extraFullFactories = [], snapshotCwd = null } = {}) {
+	constructor(ctx, filePath, { extraFullFactories = [], snapshotCwd = null, capabilities = null } = {}) {
 		this.ctx = ctx;
 		this.filePath = filePath;
 		this.#extraFullFactories = extraFullFactories;
 		this.#snapshotCwd = snapshotCwd;
+		this.#capabilities = capabilities;
 		this.#read();
+		if (typeof capabilities?.onChange === 'function') {
+			this.#unsubCapabilities = capabilities.onChange(() => this.#sync());
+		}
 
 		ctx.inject(['tools'], (scope) => {
 			this.#toolsScope = scope;
@@ -179,12 +206,16 @@ export class AgentTools {
 	#sync() {
 		this.#clear();
 		const { profile, snapshot } = this.#read();
+		const caps = this.#capabilities?.snapshot?.() ?? null;
+		const hasGit = caps ? caps.git : true;
+		const canRunFull = caps ? caps.shell : true;
+		const useFullExtras = profile === 'full' && canRunFull && this.#extraFullFactories.length > 0;
 
 		if (profile !== 'off') {
 			const toolsSvc = this.#toolsScope?.get?.('tools');
 			if (toolsSvc && typeof toolsSvc.register === 'function') {
-				const defs = createReadonlyToolDefinitions(this.#toolsScope);
-				if (profile === 'full') {
+				const defs = createReadonlyToolDefinitions(this.#toolsScope, { git: hasGit });
+				if (useFullExtras) {
 					for (const factory of this.#extraFullFactories) {
 						const extra = factory(this.#toolsScope);
 						if (extra) defs.push(extra);
@@ -208,7 +239,7 @@ export class AgentTools {
 					const dispose = promptSvc.section({
 						name: 'spig-ops-efficiency',
 						order: 85,
-						text: profile === 'full' ? FULL_EFFICIENCY_RULES : COMPACT_EFFICIENCY_RULES,
+						text: buildEfficiencyRules({ full: useFullExtras, git: hasGit }),
 					});
 					if (typeof dispose === 'function') this.#disposers.push(dispose);
 				} catch {
@@ -216,7 +247,11 @@ export class AgentTools {
 				}
 			}
 			if (snapshot === true) {
-				const text = buildWorkspaceSnapshot(this.#snapshotCwd ?? process.cwd());
+				const text = buildWorkspaceSnapshot(this.#snapshotCwd ?? process.cwd(), {
+					android: caps?.android ?? false,
+					git: hasGit,
+					platform: caps?.platform ?? process.platform,
+				});
 				if (text) {
 					try {
 						const dispose = promptSvc.section({
@@ -235,10 +270,13 @@ export class AgentTools {
 
 	status() {
 		const state = this.#read();
+		const caps = this.#capabilities?.snapshot?.() ?? null;
+		const canRunFull = caps ? caps.shell : true;
+		const fullActive = state.profile === 'full' && canRunFull && this.#extraFullFactories.length > 0;
 		return {
 			...state,
 			available: Boolean(this.#toolsScope),
-			activeTools: state.profile === 'off' ? [] : state.profile === 'full'
+			activeTools: state.profile === 'off' ? [] : fullActive
 				? ['quick_outline', 'read_slices', 'batch_search', 'run_checks']
 				: ['quick_outline', 'read_slices', 'batch_search'],
 		};
@@ -271,6 +309,8 @@ export class AgentTools {
 	}
 
 	close() {
+		this.#unsubCapabilities?.();
+		this.#unsubCapabilities = null;
 		this.#clear();
 	}
 }

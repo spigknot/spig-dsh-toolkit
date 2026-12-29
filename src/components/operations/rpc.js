@@ -28,7 +28,7 @@ async function change(series, fast, agentTools, endpoint, payload) {
 }
 
 /** Owner-only routes. They exist only while the web services do. */
-export function registerOperationsRpc(ctx, series, fast, powershell, agentTools = null) {
+export function registerOperationsRpc(ctx, series, fast, powershell, agentTools = null, capabilities = null) {
   ctx.inject(['connection', 'connection.authentication'], (web) => {
     const connection = web.get('connection');
     for (const endpoint of ['status', 'metrics', 'fast', 'powershell', 'tools']) {
@@ -59,6 +59,15 @@ export function registerOperationsRpc(ctx, series, fast, powershell, agentTools 
                   result = { ok: true, value: await powershell.status(request.signal) };
                 }
               } else {
+                const caps = capabilities?.snapshot?.() ?? {
+                  platform: process.platform,
+                  windows: Boolean(powershell),
+                  android: false,
+                  antigravity: true,
+                  shell: true,
+                  git: true,
+                  snapshot: true,
+                };
                 result = {
                   ok: true,
                   value: {
@@ -66,6 +75,7 @@ export function registerOperationsRpc(ctx, series, fast, powershell, agentTools 
                     fast: fast.status(),
                     agentTools: agentTools?.status?.() ?? null,
                     windows: Boolean(powershell),
+                    capabilities: caps,
                   },
                 };
               }

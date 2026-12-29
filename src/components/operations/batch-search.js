@@ -279,7 +279,7 @@ function runGitQuery(rootDir, q) {
 /**
  * Execute up to 8 independent queries in one call with water-filling budgets.
  */
-export function executeBatchSearch(args, cwd) {
+export function executeBatchSearch(args, cwd, { git = true } = {}) {
 	if (typeof cwd !== 'string' || !cwd) return 'Workspace cwd unavailable.';
 	let realRoot;
 	try { realRoot = realpathSync(cwd); } catch { return 'Workspace cwd unavailable.'; }
@@ -295,7 +295,7 @@ export function executeBatchSearch(args, cwd) {
 		else if (type === 'related') body = runRelatedQuery(realRoot, q);
 		else if (type === 'glob') body = runGlobOrFuzzyQuery(realRoot, q, false);
 		else if (type === 'fuzzy') body = runGlobOrFuzzyQuery(realRoot, q, true);
-		else if (type === 'git') body = runGitQuery(realRoot, q);
+		else if (type === 'git') body = git ? runGitQuery(realRoot, q) : '[git unavailable on this host]';
 		else body = runTextOrSymbolQuery(realRoot, q, false);
 		return `=== ${label} ===\n${body}`;
 	});

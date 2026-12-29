@@ -32,7 +32,7 @@ async function page(first, { language, powershell } = {}) {
 
 test('the tab loads once and shows each provider apart from the others', async () => {
   const p = await page(status({ days: [row('antigravity', { promptBytes: 500 }), row('antigravity', { fast: true, transport: 'cli', savedBytes: 77, newSavedBytes: 7, newSavedMeasured: 2 }), row('claude', { cacheWriteTokens: 1234, cacheWriteMeasured: 2, cacheLostPause: 3, cacheLostPauseTokens: 7654 }), row('codex')] }));
-  assert.deepEqual([p.tab.id, p.calls], ['operations', [['spig-operations.status', {}]]]);
+  assert.deepEqual([p.tab.id, p.tab.label, p.calls], ['operations', 'Spig Ops', [['spig-operations.status', {}]]]);
   assert.deepEqual(p.rows().savedBytes, ['0', '77'], 'Fast Mode off and on side by side');
   assert.deepEqual(p.rows().newSavedBytes, ['—', '7'], 'older samples did not measure it');
   assert.equal('cacheWrite' in p.rows() || 'lostPause' in p.rows(), false);
@@ -155,4 +155,40 @@ test('both languages have every text and promise no savings', async () => {
   const { locales } = await page(everything);
   assert.deepEqual(Object.keys(locales.en).sort(), Object.keys(locales['pt-BR']).sort());
   assert.match(locales.en.about, /neither a bill nor a savings estimate/u);
+});
+
+test('Android host hides Windows and Antigravity Fast Mode, adapts tool controls, and selects an HTTP metrics provider', async () => {
+  const androidStatus = status({
+    windows: false,
+    days: [row('codex', { inputTokens: 2500 })],
+    agentTools: { profile: 'readonly', snapshot: false, problem: null, available: true, activeTools: ['quick_outline', 'read_slices', 'batch_search'] },
+    capabilities: { platform: 'android', windows: false, android: true, antigravity: false, shell: false, git: false, snapshot: false },
+  });
+  const p = await page(androidStatus);
+  const txt = p.text();
+  assert.ok(txt.includes('androidHint'), 'shows Android capability notice');
+  assert.ok(!txt.includes('fastTitle'), 'hides Antigravity Fast Mode when unsupported and off');
+  assert.ok(!txt.includes('psTitle'), 'hides Windows PowerShell card');
+  assert.ok(txt.includes('toolsNoShell') && txt.includes('toolsNoGit') && txt.includes('toolsSnapshotUnavailable'));
+  assert.equal(p.button('toolsFull').props.disabled, true, 'Full profile disabled without host shell');
+  assert.equal(p.button('toolsReadonly').props.disabled, false, 'Read-only tools stay active on Android');
+  const snapSwitch = p.nodes().find(n => n.props.role === 'switch' && n.props['aria-label'] === 'toolsSnapshot');
+  assert.equal(snapSwitch.props.disabled, true, 'snapshot switch disabled when no project workspace is detected');
+  // Default metrics provider switched automatically from antigravity to codex (first provider with data).
+  assert.equal(p.button('Codex').props['aria-pressed'], true);
+  assert.match(p.rows().inputTokens[0], /^2\D?500$/u);
+
+  // Android with Termux (shell + git + snapshot available) unlocks Full and snapshot while still hiding Windows/Fast Mode.
+  const termux = await page(status({
+    windows: false,
+    agentTools: { profile: 'readonly', snapshot: false, problem: null, available: true, activeTools: ['quick_outline', 'read_slices', 'batch_search'] },
+    capabilities: { platform: 'android', windows: false, android: true, antigravity: false, shell: true, git: true, snapshot: true },
+  }));
+  assert.equal(termux.button('toolsFull').props.disabled, false);
+  assert.ok(!termux.text().includes('toolsNoShell') && !termux.text().includes('toolsNoGit') && !termux.text().includes('toolsSnapshotUnavailable'));
+  assert.equal(termux.button('Claude').props['aria-pressed'], true, 'falls back to Claude when no non-antigravity days exist');
+
+  // If Fast Mode was synced as enabled from desktop, the card still renders so the user can turn it off.
+  const syncedFast = await page({ ...androidStatus, fast: { enabled: true, problem: null, effect: null } });
+  assert.ok(syncedFast.text().includes('fastTitle'));
 });

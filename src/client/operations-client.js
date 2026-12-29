@@ -9,6 +9,7 @@ function createOperationsClient(require) {
   const LOCALES = {
     en: {
       intro: "Optional efficiency. Turning SPIG Ops off never affects access to your models.",
+      androidHint: "Android host detected: Windows and desktop-only controls are hidden automatically; native efficiency tools, output enrichment, and local metrics stay active.",
       fastTitle: "Fast Mode (Beta) · Antigravity", fastOn: "On", fastOff: "Off",
       fastAbout: "Groups searches and reads, and shortens large results before sending them. Same model and permissions, and your history keeps the full results. Applies from your next message.",
       fastNeeds: "It needs “Run DSH tools (shell, files) through the harness”, in Subscriptions → Antigravity.",
@@ -22,8 +23,11 @@ function createOperationsClient(require) {
       toolsTitle: "Native Efficiency Tools · All Providers",
       toolsAbout: "Exposes native quick_outline, read_slices, and batch_search tools (plus run_checks in Full) and compact efficiency rules to every provider. Off by default.",
       toolsOff: "Off", toolsReadonly: "Read-only", toolsFull: "Full",
+      toolsNoShell: "Host shell unavailable: Read-only tools (quick_outline, read_slices, batch_search) work natively; run_checks (Full) requires a host shell.",
+      toolsNoGit: "Git is not installed on this host: batch_search runs all file and symbol queries natively without git commands.",
       toolsSnapshot: "Session-start workspace snapshot",
       toolsSnapshotAbout: "Opt-in compact repo map (top tree + recent git) injected once per session.",
+      toolsSnapshotUnavailable: "No project workspace detected for this host directory; the static snapshot stays inactive until DSH runs inside a project workspace.",
       toolsInvalid: "The tools setting is damaged, so native tools are off. Choose again to fix it.",
       toolsNewer: "The tools setting was written by a newer version. This one will not change it.",
       psTitle: "PowerShell 7 · Windows", psGuard: "Require PowerShell 7 or later", psOn: "On", psOff: "Off",
@@ -62,6 +66,7 @@ function createOperationsClient(require) {
     },
     "pt-BR": {
       intro: "Eficiência opcional. Desligar o SPIG Ops nunca afeta o acesso aos seus modelos.",
+      androidHint: "Host Android detectado: controles exclusivos de Windows e desktop ficam ocultos automaticamente; ferramentas nativas, enriquecimento de saída e métricas locais continuam ativos.",
       fastTitle: "Fast Mode (Beta) · Antigravity", fastOn: "Ligado", fastOff: "Desligado",
       fastAbout: "Agrupa buscas e leituras e encurta resultados grandes antes de enviar. Mesmo modelo e permissões, e o seu histórico mantém os resultados completos. Vale a partir da próxima mensagem.",
       fastNeeds: "Precisa de “Run DSH tools (shell, files) through the harness”, em Subscriptions → Antigravity.",
@@ -75,8 +80,11 @@ function createOperationsClient(require) {
       toolsTitle: "Ferramentas Nativas de Eficiência · Todos os Provedores",
       toolsAbout: "Expõe quick_outline, read_slices e batch_search nativamente (além de run_checks em Completo) e regras compactas de eficiência para todos os provedores. Desligado por padrão.",
       toolsOff: "Desligado", toolsReadonly: "Somente leitura", toolsFull: "Completo",
+      toolsNoShell: "Shell do host indisponível: as ferramentas somente leitura (quick_outline, read_slices, batch_search) funcionam nativamente; run_checks (Completo) exige um shell no host.",
+      toolsNoGit: "Git não encontrado neste host: o batch_search executa todas as buscas de arquivos e símbolos nativamente, sem comandos git.",
       toolsSnapshot: "Snapshot inicial do workspace",
       toolsSnapshotAbout: "Mapa compacto opcional do repositório (árvore + git recente) injetado uma vez por sessão.",
+      toolsSnapshotUnavailable: "Nenhum workspace de projeto detectado para o diretório atual do host; o snapshot estático fica inativo até o DSH rodar em uma pasta de projeto.",
       toolsInvalid: "A preferência de ferramentas está danificada e foi desligada. Escolha de novo para corrigir.",
       toolsNewer: "A preferência de ferramentas é de uma versão mais nova. Esta não vai alterá-la.",
       psTitle: "PowerShell 7 · Windows", psGuard: "Exigir PowerShell 7 ou superior", psOn: "Ligado", psOff: "Desligado",
@@ -175,9 +183,17 @@ function createOperationsClient(require) {
       try {
         const result = await connection.rpc.call("/api", `spig-operations.${endpoint}`, payload);
         if (!result?.ok) throw new Error(endpoint);
+        const firstLoad = !state;
         setState(result.value);
         setFailed(false);
-        if (!state && result.value.windows) void checkPowerShell();
+        if (firstLoad) {
+          const nextCaps = result.value?.capabilities;
+          if (nextCaps && nextCaps.antigravity === false) {
+            const firstDataProvider = (result.value.days ?? []).find((d) => d.provider && d.provider !== "antigravity")?.provider;
+            setProvider(firstDataProvider ?? "claude");
+          }
+          if (result.value.windows) void checkPowerShell();
+        }
       } catch {
         setFailed(true);
       }
@@ -185,28 +201,38 @@ function createOperationsClient(require) {
     };
     React.useEffect(() => { call("status", {}); }, [connection]);
 
-    const buttonStyle = (pressed, danger) => ({
-      font: "inherit", padding: "5px 10px", borderRadius: "8px", cursor: busy ? "default" : "pointer",
+    const buttonStyle = (pressed, danger, disabled) => ({
+      font: "inherit", padding: "5px 10px", borderRadius: "8px", cursor: busy || disabled ? "default" : "pointer",
       border: `1px solid ${danger ? "currentColor" : pressed ? "var(--dsw-alias-label-secondary)" : "var(--dsw-alias-border-l2)"}`,
       color: danger ? "var(--dsw-alias-state-error-primary, #e5484d)" : "inherit",
       background: pressed ? "var(--dsw-alias-bg-layer-3)" : "transparent", fontWeight: pressed ? 600 : 400,
+      ...(disabled ? { opacity: 0.6 } : {}),
     });
     const button = (label, onClick, { pressed, danger, disabled } = {}) => h("button", {
       key: label, type: "button", disabled: busy || disabled === true, onClick, ...(pressed === undefined ? {} : { "aria-pressed": pressed }),
-      style: buttonStyle(pressed, danger),
+      style: buttonStyle(pressed, danger, disabled === true),
     }, label);
     const choices = (name, values, current, change) => h("div", { role: "group", "aria-label": t(name), style: { display: "flex", flexWrap: "wrap", gap: "4px" } },
-      ...values.map(([value, label]) => button(label, () => change(value), { pressed: current === value })));
+      ...values.map(([value, label, disabled]) => button(label, () => change(value), { pressed: current === value, disabled })));
     /** A destructive action asks once more, in place. */
     const confirmed = (id, confirm, action) => asking === id
       ? h(React.Fragment, { key: id }, button(t(confirm), action, { danger: true }), button(t("cancel"), () => setAsking(null)))
       : button(t(id), () => setAsking(id), { disabled: id === "clear" && state.problem === "newer" });
     const act = (action) => call("metrics", { action });
 
+    const rawCaps = state?.capabilities;
+    const caps = {
+      windows: Boolean(rawCaps?.windows ?? state?.windows),
+      android: Boolean(rawCaps?.android),
+      antigravity: rawCaps?.antigravity ?? true,
+      shell: rawCaps?.shell ?? true,
+      git: rawCaps?.git ?? true,
+      snapshot: rawCaps?.snapshot ?? true,
+    };
     const psReadOnly = ps?.problem === "newer" || ps?.problem === "unavailable";
     const psDisabled = checking || !!psError || psReadOnly || (!ps?.available && !ps?.enabled);
     const psNeedsInstall = ps && !checking && !psError && !ps.compatible;
-    const psCard = state?.windows && h("section", { style: card, "aria-label": t("psTitle") },
+    const psCard = caps.windows && h("section", { style: card, "aria-label": t("psTitle") },
       h("h3", { style: { margin: 0, fontSize: "14px", fontWeight: 600 } }, t("psTitle")),
       checking && h("p", { role: "status", style: muted }, t("psChecking")),
       !checking && psError && h("p", { role: "alert", style: alert }, t(psError)),
@@ -234,11 +260,14 @@ function createOperationsClient(require) {
     const since = new Date(Date.now() - (Number(period) - 1) * 86400000).toISOString().slice(0, 10);
     const days = (state?.days ?? []).filter((d) => d.provider === provider && d.date >= since && (!agy || transport === "all" || d.transport === transport));
     const cell = (tag, key, text, right) => h(tag, { key, scope: tag === "th" ? "row" : undefined, style: { padding: "3px 4px", fontWeight: 400, textAlign: right ? "right" : "left" } }, text);
+    const showFastCard = Boolean(state) && (caps.antigravity || state.fast?.enabled);
+    const snapshotDisabled = busy || state?.agentTools?.problem === "newer" || (!caps.snapshot && !state?.agentTools?.snapshot);
 
     return h("div", { "data-spig-operations-settings": "", style: { display: "flex", flexDirection: "column", gap: "12px", maxWidth: "760px", minWidth: 0, fontSize: "13px" } },
       h("p", { style: muted }, t("intro")),
+      caps.android && h("p", { role: "status", style: muted }, t("androidHint")),
       failed && h("p", { role: "alert", style: alert }, t("error")),
-      state && h("section", { style: card },
+      showFastCard && h("section", { style: card },
         h("div", { style: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "8px" } },
           h("h3", { style: { margin: 0, fontSize: "14px", fontWeight: 600 } }, t("fastTitle")),
           h("button", {
@@ -252,17 +281,24 @@ function createOperationsClient(require) {
       state?.agentTools && h("section", { style: card, "aria-label": t("toolsTitle") },
         h("div", { style: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "8px" } },
           h("h3", { style: { margin: 0, fontSize: "14px", fontWeight: 600 } }, t("toolsTitle")),
-          choices("toolsTitle", [["off", t("toolsOff")], ["readonly", t("toolsReadonly")], ["full", t("toolsFull")]], state.agentTools.profile, (profile) => call("tools", { profile }))),
+          choices("toolsTitle", [
+            ["off", t("toolsOff")],
+            ["readonly", t("toolsReadonly")],
+            ["full", t("toolsFull"), !caps.shell && state.agentTools.profile !== "full"],
+          ], state.agentTools.profile, (profile) => call("tools", { profile }))),
         h("p", { style: muted }, t("toolsAbout")),
+        !caps.shell && h("p", { style: muted }, t("toolsNoShell")),
+        !caps.git && h("p", { style: muted }, t("toolsNoGit")),
         h("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "6px" } },
           h("span", null, t("toolsSnapshot")),
           h("button", {
             type: "button", role: "switch", "aria-checked": state.agentTools.snapshot, "aria-label": t("toolsSnapshot"),
-            disabled: busy || state.agentTools.problem === "newer",
+            disabled: snapshotDisabled,
             onClick: () => call("tools", { snapshot: !state.agentTools.snapshot }),
-            style: buttonStyle(state.agentTools.snapshot),
+            style: buttonStyle(state.agentTools.snapshot, false, snapshotDisabled),
           }, t(state.agentTools.snapshot ? "fastOn" : "fastOff"))),
         h("p", { style: muted }, t("toolsSnapshotAbout")),
+        !caps.snapshot && h("p", { style: muted }, t("toolsSnapshotUnavailable")),
         state.agentTools.problem && h("p", { role: "alert", style: alert }, t(state.agentTools.problem === "newer" ? "toolsNewer" : "toolsInvalid"))),
       psCard,
       state && h("section", { style: card },
@@ -300,7 +336,7 @@ function createOperationsClient(require) {
       const t = ctx.locale.bind(NS);
       const connection = ctx.get("connection");
       if (host?.registerSettingsTab) ctx.effect(() => host.registerSettingsTab({
-        id: "operations", order: 55, label: "SPIG Ops", component: OperationsSettingsPage, inject: () => ({ connection, t }),
+        id: "operations", order: 55, label: "Spig Ops", component: OperationsSettingsPage, inject: () => ({ connection, t }),
       }), "spig-dsh-toolkit:operations settings tab");
     },
   };
