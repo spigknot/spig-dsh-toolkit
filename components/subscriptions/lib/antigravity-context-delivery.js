@@ -3,7 +3,7 @@ import { mkdir, readdir, realpath, writeFile as fsWriteFile } from 'node:fs/prom
 import { join, resolve } from 'node:path';
 import { AGY_TEXT_LIMITS, measureAgyText, utf8Bytes as utf8 } from './antigravity-budget.js';
 import { createRequestCorrelation, emitAgyBudget, noopBudget } from './antigravity-budget-metrics.js';
-import { AgyCliError, finalPrompt, renderMeasuredPrompt, renderPrompt, splitPrompt } from './antigravity-cli-local.js';
+import { AgyCliError, finalPrompt, isContextSource, renderMeasuredPrompt, renderPrompt, splitPrompt } from './antigravity-cli-local.js';
 
 const ARCHIVE_FILENAME = /^agy-(?:context|tool-results)-[a-f\d-]{36}\.md$/;
 const archiveQueues = new Map();
@@ -305,9 +305,14 @@ async function offloadToolResults({ context, renderContext, contextDir, limitByt
 // ---------------------------------------------------------------------------
 
 /** User-role sources that report on the task rather than ask for anything. */
-const NOTICE_SOURCES = new Set(['time-context', 'model-selection', 'agent-message', 'subagent-settled', 'tool-jobs']);
+const NOTICE_SOURCES = new Set([
+	'time-context', 'model-selection', 'agent-message', 'subagent-settled', 'tool-jobs',
+	'todo-reminder', 'repeat-tool-reminder', 'latest-reminder', 'working-directory',
+	'timeline-priority', 'ptc-mode', 'action-cards', 'cua-activity', 'cua-held-inputs',
+	'tmux-context', 'session-reference', 'spig-ops',
+]);
 /** Session-wide injections from older turns kept inline when they fit: the latest of each. */
-const STANDING_SOURCES = ['agent-instructions', 'runtime-context'];
+const STANDING_SOURCES = ['agent-instructions', 'runtime-context', 'plan-mode'];
 /** An archive section is truncated rather than dropped only when at least this much of it fits. */
 const MIN_SECTION_BYTES = 512;
 /** Upper bound for the line numbers of one index entry. */
@@ -323,10 +328,13 @@ function taskUnits(pool) {
 	const latestStanding = new Set(STANDING_SOURCES.map((kind) => pool.findLast((part) => part.sourceKind === kind)));
 	let open;
 	for (const part of pool) {
+		const isStanding = STANDING_SOURCES.includes(part.sourceKind);
 		const pageableInjection = part.sourceKind === 'compact-checkpoint' || part.sourceKind === 'skill-catalog'
-			|| (STANDING_SOURCES.includes(part.sourceKind) && !latestStanding.has(part));
+			|| (isStanding && !latestStanding.has(part));
+		const isMovableContext = !isStanding && part.sourceKind !== 'skill-invocation'
+			&& (NOTICE_SOURCES.has(part.sourceKind) || isContextSource({ kind: part.sourceKind, form: part.sourceForm }));
 		const movable = part.tool || part.role === 'assistant' || (part.role === 'user'
-			&& (pageableInjection || (!part.tail && NOTICE_SOURCES.has(part.sourceKind))));
+			&& (pageableInjection || (!part.tail && isMovableContext)));
 		if (!movable) {
 			units.push({ fixed: true, parts: [part] });
 			open = undefined;

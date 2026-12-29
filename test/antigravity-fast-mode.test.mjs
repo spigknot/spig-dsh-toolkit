@@ -499,3 +499,22 @@ test('ACP delta tracks multi-file and multi-turn rereads, ignores runtime-contex
 	const d5 = fastMode.projectFastAcpDelta(m5, bridge, 16, d4.receipt);
 	assert.equal(d5.receipt, undefined);
 });
+
+test('priorSearch skips DSH 0.3.0-rc.5 reminders and spig-ops notices between search and parallel reads', t => {
+	const bridge = enable(t);
+	const search = { type: 'tool-call', ...invoke(bridge, 'grep', { pattern: 'resolveRc5Token', path: 'a.ts' }).calls[0] };
+	const calls = ['a.ts', 'b.ts'].map(file_path => ({ type: 'tool-call', ...invoke(bridge, 'read', { file_path }).calls[0] }));
+	const raw = 'filler line\n'.repeat(900) + 'export function resolveRc5Token() {\n  return 77;\n}\n' + 'other line\n'.repeat(900);
+	const msgs = [
+		ask('Inspect controller'),
+		{ role: 'assistant', content: [search] },
+		{ role: 'tool', toolCallId: search.id, content: 'Line 10: export function resolveRc5Token() {' },
+		{ role: 'user', source: { kind: 'repeat-tool-reminder', form: 'notice', summary: 'repeat' }, content: '<system-reminder>repeat</system-reminder>' },
+		{ role: 'user', source: { kind: 'spig-ops', form: 'notice', summary: 'pressure' }, content: '[SPIG Ops] pressure' },
+		{ role: 'assistant', content: calls },
+		...calls.map(c => ({ role: 'tool', toolCallId: c.id, content: raw })),
+	];
+	const projected = fastMode.projectFastResults(msgs, bridge, 6);
+	assert.ok(projected.fastSavedBytes > 5000);
+	assert.ok(projected.messages[0].content.includes('return 77;'));
+});

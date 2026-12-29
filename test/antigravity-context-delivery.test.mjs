@@ -785,3 +785,22 @@ test('the tool-results archive respects its byte limit with multibyte output and
 		assert.doesNotMatch(outcome.text, /Full output saved/u, 'a truncated archive is not called full');
 	}
 });
+
+test('DSH 0.3.0-rc.5 mid-turn reminders and notices in the active span are movable to the archive', async (t) => {
+	const { deliverAcpContext } = await import('../components/subscriptions/lib/antigravity-context-delivery.js');
+	const contextDir = await tempContext(t);
+	const reminderBody = 'stale repeat reminder detail '.repeat(120);
+	const request = {
+		messages: [
+			user('REAL_ACTIVE_REQUEST'),
+			{ role: 'user', source: { kind: 'repeat-tool-reminder', form: 'notice', summary: 'repeat' }, content: reminderBody },
+			{ role: 'user', source: { kind: 'spig-ops', form: 'notice', summary: 'pressure' }, content: 'pressure advisory '.repeat(80) },
+			assistant('intermediate step'),
+			user('follow up'),
+		],
+	};
+	const result = await deliverAcpContext(request, { contextDir, limitBytes: 1200 });
+	assert.ok(result.archivePath, 'oversized mid-turn reminders should page into archive rather than failing essential-over-limit');
+	assert.ok(Buffer.byteLength(result.text) <= 1200);
+	assert.ok(result.text.endsWith('follow up'));
+});

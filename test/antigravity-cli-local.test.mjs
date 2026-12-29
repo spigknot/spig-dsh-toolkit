@@ -715,3 +715,34 @@ test('tool results after the last answer continue the task instead of failing', 
 	assert.match(prompt, /Tool result: a\.txt\n\nUser: Continue the task/u);
 });
 
+test('DSH 0.3.0-rc.5 reminders and notices stay ahead of the real request, while actionable continuations remain requests', () => {
+	const prompt = buildPrompt({ messages: [
+		{ role: 'user', source: { kind: 'user' }, content: 'REAL_TASK' },
+		{ role: 'user', source: { kind: 'repeat-tool-reminder', form: 'notice', summary: 'repeat' }, content: '<system-reminder>repeat</system-reminder>' },
+		{ role: 'user', source: { kind: 'todo-reminder' }, content: '<system-reminder>todo</system-reminder>' },
+		{ role: 'user', source: { kind: 'latest-reminder', form: 'snapshot', sections: [] }, content: '<system-reminder>date</system-reminder>' },
+		{ role: 'user', source: { kind: 'working-directory' }, content: 'cwd changed' },
+		{ role: 'user', source: { kind: 'timeline-priority', form: 'notice', summary: 'p0' }, content: 'P0 changed' },
+		{ role: 'user', source: { kind: 'ptc-mode' }, content: 'fresh PTC env' },
+		{ role: 'user', source: { kind: 'spig-ops', form: 'notice', summary: 'pressure' }, content: '[SPIG Ops] pressure' },
+		{ role: 'user', source: { kind: 'future-plugin', form: 'notice', summary: 'fyi' }, content: 'future fyi' },
+	] });
+	assert.match(prompt, /User: REAL_TASK$/u);
+	for (const ctx of ['repeat', 'todo', 'date', 'cwd changed', 'P0 changed', 'fresh PTC env', '[SPIG Ops] pressure', 'future fyi']) {
+		assert.ok(prompt.indexOf(ctx) !== -1 && prompt.indexOf(ctx) < prompt.indexOf('REAL_TASK'), ctx);
+	}
+	// Actionable continuations (including tool-jobs / subagent-settled with form: 'notice') remain requests.
+	for (const source of [
+		{ kind: 'tool-jobs', form: 'notice', summary: 'done' },
+		{ kind: 'subagent-settled', form: 'notice', summary: 'settled' },
+		{ kind: 'session-auto-resume' },
+		{ kind: 'user-question-reply' },
+	]) {
+		const out = buildPrompt({ messages: [
+			{ role: 'user', source: { kind: 'user' }, content: 'old' },
+			{ role: 'assistant', content: 'done' },
+			{ role: 'user', source, content: 'ACTIONABLE_EVENT' },
+		] });
+		assert.match(out, /User: ACTIONABLE_EVENT$/u, source.kind);
+	}
+});

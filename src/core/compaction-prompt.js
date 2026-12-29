@@ -37,10 +37,37 @@ function toolResultText(block) {
  * user message — the person, a retry, a goal round, a subagent report, a
  * schedule, an auxiliary instruction without a source — is a request.
  */
-const CONTEXT_SOURCES = new Set([
+export const CONTEXT_SOURCES = new Set([
 	'runtime-context', 'time-context', 'model-selection', 'agent-instructions',
-	'skill-catalog', 'skill-invocation', 'compact-checkpoint'
+	'skill-catalog', 'skill-invocation', 'compact-checkpoint',
+	'todo-reminder', 'repeat-tool-reminder', 'latest-reminder', 'plan-mode',
+	'working-directory', 'timeline-priority', 'ptc-mode', 'action-cards',
+	'cua-activity', 'cua-held-inputs', 'tmux-context', 'session-reference',
+	'spig-ops',
 ]);
+/**
+ * DSH ContextForm values that always denote passive context rather than a request.
+ * `notice` is also passive unless the producer is an actionable continuation
+ * (e.g. `tool-jobs` / `subagent-settled`, which may wake an idle agent).
+ */
+const CONTEXT_FORMS = new Set(['instructions', 'catalog', 'snapshot', 'recall']);
+
+// These are actionable when rendering a prompt, but do not prove that a
+// new human request superseded the one that started the active trajectory.
+export const CONTINUATION_SOURCES = new Set([
+	'subagent-settled', 'tool-jobs', 'agent-message', 'schedule', 'user-approval', 'goal', 'tool-goal',
+	'session-auto-resume', 'user-question-reply', 'subagent-report', 'team-message', 'coordinator', 'webhook',
+]);
+
+/** Whether a user-role message `source` represents injected harness context/reminders rather than a request. */
+export function isContextSource(source) {
+	const kind = source?.kind;
+	if (CONTEXT_SOURCES.has(kind)) return true;
+	const form = source?.form;
+	if (CONTEXT_FORMS.has(form)) return true;
+	if (form === 'notice' && !CONTINUATION_SOURCES.has(kind)) return true;
+	return false;
+}
 const LABELS = { system: 'System', developer: 'Developer', assistant: 'Assistant', tool: 'Tool result', user: 'User', context: 'Context' };
 const RETRY_REQUEST = 'Retry the last request: the previous attempt did not complete. Answer the most recent request above.';
 const TOOL_CONTINUATION = 'Continue the task from the tool results above and answer the most recent request.';
@@ -116,7 +143,7 @@ function messageText(message, { estimate = false, bridge, names, emit } = {}) {
 }
 
 function userKind(message) {
-	return CONTEXT_SOURCES.has(message?.source?.kind) ? 'context' : 'user';
+	return isContextSource(message?.source) ? 'context' : 'user';
 }
 
 export function isConclusiveAssistant(message) {
@@ -130,12 +157,6 @@ export function isConclusiveAssistant(message) {
 export function isExplicitUserRequest(message) {
 	return message?.role === 'user' && userKind(message) === 'user';
 }
-
-// These are actionable when rendering a prompt, but do not prove that a
-// new human request superseded the one that started the active trajectory.
-const CONTINUATION_SOURCES = new Set([
-	'subagent-settled', 'tool-jobs', 'agent-message', 'schedule', 'user-approval', 'goal', 'tool-goal',
-]);
 
 function isInitiatingRequest(message) {
 	return isExplicitUserRequest(message) && !CONTINUATION_SOURCES.has(message.source?.kind);
@@ -252,7 +273,7 @@ export function splitPrompt({ messages, system }, options) {
 			return;
 		}
 		if (index <= lastAnswer) {
-			if (text.trim().length > 0) history.push({ label: role === 'user' ? LABELS[userKind(message)] : LABELS[role] ?? LABELS.user, text, turn, messageIndex: index, sourceKind: message?.source?.kind, tool: role === 'tool', role, ...measured });
+			if (text.trim().length > 0) history.push({ label: role === 'user' ? LABELS[userKind(message)] : LABELS[role] ?? LABELS.user, text, turn, messageIndex: index, sourceKind: message?.source?.kind, sourceForm: message?.source?.form, tool: role === 'tool', role, ...measured });
 			return;
 		}
 		if (realUser || role === 'tool') activeTurn = Math.min(activeTurn, turn);
@@ -262,7 +283,7 @@ export function splitPrompt({ messages, system }, options) {
 			if (!lastRequestEmpty) requests.push({ label: LABELS.user, text: request, ...(request === text ? measured : {}), retry: message?.source?.kind === 'retry' && text.trim().length === 0 });
 			return;
 		}
-		if (text.trim().length > 0) context.push({ label: role === 'user' ? LABELS.context : LABELS[role] ?? LABELS.context, text, tool: role === 'tool', role, sourceKind: message?.source?.kind, ...measured });
+		if (text.trim().length > 0) context.push({ label: role === 'user' ? LABELS.context : LABELS[role] ?? LABELS.context, text, tool: role === 'tool', role, sourceKind: message?.source?.kind, sourceForm: message?.source?.form, ...measured });
 	});
 	if (lastRequestEmpty) throw new AgyCliError('Antigravity CLI route received an empty request; nothing was sent', 'EMPTY_REQUEST');
 	if (requests.length === 0) {

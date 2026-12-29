@@ -9,6 +9,7 @@
  */
 import { createHash } from 'node:crypto';
 import { FAST_CALL_ID, FAST_ITEMS, renderFastView, symbolKey } from '../../../src/core/agy-fast-view.js';
+import { isContextSource } from '../../../src/core/compaction-prompt.js';
 
 const MAX_LINES = 200;
 // Rust-regex compatible (the DSH grep tool uses ripgrep). No lookarounds.
@@ -110,8 +111,8 @@ function textOf(content) {
 	return typeof content === 'string' ? content : Array.isArray(content) && content.length === 1 && content[0]?.type === 'text' ? content[0].text : undefined;
 }
 const withText = (message, text) => ({ ...message, content: typeof message.content === 'string' ? text : [{ ...message.content[0], text }] });
-const isUser = m => m?.role === 'user' && ((m.source?.kind ?? 'user') === 'user' || m.source?.kind === 'agent-message');
-const isContextNotice = m => m?.role === 'user' && (m.source?.kind === 'runtime-context' || m.source?.kind === 'time-context');
+const isUser = m => m?.role === 'user' && ((m.source?.kind ?? 'user') === 'user' || m.source?.kind === 'agent-message' || m.source?.kind === 'user-question-reply');
+const isContextNotice = m => m?.role === 'user' && m.source?.kind !== 'compact-checkpoint' && isContextSource(m.source);
 const callsOf = m => (m?.role === 'assistant' && Array.isArray(m.content) ? m.content.filter(b => b?.type === 'tool-call') : undefined);
 const AGENT_RELAY_PREFIX = /^Agent [^\n]+ sent a message:\s*$/u;
 const AGENT_DELIVERY_GUIDANCE = /^Your final answer is delivered automatically if your parent is still online\b/u;

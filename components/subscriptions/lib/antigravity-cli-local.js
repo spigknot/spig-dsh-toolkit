@@ -23,9 +23,9 @@ import { ANTIGRAVITY_TIMEOUTS, formatTimeoutDiagnostic } from './antigravity-tim
 import { isSwitchSummaryMessages, switchSummaryHint } from './compaction-switch-wire.js';
 import { AGY_TEXT_LIMITS, measureAgyText, utf8Bytes } from './antigravity-budget.js';
 import { beginBudgetOperation, emitAgyBudget, noopBudget, noteBudgetOverflow, recordAgyPrompt } from './antigravity-budget-metrics.js';
-import { AgyCliError, AGY_PROMPT_OVERHEAD_BYTES, MAX_AGY_PROMPT_BYTES, ROUTE_NOTE, activeRequestStart, buildPrompt, compactionPromptState, emptyBuckets, estimateMessageBytes, finalPrompt, isConclusiveAssistant, isExplicitUserRequest, publicHistoryBytes, renderPrompt, safeToolCuts, splitPrompt } from '../../../src/core/compaction-prompt.js';
+import { AgyCliError, AGY_PROMPT_OVERHEAD_BYTES, MAX_AGY_PROMPT_BYTES, ROUTE_NOTE, activeRequestStart, buildPrompt, compactionPromptState, emptyBuckets, estimateMessageBytes, finalPrompt, isConclusiveAssistant, isContextSource, isExplicitUserRequest, publicHistoryBytes, renderPrompt, safeToolCuts, splitPrompt } from '../../../src/core/compaction-prompt.js';
 
-export { AGY_PROMPT_OVERHEAD_BYTES, MAX_AGY_PROMPT_BYTES, AgyCliError, activeRequestStart, buildPrompt, estimateMessageBytes, finalPrompt, isConclusiveAssistant, isExplicitUserRequest, publicHistoryBytes, renderPrompt, safeToolCuts, splitPrompt };
+export { AGY_PROMPT_OVERHEAD_BYTES, MAX_AGY_PROMPT_BYTES, AgyCliError, activeRequestStart, buildPrompt, estimateMessageBytes, finalPrompt, isConclusiveAssistant, isContextSource, isExplicitUserRequest, publicHistoryBytes, renderPrompt, safeToolCuts, splitPrompt };
 
 
 /**
@@ -288,7 +288,8 @@ export function parseModels(stdout) {
 
 
 const isInstructionPart = (part) => part.role === 'system' || part.role === 'developer'
-	|| part.sourceKind === 'agent-instructions' || part.sourceKind === 'skill-invocation';
+	|| part.sourceKind === 'agent-instructions' || part.sourceKind === 'skill-invocation'
+	|| part.sourceKind === 'plan-mode';
 
 function cliPromptFloors(parts, messages, fix, header) {
 	const cuts = safeToolCuts(messages);
