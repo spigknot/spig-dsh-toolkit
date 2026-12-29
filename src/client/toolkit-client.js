@@ -227,6 +227,7 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
     "spig-stt": "stt",
     "spig-general": "general",
     "spig-operations": "operations",
+    "spig-mobile": "mobile",
   };
 
   let pendingSettingsCleanup = null;

@@ -73,19 +73,328 @@ function createMobileClient(require) {
     };
   }
 
+  const MOBILE_SETTINGS_NS = "settings.spigMobile";
+  const MOBILE_HTTP_COMPRESSION_URL = "/api/mobile-nav.http-compression";
+  const MOBILE_SETTINGS_LOCALES = {
+    en: {
+      intro: "Mobile component and host HTTP traffic settings.",
+      httpCompressionTitle: "HTTP compression (gzip)",
+      httpCompressionDesc: "Uses native DSH Host gzip compression for HTTP responses (1 KiB or larger). Recommended for remote or mobile access; turn it off when running DSH locally on Android to save CPU and battery.",
+      hostStatusLabel: "Running host:",
+      savedStatusLabel: "Saved in profile:",
+      statusOn: "Active",
+      statusOff: "Inactive",
+      statusEnabled: "On",
+      statusDisabled: "Off",
+      statusUnknown: "Unknown",
+      loading: "Loading...",
+      saving: "Saving...",
+      refresh: "Refresh",
+      restartNotice: "Setting saved. Restart DSH for this change to take effect.",
+      unavailable: "Could not edit the active DSH profile configuration from this host.",
+      loadError: "Could not read the current HTTP compression status from the host.",
+      saveError: "Could not save the HTTP compression change.",
+    },
+    "pt-BR": {
+      intro: "Configurações do componente Mobile e do tráfego HTTP do host.",
+      httpCompressionTitle: "Compressão HTTP (gzip)",
+      httpCompressionDesc: "Usa a compressão gzip nativa do Host DSH nas respostas HTTP (1 KiB ou mais). Recomendada para acesso remoto ou celular; desligue ao rodar o DSH localmente no Android para economizar CPU e bateria.",
+      hostStatusLabel: "Host em execução:",
+      savedStatusLabel: "Salvo no perfil:",
+      statusOn: "Ativa",
+      statusOff: "Inativa",
+      statusEnabled: "Ligada",
+      statusDisabled: "Desligada",
+      statusUnknown: "Desconhecido",
+      loading: "Carregando...",
+      saving: "Salvando...",
+      refresh: "Atualizar",
+      restartNotice: "Configuração salva. Reinicie o DSH para que a mudança entre em vigor.",
+      unavailable: "Não foi possível editar a configuração do perfil ativo do DSH neste host.",
+      loadError: "Não foi possível ler o estado atual da compressão HTTP no host.",
+      saveError: "Não foi possível salvar a alteração de compressão HTTP.",
+    },
+  };
+  MOBILE_SETTINGS_LOCALES.pt = MOBILE_SETTINGS_LOCALES["pt-BR"];
+
+  function resolveSettingsReact() {
+    try {
+      if (typeof require === "function") {
+        const mod = require("react");
+        if (mod && typeof mod.createElement === "function") return mod;
+      }
+    } catch {}
+    if (typeof componentsReact === "function") {
+      const mod = componentsReact();
+      if (mod && typeof mod.createElement === "function") return mod;
+    }
+    return globalThis.React ?? null;
+  }
+
+  function MobileSettingsSwitch({ checked, disabled, label, onChange }) {
+    const React = resolveSettingsReact();
+    if (!React) return null;
+    const h = React.createElement;
+    return h("button", {
+      type: "button",
+      role: "switch",
+      "aria-checked": Boolean(checked),
+      "aria-label": label,
+      "data-spig-mobile-http-compression": "1",
+      disabled,
+      onClick: () => !disabled && onChange(!checked),
+      style: {
+        display: "inline-flex",
+        alignItems: "center",
+        flexShrink: 0,
+        width: "44px",
+        height: "24px",
+        padding: "2px",
+        borderRadius: "999px",
+        border: "1px solid var(--dsh-border, rgba(148,163,184,0.35))",
+        background: checked ? "var(--dsh-accent, #38bdf8)" : "var(--dsh-surface-muted, rgba(148,163,184,0.22))",
+        cursor: disabled ? "default" : "pointer",
+        opacity: disabled ? 0.6 : 1,
+        transition: "background 150ms ease",
+      },
+    }, h("span", {
+      style: {
+        width: "18px",
+        height: "18px",
+        borderRadius: "50%",
+        background: "#ffffff",
+        boxShadow: "0 1px 2px rgba(0,0,0,0.25)",
+        transform: checked ? "translateX(20px)" : "none",
+        transition: "transform 150ms ease",
+      },
+    }));
+  }
+
+  function MobileSettingsPage({ t }) {
+    const React = resolveSettingsReact();
+    if (!React) return null;
+    const h = React.createElement;
+    const translate = typeof t === "function" ? t : makeEnglishTranslator(MOBILE_SETTINGS_LOCALES.en);
+    const [state, setState] = React.useState({
+      loading: true,
+      saving: false,
+      error: null,
+      data: null,
+      justSaved: false,
+    });
+    const mountedRef = React.useRef(true);
+
+    const load = React.useCallback(async () => {
+      setState((prev) => ({ ...prev, loading: true, error: null }));
+      try {
+        const fetchFn = globalThis.fetch;
+        if (typeof fetchFn !== "function") throw new Error("fetch unavailable");
+        const res = await fetchFn(MOBILE_HTTP_COMPRESSION_URL, {
+          method: "GET",
+          credentials: "same-origin",
+          cache: "no-store",
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        if (!mountedRef.current) return;
+        setState((prev) => ({
+          loading: false,
+          saving: false,
+          error: null,
+          data,
+          justSaved: prev.justSaved && (data?.active === null || data?.configured !== data?.active),
+        }));
+      } catch {
+        if (!mountedRef.current) return;
+        setState((prev) => ({ ...prev, loading: false, saving: false, error: "loadError" }));
+      }
+    }, []);
+
+    React.useEffect(() => {
+      mountedRef.current = true;
+      load();
+      return () => { mountedRef.current = false; };
+    }, [load]);
+
+    const handleToggle = React.useCallback(async (nextEnabled) => {
+      setState((prev) => ({ ...prev, saving: true, error: null }));
+      try {
+        const fetchFn = globalThis.fetch;
+        if (typeof fetchFn !== "function") throw new Error("fetch unavailable");
+        const res = await fetchFn(MOBILE_HTTP_COMPRESSION_URL, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ enabled: Boolean(nextEnabled) }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        if (!mountedRef.current) return;
+        setState({
+          loading: false,
+          saving: false,
+          error: null,
+          data,
+          justSaved: data?.active === null ? true : data?.configured !== data?.active,
+        });
+      } catch {
+        if (!mountedRef.current) return;
+        setState((prev) => ({ ...prev, saving: false, error: "saveError" }));
+      }
+    }, []);
+
+    const data = state.data;
+    const checked = data?.configured === true;
+    const disabled = state.loading || state.saving || !data || data.available === false;
+    const showRestartNotice = Boolean(data?.restartRequired || state.justSaved);
+    const hostStatusText = data?.active === true
+      ? translate("statusOn")
+      : data?.active === false
+        ? translate("statusOff")
+        : translate("statusUnknown");
+    const savedStatusText = data?.configured === true
+      ? translate("statusEnabled")
+      : data?.configured === false
+        ? translate("statusDisabled")
+        : translate("statusUnknown");
+
+    const badgeStyle = (on) => ({
+      display: "inline-block",
+      fontSize: "11px",
+      fontWeight: 600,
+      padding: "1px 8px",
+      borderRadius: "999px",
+      background: on === true ? "rgba(34,197,94,0.18)" : on === false ? "rgba(148,163,184,0.16)" : "rgba(148,163,184,0.12)",
+      color: on === true ? "#22c55e" : "var(--dsw-alias-label-secondary, #94a3b8)",
+    });
+
+    return h("div", {
+      "data-spig-mobile-settings": "",
+      style: { display: "flex", flexDirection: "column", gap: "12px", maxWidth: "760px", minWidth: 0 },
+    },
+      h("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", minWidth: 0 } },
+        h("p", { style: { margin: 0, fontSize: "12px", lineHeight: "18px", color: "var(--dsw-alias-label-secondary)" } }, translate("intro")),
+        h("button", {
+          type: "button",
+          disabled: state.loading || state.saving,
+          onClick: load,
+          style: {
+            padding: "4px 10px",
+            borderRadius: "6px",
+            border: ".5px solid var(--dsw-alias-border-l3, var(--dsw-alias-border-l2))",
+            background: "transparent",
+            color: "inherit",
+            font: "inherit",
+            fontSize: "12px",
+            cursor: state.loading || state.saving ? "default" : "pointer",
+            opacity: state.loading || state.saving ? 0.6 : 1,
+            flexShrink: 0,
+          },
+        }, translate("refresh")),
+      ),
+      state.error && h("div", {
+        role: "alert",
+        style: {
+          padding: "8px 10px",
+          borderRadius: "8px",
+          background: "rgba(239,68,68,0.12)",
+          border: "1px solid rgba(239,68,68,0.35)",
+          color: "var(--dsw-alias-state-error-primary, #e5484d)",
+          fontSize: "12px",
+        },
+      }, translate(state.error)),
+      h("section", {
+        "data-spig-mobile-feature": "http-compression",
+        style: {
+          display: "flex",
+          flexDirection: "column",
+          gap: "10px",
+          padding: "14px 16px",
+          border: ".5px solid var(--dsw-alias-border-l2)",
+          borderRadius: "10px",
+          minWidth: 0,
+        },
+      },
+        h("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "16px", minWidth: 0 } },
+          h("div", { style: { minWidth: 0 } },
+            h("h3", { style: { margin: "0 0 4px", fontSize: "14px", fontWeight: 600 } }, translate("httpCompressionTitle")),
+            h("p", { style: { margin: 0, fontSize: "12px", lineHeight: "18px", color: "var(--dsw-alias-label-secondary)" } }, translate("httpCompressionDesc")),
+          ),
+          h(MobileSettingsSwitch, {
+            checked,
+            disabled,
+            label: translate("httpCompressionTitle"),
+            onChange: handleToggle,
+          }),
+        ),
+        h("div", { style: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "12px", fontSize: "12px", color: "var(--dsw-alias-label-secondary)" } },
+          state.loading
+            ? h("span", null, translate("loading"))
+            : state.saving
+              ? h("span", null, translate("saving"))
+              : data && h(React.Fragment, null,
+                h("span", { style: { display: "inline-flex", alignItems: "center", gap: "6px" } },
+                  translate("hostStatusLabel"),
+                  h("span", { style: badgeStyle(data.active) }, hostStatusText),
+                ),
+                h("span", { style: { display: "inline-flex", alignItems: "center", gap: "6px" } },
+                  translate("savedStatusLabel"),
+                  h("span", { style: badgeStyle(data.configured) }, savedStatusText),
+                ),
+              ),
+        ),
+        !state.loading && data && data.available === false && h("div", {
+          style: { fontSize: "12px", lineHeight: "18px", color: "var(--dsw-alias-label-secondary)" },
+        }, translate("unavailable")),
+        showRestartNotice && h("div", {
+          role: "status",
+          "data-spig-mobile-restart-notice": "1",
+          style: {
+            padding: "8px 10px",
+            borderRadius: "8px",
+            background: "rgba(245,158,11,0.12)",
+            border: "1px solid rgba(245,158,11,0.35)",
+            color: "#f59e0b",
+            fontSize: "12px",
+            lineHeight: "18px",
+          },
+        }, translate("restartNotice")),
+      ),
+    );
+  }
+
   const scrollPreserver = createScrollPreserver();
   const activeStyleTags = new Set();
 
   return {
     name: "spig-dsh-toolkit:client:mobile",
     inject: ["slots", "layout", "locale", "sessions"],
-    apply(ctx) {
+    apply(ctx, host) {
       // 1. Register main English-only locale namespace (ATTACHMENT_NS and
       // FILE_SHARE_NS are registered by installAttachmentMention / installFileShare).
       ctx.effect(
         () => ctx.locale?.register?.(MOBILE_NS, { en: MOBILE_EN_LOCALE }),
         "spig-dsh-toolkit:mobile: dictionaries",
       );
+      ctx.effect(
+        () => ctx.locale?.register?.(MOBILE_SETTINGS_NS, MOBILE_SETTINGS_LOCALES),
+        "spig-dsh-toolkit:mobile: settings dictionaries",
+      );
+      if (host?.registerSettingsTab) {
+        const settingsT = typeof ctx.locale?.bind === "function"
+          ? ctx.locale.bind(MOBILE_SETTINGS_NS)
+          : makeEnglishTranslator(MOBILE_SETTINGS_LOCALES.en);
+        ctx.effect(
+          () => host.registerSettingsTab({
+            id: "mobile",
+            order: 60,
+            label: "Mobile",
+            component: MobileSettingsPage,
+            inject: () => ({ t: settingsT }),
+          }),
+          "spig-dsh-toolkit:mobile: settings tab",
+        );
+      }
 
       // 2. Inject mobile stylesheet in strict base -> layout -> compat -> misc order.
       ctx.effect(() => {

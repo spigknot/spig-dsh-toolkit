@@ -5,7 +5,7 @@ export const mobileComponent = {
   title: 'Mobile',
   description: 'Mobile-friendly web UI, session deletion, and native file transfer.',
   defaultEnabled: true,
-  settingsSectionId: null,
+  settingsSectionId: 'spig-mobile',
   legacyPluginNames: ['dsh-web-mobile'],
   // The integrated Mobile owns the same routes, gestures and styles as
   // the legacy plugin, so it may only mount on a confirmed inventory.

@@ -250,6 +250,7 @@ describe('Mobile client — toolkit-client lifecycle & coexistence', () => {
     assert.deepEqual(dom.styles.filter(s => s.dataset.plugin === 'spig-dsh-toolkit-mobile').map(s => s.dataset.pluginCss),
       ['spig-dsh-toolkit/mobile-properties.css', 'spig-dsh-toolkit/mobile.css']);
     assert.equal(registeredLocales.has('spigToolkit.mobile'), true);
+    assert.equal(registeredLocales.has('settings.spigMobile'), true);
     assert.deepEqual(Object.keys(registeredLocales.get('spigToolkit.mobile')), ['en']);
     assert.equal(registeredSlots.has('conversation.session.header.actions:mobile-nav-toggle'), true);
     assert.equal(registeredSlots.has('conversation.input.left:mobile-nav-file-upload'), true);
@@ -263,6 +264,7 @@ describe('Mobile client — toolkit-client lifecycle & coexistence', () => {
     await controller.refresh();
     assert.equal(dom.styles.filter((s) => s.dataset.plugin === 'spig-dsh-toolkit-mobile').length, 0);
     assert.equal(registeredLocales.has('spigToolkit.mobile'), false);
+    assert.equal(registeredLocales.has('settings.spigMobile'), false);
     assert.equal(registeredLocales.has('spigToolkit.mobile.fileShare'), false);
     assert.equal(registeredLocales.has('spigToolkit.mobile.attachments'), false);
     assert.equal(registeredSlots.has('conversation.session.header.actions:mobile-nav-toggle'), false);

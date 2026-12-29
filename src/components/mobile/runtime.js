@@ -3,6 +3,7 @@ import { dshHomePath } from '@deepseek-ai/dsh-home-paths';
 import { deleteSession, installSessionDeletionLifecycle } from './delete-session.js';
 import { installFileTransfers } from './file-transfer.js';
 import { installHostFilePickerRoute } from './host-file-picker.js';
+import { installHttpCompressionRoute } from './http-compression.js';
 
 const MAX_BODY_BYTES = 1_048_576;
 
@@ -125,5 +126,6 @@ export function installMobileHost(ctx) {
     }), 'spig-dsh-toolkit:mobile: delete-session route');
   });
   installHostFilePickerRoute(ctx);
+  installHttpCompressionRoute(ctx);
   installFileTransfers(ctx);
 }
