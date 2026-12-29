@@ -12,7 +12,9 @@ import {
 import { hydrateErrorContext } from '../src/components/operations/error-hydrate.js';
 import { clearPathSuggestCache, suggestPaths } from '../src/components/operations/path-suggest.js';
 import { detectWhitespaceMismatchHint, findClosestRegionSnippet } from '../src/components/operations/edit-hints.js';
-import { enrichPostExecute } from '../src/components/operations/post-execute.js';
+import { enrichPostExecute, resetPostExecuteState } from '../src/components/operations/post-execute.js';
+import { executeBatchSearch } from '../src/components/operations/batch-search.js';
+import { executeReadSlices } from '../src/components/operations/read-slices.js';
 
 test('output-filter: strips ANSI/spinners, folds green phases, surfaces exit-0 alerts, and head-tails failures', () => {
 	assert.equal(stripAnsiAndSpinners('\x1b[32mspinner 1\rspinner 2\rDone\x1b[0m\nnext'), 'Done\nnext');
@@ -124,6 +126,7 @@ test('enrichPostExecute: integrates pwsh hydrate, ENOENT suggest, edit hints, an
 		assert.match(r2.content[0].text, /tabs/i);
 
 		// 3. read_image > 150k advisory
+		resetPostExecuteState();
 		const r3 = enrichPostExecute(
 			fakeCtx,
 			{ name: 'read_image', arguments: { file_path: 'a.png' }, agent: { id: 's1' }, signal: ac.signal },
@@ -140,7 +143,52 @@ test('enrichPostExecute: integrates pwsh hydrate, ENOENT suggest, edit hints, an
 		assert.equal(advisory.source?.form, 'notice');
 		assert.match(advisory.source?.summary ?? '', /165k tokens/);
 		assert.match(advisory.content[0].text, /165k tokens/);
+
+		// 4. Multimodal advisory throttles repeated read_image in same 50k band
+		const r3Dup = enrichPostExecute(
+			fakeCtx,
+			{ name: 'read_image', arguments: { file_path: 'b.png' }, agent: { id: 's1' }, signal: ac.signal },
+			{ isError: false, content: [{ type: 'text', text: 'ok' }] },
+			{ kind: 'accept' },
+		);
+		assert.equal(r3Dup.additionalContexts, undefined);
+
+		// 5. Accept-with-value decisions keep value intact (never replaced by content)
+		const rVal = enrichPostExecute(
+			fakeCtx,
+			{ name: 'pwsh', arguments: { command: 'test' }, agent: { id: 's1' }, signal: ac.signal },
+			{ isError: true, content: [{ type: 'text', text: 'src/sample.js:1:1: error boom' }] },
+			{ kind: 'accept', value: { custom: true } },
+		);
+		assert.deepEqual(rVal, { kind: 'accept', value: { custom: true } });
+		assert.equal(Object.hasOwn(rVal, 'content'), false);
+
+		// 6. Single huge line obeys maxBytes in headTailFailure, and read_slices keeps truncated content
+		const hugeFail = filterShellOutput('x'.repeat(30_000), { isError: true, exitCode: 1, maxBytes: 2000 });
+		assert.ok(Buffer.byteLength(hugeFail, 'utf8') <= 2000);
+		writeFileSync(join(dir, 'oneliner.txt'), 'a'.repeat(30_000));
+		const sliceOut = executeReadSlices({ slices: [{ file_path: 'oneliner.txt', offset: 1, limit: 1 }] }, dir);
+		assert.match(sliceOut, /1: a{20,}/);
+
+		// 7. batch_search symbol with regex metacharacters does not throw
+		const symOut = executeBatchSearch({ queries: [{ type: 'symbol', pattern: '(' }] }, dir);
+		assert.equal(typeof symOut, 'string');
+
+		// 8. CRLF hint uses literal \\r\\n / \\n instead of raw newlines, and Windows/ANSI error hydration works
+		const crlfHint = detectWhitespaceMismatchHint('a\r\nb\r\n', 'a\nb');
+		assert.equal(crlfHint?.includes('\n'), false);
+		assert.match(crlfHint ?? '', /\\r\\n/);
+		const absPath = join(dir, 'sample.js');
+		const ansiErr = `\x1b[31m${absPath}(2,1): error TS1000: fail\x1b[0m`;
+		const rAnsi = enrichPostExecute(
+			fakeCtx,
+			{ name: 'pwsh', arguments: { command: 'tsc' }, agent: { id: 's1' }, signal: ac.signal },
+			{ isError: true, content: [{ type: 'text', text: ansiErr }] },
+			{ kind: 'accept' },
+		);
+		assert.match(rAnsi.content[0].text, /return 42;/);
 	} finally {
+		resetPostExecuteState();
 		clearPathSuggestCache();
 		rmSync(dir, { recursive: true, force: true });
 	}

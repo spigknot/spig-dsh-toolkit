@@ -239,6 +239,7 @@ export class AgentTools {
 					const dispose = promptSvc.section({
 						name: 'spig-ops-efficiency',
 						order: 85,
+						interpolate: false,
 						text: buildEfficiencyRules({ full: useFullExtras, git: hasGit }),
 					});
 					if (typeof dispose === 'function') this.#disposers.push(dispose);
@@ -257,6 +258,7 @@ export class AgentTools {
 						const dispose = promptSvc.section({
 							name: 'spig-ops-workspace-snapshot',
 							order: 95,
+							interpolate: false,
 							text,
 						});
 						if (typeof dispose === 'function') this.#disposers.push(dispose);

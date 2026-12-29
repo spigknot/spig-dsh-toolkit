@@ -10,20 +10,43 @@
  * Always fails open: never throws, never modifies host-pruned results, respects abort.
  */
 import { randomUUID } from 'node:crypto';
-import { filterShellOutput, HOST_PRUNED } from './output-filter.js';
+import { filterShellOutput, HOST_PRUNED, stripAnsiAndSpinners } from './output-filter.js';
 import { hydrateErrorContext } from './error-hydrate.js';
 import { suggestPaths } from './path-suggest.js';
 import { buildEditFailureHint } from './edit-hints.js';
 
 const MULTIMODAL_PRESSURE_THRESHOLD = 150_000;
+const MULTIMODAL_ADVISORY_STEP = 50_000;
+const MAX_TRACKED_SESSIONS = 256;
+const advisoryBandBySession = new Map();
 const SHELL_TOOLS = new Set(['pwsh', 'bash', 'shell', 'run_command']);
 const PATH_TOOLS = new Set(['read', 'edit', 'grep', 'glob', 'read_image']);
 const ENOENT_RE = /\b(?:ENOENT|no such file|not found|does not exist|cannot find the path|could not find)\b/iu;
 const EDIT_MISMATCH_RE = /\b(?:not found|did not match|no match|failed to match|could not find|hunk|old_string)\b/iu;
 const EXIT_CODE_RE = /\[exit code:\s*(-?\d+)\]/u;
 
+export function resetPostExecuteState() {
+	advisoryBandBySession.clear();
+}
+
+function shouldEmitMultimodalAdvisory(sessionId, pressureTokens) {
+	if (pressureTokens < MULTIMODAL_PRESSURE_THRESHOLD) {
+		advisoryBandBySession.delete(sessionId);
+		return false;
+	}
+	const band = Math.floor(pressureTokens / MULTIMODAL_ADVISORY_STEP);
+	const previous = advisoryBandBySession.get(sessionId);
+	if (previous !== undefined && band <= previous) return false;
+	if (advisoryBandBySession.size >= MAX_TRACKED_SESSIONS && !advisoryBandBySession.has(sessionId)) {
+		const oldest = advisoryBandBySession.keys().next().value;
+		if (oldest !== undefined) advisoryBandBySession.delete(oldest);
+	}
+	advisoryBandBySession.set(sessionId, band);
+	return true;
+}
+
 function getSessionCwd(ctx, exec) {
-	if (typeof exec?.host?.cwd === 'string' && exec.host.cwd) return exec.host.cwd;
+	if (exec?.host) return undefined;
 	const id = exec?.agent?.id;
 	if (!id) return undefined;
 	try {
@@ -87,6 +110,7 @@ export function enrichPostExecute(ctx, exec, result, decision) {
 	if (!exec || !result || !decision || exec.signal?.aborted) return decision;
 	if (decision.kind !== 'accept') return decision;
 
+	const hasOwnValue = Object.hasOwn(decision, 'value');
 	const blocks = decision.content ?? result.content;
 	const text = extractText(blocks);
 	if (text.includes(HOST_PRUNED)) return decision;
@@ -97,50 +121,52 @@ export function enrichPostExecute(ctx, exec, result, decision) {
 	let changed = false;
 	const extraContexts = [];
 
-	// 1. Shell output normalization + folding/head-tail + error-hydrate
-	if (SHELL_TOOLS.has(name) && text.length > 0) {
-		const exitMatch = EXIT_CODE_RE.exec(text);
-		const exitCode = exitMatch ? Number.parseInt(exitMatch[1], 10) : (result.isError ? 1 : 0);
-		const failed = Boolean(result.isError) || (Number.isFinite(exitCode) && exitCode !== 0);
-		const filtered = filterShellOutput(text, { isError: failed, exitCode });
-		if (filtered !== text) {
-			updatedText = filtered;
-			changed = true;
-		}
-		if (failed && cwd) {
-			const hydrated = hydrateErrorContext(text, cwd);
-			if (hydrated) {
-				updatedText = `${updatedText}\n\n${hydrated}`;
+	if (!hasOwnValue) {
+		// 1. Shell output normalization + folding/head-tail + error-hydrate
+		if (SHELL_TOOLS.has(name) && text.length > 0) {
+			const exitMatch = EXIT_CODE_RE.exec(text);
+			const exitCode = exitMatch ? Number.parseInt(exitMatch[1], 10) : (result.isError ? 1 : 0);
+			const failed = Boolean(result.isError) || (Number.isFinite(exitCode) && exitCode !== 0);
+			const filtered = filterShellOutput(text, { isError: failed, exitCode });
+			if (filtered !== text) {
+				updatedText = filtered;
 				changed = true;
 			}
-		}
-	}
-
-	// 2. ENOENT path-suggest
-	if (result.isError && PATH_TOOLS.has(name) && cwd && ENOENT_RE.test(text)) {
-		const missing = extractMissingPath(exec);
-		if (missing) {
-			const suggestions = suggestPaths(missing, cwd, 3);
-			if (suggestions.length > 0) {
-				updatedText = `${updatedText}\n(did you mean: ${suggestions.join(', ')}?)`;
-				changed = true;
+			if (failed && cwd) {
+				const hydrated = hydrateErrorContext(stripAnsiAndSpinners(text), cwd);
+				if (hydrated) {
+					updatedText = `${updatedText}\n\n${hydrated}`;
+					changed = true;
+				}
 			}
 		}
-	}
 
-	// 3. Edit / apply_patch mismatch hints
-	if (result.isError && (name === 'edit' || name === 'apply_patch') && cwd && EDIT_MISMATCH_RE.test(text)) {
-		let target = null;
-		if (name === 'edit' && typeof exec.arguments?.file_path === 'string' && typeof exec.arguments?.old_string === 'string') {
-			target = { filePath: exec.arguments.file_path, needle: exec.arguments.old_string };
-		} else if (name === 'apply_patch' && typeof exec.arguments?.input === 'string') {
-			target = extractPatchTarget(exec.arguments.input);
+		// 2. ENOENT path-suggest
+		if (result.isError && PATH_TOOLS.has(name) && cwd && ENOENT_RE.test(text)) {
+			const missing = extractMissingPath(exec);
+			if (missing) {
+				const suggestions = suggestPaths(missing, cwd, 3);
+				if (suggestions.length > 0) {
+					updatedText = `${updatedText}\n(did you mean: ${suggestions.join(', ')}?)`;
+					changed = true;
+				}
+			}
 		}
-		if (target) {
-			const hint = buildEditFailureHint(target.filePath, target.needle, cwd);
-			if (hint) {
-				updatedText = `${updatedText}\n\n${hint}`;
-				changed = true;
+
+		// 3. Edit / apply_patch mismatch hints
+		if (result.isError && (name === 'edit' || name === 'apply_patch') && cwd && EDIT_MISMATCH_RE.test(text)) {
+			let target = null;
+			if (name === 'edit' && typeof exec.arguments?.file_path === 'string' && typeof exec.arguments?.old_string === 'string') {
+				target = { filePath: exec.arguments.file_path, needle: exec.arguments.old_string };
+			} else if (name === 'apply_patch' && typeof exec.arguments?.input === 'string') {
+				target = extractPatchTarget(exec.arguments.input);
+			}
+			if (target) {
+				const hint = buildEditFailureHint(target.filePath, target.needle, cwd);
+				if (hint) {
+					updatedText = `${updatedText}\n\n${hint}`;
+					changed = true;
+				}
 			}
 		}
 	}
@@ -150,7 +176,7 @@ export function enrichPostExecute(ctx, exec, result, decision) {
 		try {
 			const session = ctx.get('sessions')?.get?.(exec.agent.id);
 			const pressure = session ? ctx.get('tokenMeter')?.contextPressure?.(session) : undefined;
-			if (typeof pressure?.pressureTokens === 'number' && pressure.pressureTokens >= MULTIMODAL_PRESSURE_THRESHOLD) {
+			if (typeof pressure?.pressureTokens === 'number' && shouldEmitMultimodalAdvisory(exec.agent.id, pressure.pressureTokens)) {
 				const kTokens = Math.round(pressure.pressureTokens / 1000);
 				extraContexts.push({
 					id: randomUUID(),
@@ -170,10 +196,20 @@ export function enrichPostExecute(ctx, exec, result, decision) {
 	}
 
 	if (!changed && extraContexts.length === 0) return decision;
+	const mergedContexts = extraContexts.length > 0
+		? [...(decision.additionalContexts ?? []), ...extraContexts]
+		: decision.additionalContexts;
+	if (hasOwnValue) {
+		return {
+			...decision,
+			...(mergedContexts ? { additionalContexts: mergedContexts } : {}),
+		};
+	}
 	return {
+		...decision,
 		kind: 'accept',
 		...(changed ? { content: replaceFirstTextBlock(blocks, updatedText) } : decision.content ? { content: decision.content } : {}),
-		...(extraContexts.length > 0 ? { additionalContexts: [...(decision.additionalContexts ?? []), ...extraContexts] } : decision.additionalContexts ? { additionalContexts: decision.additionalContexts } : {}),
+		...(mergedContexts ? { additionalContexts: mergedContexts } : {}),
 	};
 }
 

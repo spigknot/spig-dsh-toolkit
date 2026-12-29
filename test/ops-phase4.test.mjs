@@ -31,8 +31,12 @@ test('run_checks: executes concurrently, respects PS7 guard, failFast, and hydra
 	// 2. Concurrent execution + failFast + error-hydrate
 	let running = 0;
 	let maxRunning = 0;
+	const seenWorkdirs = [];
 	const fakeShell = {
-		resolve: (spec) => spec,
+		resolve: (spec) => {
+			seenWorkdirs.push(spec.workdir);
+			return spec;
+		},
 		execute: async (spec) => ({
 			result: async () => {
 				running += 1;
@@ -64,6 +68,18 @@ test('run_checks: executes concurrently, respects PS7 guard, failFast, and hydra
 	assert.match(out, /- FAIL\s+fail1/);
 	assert.match(out, /- SKIP\s+ok2/);
 	assert.match(out, /const b = broken\(\);/);
+	assert.ok(seenWorkdirs.length >= 2 && seenWorkdirs.every((w) => w === dir), `expected workdir=${dir}, got ${JSON.stringify(seenWorkdirs)}`);
+
+	// 3. Pre-aborted signal skips all checks without calling shell.resolve
+	const preAborted = new AbortController();
+	preAborted.abort();
+	const beforeCount = seenWorkdirs.length;
+	const abortedOut = await executeRunChecks(
+		{ checks: [{ name: 'c1', command: 'pass' }] },
+		{ shell: fakeShell, cwd: dir, signal: preAborted.signal },
+	);
+	assert.match(abortedOut, /- SKIP\s+c1/);
+	assert.equal(seenWorkdirs.length, beforeCount);
 });
 
 test('session-snapshot + AgentTools full profile: registers run_checks and opt-in snapshot section', async (t) => {
@@ -91,8 +107,10 @@ test('session-snapshot + AgentTools full profile: registers run_checks and opt-i
 	assert.deepEqual([...tools.keys()].sort(), ['batch_search', 'quick_outline', 'read_slices', 'run_checks']);
 	assert.ok(sections.has('spig-ops-efficiency'));
 	assert.equal(sections.get('spig-ops-efficiency').text, FULL_EFFICIENCY_RULES);
+	assert.equal(sections.get('spig-ops-efficiency').interpolate, false);
 	assert.match(sections.get('spig-ops-efficiency').text, /run_checks/);
 	assert.ok(sections.has('spig-ops-workspace-snapshot'));
+	assert.equal(sections.get('spig-ops-workspace-snapshot').interpolate, false);
 	assert.match(sections.get('spig-ops-workspace-snapshot').text, /README\.md/);
 
 	await agentTools.setConfig({ profile: 'off', snapshot: false });

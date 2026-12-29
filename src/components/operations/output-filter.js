@@ -179,6 +179,22 @@ export function foldSuccessOutput(text) {
  */
 export function headTailFailure(text, maxBytes = 12_000) {
 	if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+	const sliceUtf8Head = (str, bytes) => {
+		if (bytes <= 0) return '';
+		const buf = Buffer.from(str, 'utf8');
+		if (buf.length <= bytes) return str;
+		let end = bytes;
+		while (end > 0 && (buf[end] & 0xc0) === 0x80) end -= 1;
+		return buf.subarray(0, end).toString('utf8');
+	};
+	const sliceUtf8Tail = (str, bytes) => {
+		if (bytes <= 0) return '';
+		const buf = Buffer.from(str, 'utf8');
+		if (buf.length <= bytes) return str;
+		let start = buf.length - bytes;
+		while (start < buf.length && (buf[start] & 0xc0) === 0x80) start += 1;
+		return buf.subarray(start).toString('utf8');
+	};
 	const lines = text.split('\n');
 	const headBudget = Math.floor(maxBytes * 0.28);
 	const tailBudget = maxBytes - headBudget - 96;
@@ -205,12 +221,19 @@ export function headTailFailure(text, maxBytes = 12_000) {
 	tail.reverse();
 
 	const omitted = Math.max(0, tailIdx - headIdx + 1);
-	if (omitted === 0) return text;
-	return [
+	if (omitted > 0) {
+		const assembled = [
 		...head,
 		`[... ${omitted} middle failure lines omitted (head 28% / tail 72%) ...]`,
 		...tail,
-	].join('\n');
+		].join('\n');
+		if (Buffer.byteLength(assembled, 'utf8') <= maxBytes) return assembled;
+	}
+	const marker = '\n[... failure output truncated to byte budget (head 28% / tail 72%) ...]\n';
+	const usable = Math.max(64, maxBytes - Buffer.byteLength(marker, 'utf8'));
+	const hBytes = Math.floor(usable * 0.28);
+	const tBytes = Math.max(32, usable - hBytes);
+	return `${sliceUtf8Head(text, hBytes)}${marker}${sliceUtf8Tail(text, tBytes)}`;
 }
 
 /**

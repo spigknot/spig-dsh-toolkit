@@ -5,7 +5,7 @@
  * ANSI/spinner filtering, and error-context hydration.
  */
 import { defineTool } from '@deepseek-ai/dsh-tools';
-import { detectExitZeroAlerts, filterShellOutput } from './output-filter.js';
+import { detectExitZeroAlerts, filterShellOutput, stripAnsiAndSpinners } from './output-filter.js';
 import { hydrateErrorContext } from './error-hydrate.js';
 
 const MAX_CHECKS = 8;
@@ -25,7 +25,7 @@ function resolveCwd(ctx, exec) {
 	return process.cwd();
 }
 
-export async function executeRunChecks(args, { shell, cwd, signal, powershell = null } = {}) {
+export async function executeRunChecks(args, { shell, cwd, signal, powershell = null, isRemoteHost = false } = {}) {
 	const rawChecks = Array.isArray(args?.checks) ? args.checks.slice(0, MAX_CHECKS) : [];
 	if (rawChecks.length === 0) return 'No checks provided.';
 
@@ -42,7 +42,11 @@ export async function executeRunChecks(args, { shell, cwd, signal, powershell = 
 	const failFast = args?.failFast === true;
 	const controller = new AbortController();
 	const onOuterAbort = () => controller.abort();
-	signal?.addEventListener?.('abort', onOuterAbort, { once: true });
+	if (signal?.aborted) {
+		controller.abort();
+	} else {
+		signal?.addEventListener?.('abort', onOuterAbort, { once: true });
+	}
 
 	const results = new Array(rawChecks.length);
 	let nextIdx = 0;
@@ -66,7 +70,7 @@ export async function executeRunChecks(args, { shell, cwd, signal, powershell = 
 		try {
 			const spec = shell.resolve({
 				command,
-				cwd,
+				workdir: cwd,
 				timeoutMs,
 				onExpiry: 'kill',
 				stdoutMaxBytes: 256 * 1024,
@@ -86,8 +90,8 @@ export async function executeRunChecks(args, { shell, cwd, signal, powershell = 
 				exitCode,
 				maxBytes: status === 'PASS' ? 1200 : 4000,
 			});
-			if (status !== 'PASS' && cwd) {
-				const hydrated = hydrateErrorContext(combined, cwd);
+			if (status !== 'PASS' && cwd && !isRemoteHost) {
+				const hydrated = hydrateErrorContext(stripAnsiAndSpinners(combined), cwd);
 				if (hydrated) detail = `${detail}\n\n${hydrated}`;
 			}
 			const hasAlerts = status === 'PASS' && detectExitZeroAlerts(combined).length > 0;
@@ -151,6 +155,7 @@ export function createRunChecksTool(ctx, powershell = null) {
 			cwd: resolveCwd(ctx, exec),
 			signal: exec?.signal,
 			powershell,
+			isRemoteHost: Boolean(exec?.host),
 		}),
 	});
 }

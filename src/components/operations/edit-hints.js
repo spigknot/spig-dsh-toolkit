@@ -18,7 +18,7 @@ export function detectWhitespaceMismatchHint(fileContent, needle) {
 	const fileLf = fileContent.replace(/\r\n/g, '\n');
 	const needleLf = needle.replace(/\r\n/g, '\n');
 	if (fileLf.includes(needleLf)) {
-		return 'Whitespace hint: the file uses CRLF (\r\n) vs LF (\n) line endings.';
+		return 'Whitespace hint: the file uses CRLF (\\r\\n) vs LF (\\n) line endings.';
 	}
 
 	const fileTabs = fileLf.replace(/^ +/gm, (m) => '\t'.repeat(Math.max(1, Math.round(m.length / 2))));

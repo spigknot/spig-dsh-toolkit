@@ -5,7 +5,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { basename, dirname, extname, join, relative, resolve } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { isSensitivePath, resolveInsideCwd } from './error-hydrate.js';
 import { getFileOutline } from './outliners.js';
 import { computeWaterFillBudgets } from './output-filter.js';
@@ -44,7 +44,7 @@ function walkFiles(rootDir, subPath = '') {
 	let realStart;
 	try { realStart = realpathSync(start); } catch { return []; }
 	const relStart = relative(rootDir, realStart).replace(/\\/g, '/');
-	if (relStart.startsWith('..') || relStart.startsWith('/')) return [];
+	if (relStart === '..' || relStart.startsWith('../') || relStart.startsWith('/') || isAbsolute(relStart) || /^[A-Za-z]:/u.test(relStart)) return [];
 
 	try {
 		const st = statSync(realStart);
@@ -103,7 +103,8 @@ function classifySymbolLine(rel, line, sym) {
 	const isTest = /(?:^|\/|\.)(?:test|spec|__tests__)(?:\/|\.|$)/iu.test(rel);
 	const trimmed = line.trim();
 	if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('#')) return 4;
-	if (new RegExp(`\\b(?:function|class|interface|type|enum|def|fn|struct|trait|const|let|var)\\s+${sym}\\b`, 'u').test(trimmed)) return isTest ? 3 : 0;
+	const escaped = String(sym ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	if (new RegExp(`\\b(?:function|class|interface|type|enum|def|fn|struct|trait|const|let|var)\\s+${escaped}\\b`, 'u').test(trimmed)) return isTest ? 3 : 0;
 	if (/^(?:import|export)\b/u.test(trimmed)) return 1;
 	return isTest ? 3 : 2;
 }
@@ -268,7 +269,7 @@ function runGitQuery(rootDir, q) {
 		const out = execFileSync(
 			'git',
 			['-c', 'core.fsmonitor=false', '-c', 'diff.external=', '-c', 'diff.textconv=', '-c', 'gpg.program=false', ...tokens],
-			{ cwd: rootDir, encoding: 'utf8', timeout: 5000, maxBuffer: 512 * 1024, env: { ...process.env, GIT_CONFIG_COUNT: '0' } },
+			{ cwd: rootDir, encoding: 'utf8', timeout: 5000, maxBuffer: 512 * 1024, env: { ...process.env, GIT_CONFIG_COUNT: '0', GIT_OPTIONAL_LOCKS: '0' } },
 		);
 		return out.trim() || '(clean / empty output)';
 	} catch (err) {

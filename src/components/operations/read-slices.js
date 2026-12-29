@@ -72,7 +72,16 @@ function truncateToBudget(text, maxBytes) {
 	const limit = Math.max(64, maxBytes - Buffer.byteLength(footer, 'utf8'));
 	for (const line of lines) {
 		const cost = Buffer.byteLength(line, 'utf8') + 1;
-		if (kept.length > 0 && used + cost > limit) break;
+		if (kept.length > 0 && used + cost > limit) {
+			const remaining = limit - used - 1;
+			if (kept.length === 1 && remaining >= 32) {
+				const buf = Buffer.from(line, 'utf8');
+				let end = Math.min(buf.length, remaining);
+				while (end > 0 && (buf[end] & 0xc0) === 0x80) end -= 1;
+				if (end > 0) kept.push(buf.subarray(0, end).toString('utf8'));
+			}
+			break;
+		}
 		kept.push(line);
 		used += cost;
 	}

@@ -22,12 +22,13 @@ export function isSensitivePath(filePath) {
 export function resolveInsideCwd(cwd, rawPath) {
 	if (typeof cwd !== 'string' || !cwd || typeof rawPath !== 'string' || !rawPath) return null;
 	if (rawPath.includes('\0') || rawPath.startsWith('node:') || rawPath.startsWith('internal/')) return null;
-	const cleaned = rawPath.replace(/^file:\/\/\/?/iu, '');
+	const cleaned = rawPath.replace(/^file:\/\/\/?/iu, '').replace(/^\/([A-Za-z]:[\\/])/u, '$1');
 	const candidate = isAbsolute(cleaned) ? cleaned : resolve(cwd, cleaned);
 	if (isSensitivePath(candidate)) return null;
 	try {
 		const realRoot = realpathSync(cwd);
 		const realFile = realpathSync(candidate);
+		if (isSensitivePath(realFile)) return null;
 		const rel = relative(realRoot, realFile);
 		if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null;
 		const st = statSync(realFile);
@@ -66,20 +67,20 @@ export function parseErrorLocations(text) {
 		const line = raw.trim();
 		if (!line) continue;
 		// tsc / msbuild: path(line,col): error|warning
-		let m = /^([^\s():][^():]*\.[a-zA-Z0-9]{1,8})\((\d+),\d+\):\s*(error|warning)\b/iu.exec(line);
+		let m = /^((?:[A-Za-z]:[\\/])?[^\s():][^():]*\.[a-zA-Z0-9]{1,8})\((\d+),\d+\):\s*(error|warning)\b/iu.exec(line);
 		if (m) {
 			add(m[1], m[2], m[3].toLowerCase() === 'error' ? 0 : 3);
 			continue;
 		}
 		// tsc/go/ruff/flake8/eslint/rust: path:line:col: error|warning|E123
-		m = /^([^\s:][^:\s]*\.[a-zA-Z0-9]{1,8}):(\d+)(?::\d+)?:\s*(.+)$/u.exec(line);
+		m = /^((?:[A-Za-z]:[\\/])?[^\s:][^:\s]*\.[a-zA-Z0-9]{1,8}):(\d+)(?::\d+)?:\s*(.+)$/u.exec(line);
 		if (m) {
 			const isWarn = /\bwarn(?:ing)?\b/iu.test(m[3]) && !/\berror\b/iu.test(m[3]);
 			add(m[1], m[2], isWarn ? 3 : 1);
 			continue;
 		}
 		// Node/JS stack trace: at fn (path:line:col) or at file:///path:line:col
-		m = /^at\s+(?:.+?\()?((?:[A-Za-z]:\\|file:\/\/\/|\/)?[^():\s]+\.[mc]?[jt]sx?):(\d+):\d+\)?/u.exec(line);
+		m = /^at\s+(?:.+?\()?((?:(?:file:\/\/\/)?(?:[A-Za-z]:[\\/]|\/))?[^():\s]+\.[mc]?[jt]sx?):(\d+):\d+\)?/u.exec(line);
 		if (m && !m[1].includes('node_modules')) {
 			add(m[1], m[2], 2);
 		}
