@@ -8,9 +8,51 @@
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
+import { zstdDecompressSync } from 'node:zlib';
 
 const SHELL_BLOAT_BYTES = 8 * 1024;
 const SHELL_TOOLS = new Set(['pwsh', 'bash', 'shell', 'run_command']);
+
+export function readSessionText(filePath) {
+	if (!String(filePath).endsWith('.zstd')) {
+		return readFileSync(filePath, 'utf8');
+	}
+	const raw = readFileSync(filePath);
+	const chunks = [];
+	let offset = 0;
+	while (offset < raw.length) {
+		const { buffer, engine } = zstdDecompressSync(raw.subarray(offset), { info: true });
+		if (engine.bytesWritten <= 0) throw new Error(`invalid zstd frame in ${filePath}`);
+		offset += engine.bytesWritten;
+		chunks.push(buffer);
+	}
+	return Buffer.concat(chunks).toString('utf8');
+}
+
+export function discoverSessionFiles(rootDir, limit = 5) {
+	const found = [];
+	const stack = [resolve(rootDir)];
+	while (stack.length > 0) {
+		const dir = stack.pop();
+		let entries;
+		try { entries = readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+		for (const entry of entries) {
+			if (entry.name === 'node_modules' || entry.name === '.git') continue;
+			const full = join(dir, entry.name);
+			if (entry.isDirectory()) {
+				stack.push(full);
+			} else if (entry.isFile() && (entry.name.endsWith('.jsonl') || entry.name.endsWith('.jsonl.zstd'))) {
+				try {
+					found.push({ p: full, mtime: statSync(full).mtimeMs });
+				} catch {}
+			}
+		}
+	}
+	return found
+		.sort((a, b) => b.mtime - a.mtime)
+		.slice(0, Math.max(1, limit))
+		.map((x) => x.p);
+}
 
 function extractContentText(content) {
 	if (typeof content === 'string') return content;
@@ -186,18 +228,13 @@ function main() {
 		const dir = resolve(args[dirIdx + 1]);
 		const limitIdx = args.indexOf('--limit');
 		const limit = limitIdx >= 0 ? Math.max(1, Number.parseInt(args[limitIdx + 1], 10) || 5) : 5;
-		targets = readdirSync(dir)
-			.filter((f) => f.endsWith('.jsonl'))
-			.map((f) => ({ p: join(dir, f), mtime: statSync(join(dir, f)).mtimeMs }))
-			.sort((a, b) => b.mtime - a.mtime)
-			.slice(0, limit)
-			.map((x) => x.p);
+		targets = discoverSessionFiles(dir, limit);
 	} else {
 		const fileArg = args.find((a) => !a.startsWith('-'));
 		if (!fileArg) process.exit(2);
 		targets = [resolve(fileArg)];
 	}
-	const reports = targets.map((p) => analyzeSessionJsonl(readFileSync(p, 'utf8'), basename(p)));
+	const reports = targets.map((p) => analyzeSessionJsonl(readSessionText(p), basename(p)));
 	if (asJson) {
 		console.log(JSON.stringify(reports.length === 1 ? reports[0] : reports, null, 2));
 	} else {

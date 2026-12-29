@@ -16,6 +16,7 @@
 import { createReadStream, promises as fs } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { basename } from 'node:path';
+import { zstdDecompressSync } from 'node:zlib';
 
 export const HANDOFF_VERSION = 2;
 const TOTAL_CHAR_CAP = 24_000;
@@ -41,9 +42,19 @@ function textOf(content) {
 }
 
 /** Avisos gerados pelo harness (relógio, replays de instrução): não são pedido do usuário. */
-const HARNESS_NOTICE = /Time sampled while preparing|You are now acting as a compaction engine for this AI coding assistant\./;
+const HARNESS_NOTICE = /Time sampled while preparing|You are now acting as a compaction engine for this AI coding assistant\.|You are performing a CONTEXT CHECKPOINT COMPACTION\./;
+const HUMAN_REQUEST_SOURCES = new Set(['user', 'user-question-reply', 'agent-message']);
 function isHarnessNotice(text) {
 	return HARNESS_NOTICE.test(text.slice(0, 400));
+}
+function isHumanUserMessage(event) {
+	if (event?.type !== 'user/message') return false;
+	const kind = event?.data?.source?.kind;
+	if (typeof kind === 'string' && kind.length > 0) {
+		if (!HUMAN_REQUEST_SOURCES.has(kind)) return false;
+	}
+	const text = textOf(event?.data?.content);
+	return text.length > 0 && !isHarnessNotice(text);
 }
 
 /** Uma linha: quebras viram separador para não forjar seções no markdown. */
@@ -76,14 +87,27 @@ function parseArgs(argv) {
 	return out;
 }
 
+function* decodeZstdLines(source) {
+	let offset = 0;
+	let partial = '';
+	while (offset < source.length) {
+		const { buffer, engine } = zstdDecompressSync(source.subarray(offset), { info: true });
+		if (engine.bytesWritten <= 0) throw new Error('frame zstd inválido');
+		offset += engine.bytesWritten;
+		const chunkLines = (partial + buffer.toString('utf8')).split(/\r?\n/u);
+		partial = chunkLines.pop();
+		yield* chunkLines;
+	}
+	if (partial) yield partial;
+}
+
 async function readEvents(sessionPath) {
 	const events = [];
 	let bytes = 0;
 	let lines = 0;
-	const rl = createInterface({ input: createReadStream(sessionPath, 'utf8'), crlfDelay: Infinity });
-	for await (const line of rl) {
+	const consumeLine = (line) => {
 		lines += 1;
-		if (!line.trim()) continue;
+		if (!line.trim()) return;
 		bytes += Buffer.byteLength(line, 'utf8');
 		try {
 			events.push(JSON.parse(line));
@@ -91,6 +115,15 @@ async function readEvents(sessionPath) {
 			// Linha ilegível: registra marcador, nunca aborta a extração.
 			events.push({ type: 'unparsed-line', data: {} });
 		}
+	};
+	if (sessionPath.endsWith('.zstd')) {
+		const raw = await fs.readFile(sessionPath);
+		for (const line of decodeZstdLines(raw)) consumeLine(line);
+		return { events, bytes, lines };
+	}
+	const rl = createInterface({ input: createReadStream(sessionPath, 'utf8'), crlfDelay: Infinity });
+	for await (const line of rl) {
+		consumeLine(line);
 	}
 	return { events, bytes, lines };
 }
@@ -104,11 +137,15 @@ function pendingState(events) {
 		if (e?.type === 'tool/call' && (e?.data?.name === 'ask_user_question' || e?.data?.tool === 'ask_user_question')) {
 			let answered = false;
 			const args = argsOf(e);
-			questions.push({ seq: e.seq, args, answered });
+			const callId = e?.data?.callId ?? e?.data?.id ?? e?.callId ?? null;
+			questions.push({ seq: e.seq, callId, args, answered });
 		}
-		if (e?.type === 'tool/result' && typeof e?.data?.toolCallId === 'string') {
-			const q = questions.find((x) => !x.answered && String(e.data.toolCallId).length > 0 && argsOf(e).length >= 0);
-			if (q && e?.seq > q.seq) q.answered = true;
+		if (e?.type === 'tool/result') {
+			const resultCallId = e?.data?.message?.toolCallId ?? e?.data?.toolCallId ?? e?.data?.callId ?? e?.callId;
+			if (typeof resultCallId === 'string' && resultCallId.length > 0) {
+				const q = questions.find((x) => !x.answered && (x.callId ? x.callId === resultCallId : (e?.seq === undefined || x.seq === undefined || e.seq > x.seq)));
+				if (q) q.answered = true;
+			}
 		}
 	}
 	return { todos, openQuestions: questions.filter((q) => !q.answered).slice(-3) };
@@ -127,7 +164,7 @@ export async function buildHandoff({ sessionPath, reportsDir, tailTurns = 3 }) {
 	for (const e of events) byType.set(e?.type, (byType.get(e?.type) ?? 0) + 1);
 
 	const session0 = events.find((e) => e?.type === 'session') ?? {};
-	const sessionId = session0?.id ?? basename(sessionPath).replace(/\.v4\.jsonl$/, '');
+	const sessionId = session0?.id ?? basename(sessionPath).replace(/\.v4\.jsonl(?:\.zstd)?$/, '');
 	const maxTime = events.reduce((m, e) => (Number.isSafeInteger(e?.time) && e.time > m ? e.time : m), 0);
 
 	// Trilha de modelos.
@@ -164,10 +201,10 @@ export async function buildHandoff({ sessionPath, reportsDir, tailTurns = 3 }) {
 	for (const e of events) {
 		const reason = e?.data?.reason;
 		const failure = e?.data?.failure ?? e?.data?.error;
-		const msg = reason?.message ?? reason?.error?.message ?? failure?.message
+		const msg = reason?.failure?.message ?? reason?.message ?? reason?.error?.message ?? failure?.message
 			?? (typeof failure === 'string' ? failure : undefined);
 		if (typeof msg !== 'string' || msg.length === 0) continue;
-		const code = reason?.code ?? reason?.error?.code ?? failure?.code;
+		const code = reason?.failure?.code ?? reason?.code ?? reason?.error?.code ?? failure?.code;
 		const sig = errorSignature(msg);
 		const rec = errCounts.get(sig) ?? { count: 0, first: e.seq, last: e.seq, sample: msg, code };
 		rec.count += 1;
@@ -215,13 +252,12 @@ export async function buildHandoff({ sessionPath, reportsDir, tailTurns = 3 }) {
 		// Só pedidos do usuário (verbatim): sem args/results de tools, sem
 		// ecos de chamada, sem reasoning, sem avisos do harness — 1 página.
 		const users = evs
-			.filter((e) => e?.type === 'user/message')
+			.filter(isHumanUserMessage)
 			.map((e) => textOf(e?.data?.content))
-			.filter((text) => text.length > 0 && !isHarnessNotice(text))
 			.map((text) => clip(text, USER_MSG_CAP));
 		detail.push({ turn: t, outcome: turnEnds.get(t), users });
 	}
-	const lastUser = [...events].reverse().find((e) => e?.type === 'user/message' && !isHarnessNotice(textOf(e?.data?.content)));
+	const lastUser = [...events].reverse().find(isHumanUserMessage);
 
 	const L = [];
 	L.push(`# Handoff — sessão \`${sessionId}\``);

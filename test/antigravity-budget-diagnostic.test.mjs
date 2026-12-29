@@ -189,3 +189,22 @@ test('session diagnostics count terminal errors in later Zstandard frames withou
 	assert.match(child.stdout, /MODEL_SWITCH_COMPACTION_FAILED/u);
 	assert.doesNotMatch(child.stdout, /SYNTHETIC-ID|PRIVATE_DETAIL/u);
 });
+
+test('session diagnostics extract rc.5 reason.failure.code in assistant/attempt and support plain session.v4.jsonl', async (t) => {
+	const home = await mkdtemp(join(tmpdir(), 'spig-diag-rc5-'));
+	t.after(() => rm(home, { recursive: true, force: true }));
+	const dir = join(home, 'sessions', 'workspace', 'session-RC5-PLAIN');
+	await mkdir(dir, { recursive: true });
+	const lines = [
+		JSON.stringify({ type: 'session' }),
+		JSON.stringify({ type: 'assistant/attempt', time: Date.now(), data: { stream: [{ chunk: { type: 'finish', reason: { kind: 'error', failure: { code: 'QUOTA', message: 'PRIVATE_QUOTA_BODY' } } } }] } }),
+		JSON.stringify({ type: 'turn/end', time: Date.now(), data: { reason: { kind: 'error', failure: { code: 'TRANSPORT', message: 'PRIVATE_NET' } } } }),
+	].join('\n') + '\n';
+	await writeFile(join(dir, 'session.v4.jsonl'), lines, 'utf8');
+	const child = spawnSync(process.execPath, [diagnostic, 'session-RC5-PLAIN'], { env: { ...process.env, DSH_HOME: home }, encoding: 'utf8' });
+	assert.equal(child.status, 0, child.stderr);
+	assert.match(child.stdout, /error attempts: 1, terminal errors: 1/u);
+	assert.match(child.stdout, /\[QUOTA\]/u);
+	assert.match(child.stdout, /\[TRANSPORT\]/u);
+	assert.doesNotMatch(child.stdout, /PRIVATE_QUOTA_BODY|PRIVATE_NET/u);
+});

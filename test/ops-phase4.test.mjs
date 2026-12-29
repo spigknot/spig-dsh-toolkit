@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { zstdCompressSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Context } from '@deepseek-ai/cordis';
@@ -8,7 +9,7 @@ import { Context } from '@deepseek-ai/cordis';
 import { createRunChecksTool, executeRunChecks } from '../src/components/operations/run-checks.js';
 import { buildWorkspaceSnapshot } from '../src/components/operations/session-snapshot.js';
 import { AgentTools, FULL_EFFICIENCY_RULES } from '../src/components/operations/agent-tools.js';
-import { analyzeSessionJsonl, formatReport } from '../scripts/analyze-session.mjs';
+import { analyzeSessionJsonl, discoverSessionFiles, formatReport, readSessionText } from '../scripts/analyze-session.mjs';
 
 function makeTempDir(t) {
 	const dir = mkdtempSync(join(tmpdir(), 'spig-ops-p4-'));
@@ -170,4 +171,22 @@ test('analyze-session: parses DSH session.v4 tool/call, tool/result, and assista
 	assert.equal(report.shellBloatCount, 1);
 	assert.equal(report.shellBloatBytes, 9000);
 	assert.deepEqual(report.topTools.map((t) => [t.name, t.count]), [['pwsh', 1], ['read', 2]]);
+});
+
+test('analyze-session: decodes multi-frame .v4.jsonl.zstd and discovers nested DSH session files', (t) => {
+	const dir = makeTempDir(t);
+	const sessionDir = join(dir, '--D-Projetos-demo--', 'session-abc');
+	mkdirSync(sessionDir, { recursive: true });
+	const zstdFile = join(sessionDir, 'session.v4.jsonl.zstd');
+	const frames = Buffer.concat([
+		zstdCompressSync(JSON.stringify({ type: 'assistant/message', data: { turn: 1, usage: { inputTokens: 100, outputTokens: 50, cacheReadTokens: 900 } } }) + '\n'),
+		zstdCompressSync(JSON.stringify({ type: 'tool/call', data: { callId: 'c1', name: 'read', arguments: JSON.stringify({ file_path: 'a.js' }) } }) + '\n'),
+	]);
+	writeFileSync(zstdFile, frames);
+	const discovered = discoverSessionFiles(dir, 5);
+	assert.deepEqual(discovered, [zstdFile]);
+	const text = readSessionText(zstdFile);
+	const report = analyzeSessionJsonl(text, 'session.v4.jsonl.zstd');
+	assert.equal(report.turns, 1);
+	assert.equal(report.cacheHitRatio, 0.9);
 });

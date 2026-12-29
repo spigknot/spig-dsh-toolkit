@@ -42,7 +42,13 @@ function safeReadJsonl(file, tail = 10) {
 
 const lifecycleKinds = new Set(['subscriptions-mount:begin', 'subscriptions-mount:returned', 'subscriptions-mount:failed', 'subscriptions-unmount',
 	'antigravity-register:begin', 'antigravity-register:ok', 'antigravity-register:failed', 'antigravity-unmount', 'recovery:installed', 'recovery:disposed']);
-const safeCode = (code) => ['INVALID_REQUEST', 'ANTIGRAVITY_PROMPT_TOO_LARGE', 'RATE_LIMIT', 'AUTH', 'TIMEOUT', 'ACP_TRANSPORT', 'ABORTED', 'UNSUPPORTED_CONTENT', 'MODEL_SWITCH_COMPACTION_FAILED'].includes(code) ? code : 'unknown';
+const SAFE_CODES = new Set([
+	'INVALID_REQUEST', 'ANTIGRAVITY_PROMPT_TOO_LARGE', 'RATE_LIMIT', 'QUOTA', 'AUTH', 'TIMEOUT',
+	'ACP_TRANSPORT', 'TRANSPORT', 'SERVER', 'NETWORK', 'OVERLOADED', 'CONTEXT_LENGTH_EXCEEDED',
+	'STREAM_CLOSED', 'ABORTED', 'CANCELLED', 'INTERNAL', 'EMPTY_REQUEST', 'IMAGE_OFFLOAD_REQUIRED',
+	'UNSUPPORTED_CONTENT', 'MODEL_SWITCH_COMPACTION_FAILED',
+]);
+const safeCode = (code) => (SAFE_CODES.has(code) ? code : 'unknown');
 const timestamp = (at) => typeof at === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u.test(at) ? at : '?';
 
 function findSessionFile(sessionsDir, needle) {
@@ -57,8 +63,10 @@ function findSessionFile(sessionsDir, needle) {
 			const full = join(dir, entry.name);
 			if (entry.isDirectory()) {
 				if (entry.name.includes(needle)) {
-					const candidate = join(full, 'session.v4.jsonl.zstd');
-					if (existsSync(candidate)) {
+					const zstdCandidate = join(full, 'session.v4.jsonl.zstd');
+					const plainCandidate = join(full, 'session.v4.jsonl');
+					const candidate = existsSync(zstdCandidate) ? zstdCandidate : existsSync(plainCandidate) ? plainCandidate : null;
+					if (candidate) {
 						const found = { sessionId: entry.name, file: candidate };
 						if (entry.name === needle) return found;
 						match = match ? { ambiguous: true } : found;
@@ -204,7 +212,11 @@ if (acpDir) {
 
 // Node's synchronous zstd decoder consumes one frame; use its consumed-byte
 // counter to walk DSH's append-only frames without guessing frame boundaries.
-function* sessionLines(source) {
+function* sessionLines(source, isZstd = true) {
+	if (!isZstd) {
+		yield* source.toString('utf8').split(/\r?\n/u);
+		return;
+	}
 	let offset = 0;
 	let partial = '';
 	while (offset < source.length) {
@@ -230,20 +242,20 @@ if (sessionFile) {
 			failures.push({ at: Number.isFinite(time) && Math.abs(time) <= 8.64e15 ? new Date(time).toISOString() : '?', code: safeCode(code) });
 			if (failures.length > 8) failures.shift();
 		};
-		for (const line of sessionLines(readFileSync(sessionFile))) {
+		for (const line of sessionLines(readFileSync(sessionFile), sessionFile.endsWith('.zstd'))) {
 			if (!line) continue;
 			let rec;
 			try { rec = JSON.parse(line); } catch { continue; }
 			if (rec.type === 'compaction/start') compactions += 1;
 			if (rec.type === 'turn/end' && rec.data?.reason?.kind === 'error') {
 				terminalErrors++;
-				remember(rec.time, rec.data.reason.error?.code);
+				remember(rec.time, rec.data.reason.failure?.code ?? rec.data.reason.error?.code ?? rec.data.reason.code);
 			}
 			if (rec.type === 'assistant/attempt') {
 				for (const c of rec.data?.stream ?? []) {
 					if (c.chunk?.type === 'finish' && c.chunk.reason?.kind === 'error') {
 						errorAttempts++;
-						remember(rec.time, c.chunk.reason.code ?? c.chunk.reason.error?.code);
+						remember(rec.time, c.chunk.reason.failure?.code ?? c.chunk.reason.code ?? c.chunk.reason.error?.code);
 					}
 				}
 			}

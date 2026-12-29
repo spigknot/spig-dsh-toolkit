@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { zstdCompressSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -85,4 +86,27 @@ test('CLI: uso incorreto sai com código 2 e ajuda com 0', () => {
 	assert.throws(() => execFileSync(process.execPath, [SCRIPT], { encoding: 'utf8' }), /code.*2|status.*2|Command failed/i);
 	const help = execFileSync(process.execPath, [SCRIPT, '--help'], { encoding: 'utf8' });
 	assert.ok(help.includes('--session'), 'ajuda lista --session');
+});
+
+test('v4 rc.5: filtra user/message por source.kind, casa ask_user_question via data.message.toolCallId e lê .zstd multi-frame', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'handoff-rc5-'));
+	const events = [
+		{ type: 'session', version: '4', id: 'session-rc5', createdAt: '1000', cwd: 'D:\\Projetos\\App', agentPreset: 'cordis' },
+		{ type: 'turn/start', seq: 1, time: 1001, data: { turn: 1 } },
+		{ type: 'user/message', seq: 2, time: 1002, data: { turn: 1, source: { kind: 'user' }, content: [{ type: 'text', text: 'Pedido real do humano' }] } },
+		{ type: 'user/message', seq: 3, time: 1003, data: { turn: 1, source: { kind: 'runtime-context' }, content: [{ type: 'text', text: '<system-reminder>cwd</system-reminder>' }] } },
+		{ type: 'user/message', seq: 4, time: 1004, data: { turn: 1, source: { kind: 'repeat-tool-reminder', form: 'notice', summary: 'r' }, content: [{ type: 'text', text: 'repeat warning' }] } },
+		{ type: 'tool/call', seq: 5, time: 1005, data: { turn: 1, callId: 'call_q1', name: 'ask_user_question', arguments: JSON.stringify({ questions: [{ id: 'q1', question: 'Qual?' }] }) } },
+		{ type: 'tool/result', seq: 6, time: 1006, data: { turn: 1, message: { toolCallId: 'call_q1', content: [{ type: 'text', text: 'Opcao A' }] } } },
+		{ type: 'turn/end', seq: 7, time: 1007, data: { turn: 1, reason: { kind: 'completed' } } },
+	];
+	const frames = Buffer.concat(events.map((ev) => zstdCompressSync(JSON.stringify(ev) + '\n')));
+	const sessionPath = join(dir, 'session.v4.jsonl.zstd');
+	const outPath = join(dir, 'handoff.md');
+	writeFileSync(sessionPath, frames);
+	execFileSync(process.execPath, [SCRIPT, '--session', sessionPath, '--out', outPath], { encoding: 'utf8' });
+	const md = readFileSync(outPath, 'utf8');
+	assert.match(md, /Último pedido do usuário \(verbatim\): Pedido real do humano/u);
+	assert.doesNotMatch(md, /<system-reminder>|repeat warning/u);
+	assert.match(md, /Perguntas abertas \(ask_user_question sem resposta\): \(nenhuma detectada\)/u);
 });
