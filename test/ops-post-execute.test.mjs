@@ -131,7 +131,15 @@ test('enrichPostExecute: integrates pwsh hydrate, ENOENT suggest, edit hints, an
 			{ kind: 'accept' },
 		);
 		assert.equal(r3.additionalContexts.length, 1);
-		assert.match(r3.additionalContexts[0].content[0].text, /165k tokens/);
+		const advisory = r3.additionalContexts[0];
+		assert.equal(advisory.role, 'user');
+		assert.equal(typeof advisory.id, 'string');
+		assert.ok(advisory.id.length > 0);
+		assert.equal(advisory.source?.kind, 'spig-ops');
+		assert.notEqual(advisory.source?.kind, 'plugin');
+		assert.equal(advisory.source?.form, 'notice');
+		assert.match(advisory.source?.summary ?? '', /165k tokens/);
+		assert.match(advisory.content[0].text, /165k tokens/);
 	} finally {
 		clearPathSuggestCache();
 		rmSync(dir, { recursive: true, force: true });

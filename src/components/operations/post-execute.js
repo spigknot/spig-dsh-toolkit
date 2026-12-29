@@ -9,6 +9,7 @@
  * Runs once before the result enters the durable session log (100% cache-safe).
  * Always fails open: never throws, never modifies host-pruned results, respects abort.
  */
+import { randomUUID } from 'node:crypto';
 import { filterShellOutput, HOST_PRUNED } from './output-filter.js';
 import { hydrateErrorContext } from './error-hydrate.js';
 import { suggestPaths } from './path-suggest.js';
@@ -150,11 +151,18 @@ export function enrichPostExecute(ctx, exec, result, decision) {
 			const session = ctx.get('sessions')?.get?.(exec.agent.id);
 			const pressure = session ? ctx.get('tokenMeter')?.contextPressure?.(session) : undefined;
 			if (typeof pressure?.pressureTokens === 'number' && pressure.pressureTokens >= MULTIMODAL_PRESSURE_THRESHOLD) {
+				const kTokens = Math.round(pressure.pressureTokens / 1000);
 				extraContexts.push({
+					id: randomUUID(),
 					role: 'user',
+					source: {
+						kind: 'spig-ops',
+						form: 'notice',
+						summary: `High multimodal context pressure (~${kTokens}k tokens)`,
+					},
 					content: [{
 						type: 'text',
-						text: `[SPIG Ops] Context pressure is high (~${Math.round(pressure.pressureTokens / 1000)}k tokens) with image content in history. To preserve prompt cache and avoid latency spikes, delegate batch visual inspections to a fresh subagent (returning concise text findings) or run /compact.`,
+						text: `[SPIG Ops] Context pressure is high (~${kTokens}k tokens) with image content in history. To preserve prompt cache and avoid latency spikes, delegate batch visual inspections to a fresh subagent (returning concise text findings) or run /compact.`,
 					}],
 				});
 			}
