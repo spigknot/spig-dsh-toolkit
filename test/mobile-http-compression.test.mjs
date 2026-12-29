@@ -134,22 +134,25 @@ describe('Mobile HTTP compression — pure helpers', () => {
     });
   });
 
-  it('preserves CRLF line endings and adds webserver entry from liveConfig when absent', () => {
+  it('preserves CRLF line endings and adds dynamic !!js ctx.webStartup webserver entry without pinning liveConfig host/port', () => {
     const raw = '- id: ui-theme\r\n  config:\r\n    preference: dark\r\n';
     const next = updatePatchHttpCompression(raw, true, {
-      liveConfig: { host: '127.0.0.1', port: 3080 },
+      liveConfig: { host: '127.0.0.1', port: 50604 },
     });
     assert.equal(next.includes('\r\n'), true);
     assert.equal(readPatchHttpCompression(next).configured, true);
-    assert.match(next, /host: 127\.0\.0\.1/);
-    assert.match(next, /port: 3080/);
+    assert.match(next, /host: !!js .*ctx\.webStartup\?\.host/);
+    assert.match(next, /port: !!js .*ctx\.webStartup\?\.port/);
+    assert.match(next, /tls: !!js .*ctx\.webStartup\?\.tls/);
+    assert.doesNotMatch(next, /50604/);
   });
 
-  it('refuses to fabricate a webserver entry without host and port', () => {
-    assert.throws(
-      () => updatePatchHttpCompression('- id: ui-theme\n  config: {}\n', true),
-      /host and port/,
-    );
+  it('handles comment-only cordis.patch.yml without failing and keeps comments', () => {
+    const raw = '# user profile patch\n';
+    const next = updatePatchHttpCompression(raw, true);
+    assert.match(next, /# user profile patch/);
+    assert.equal(readPatchHttpCompression(next).configured, true);
+    assert.match(next, /host: !!js .*ctx\.webStartup\?\.host/);
   });
 });
 

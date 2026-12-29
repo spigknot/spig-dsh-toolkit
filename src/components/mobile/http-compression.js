@@ -5,8 +5,10 @@
  * native `webserver` compression keys (`compression`, `compressionLevel`,
  * `compressionThresholdBytes`) in the active profile's `cordis.patch.yml`.
  *
- * Changes take effect on the next DSH restart; this module never reloads the
- * running WebServer in-place and never exposes raw host filesystem paths.
+ * Preserves existing `host`/`port`/`tls` overrides (and uses dynamic `!!js`
+ * `ctx.webStartup` expressions when creating a new `webserver` override so
+ * launch-time `--host`/`--port`/`--tls` flags are never pinned). Never exposes
+ * raw host filesystem paths.
  */
 import { randomBytes } from 'node:crypto';
 import { readFile, rename, unlink, writeFile } from 'node:fs/promises';
@@ -20,6 +22,9 @@ export const DEFAULT_COMPRESSION_THRESHOLD_BYTES = 1024;
 
 const MAX_BODY_BYTES = 16_384;
 const JS_TAG = { tag: 'tag:yaml.org,2002:js', resolve: (value) => value };
+const DEFAULT_DYNAMIC_HOST_EXPR = "ctx.webStartup?.host ?? '127.0.0.1'";
+const DEFAULT_DYNAMIC_PORT_EXPR = 'ctx.webStartup?.port ?? 3080';
+const DEFAULT_DYNAMIC_TLS_EXPR = 'ctx.webStartup?.tls';
 const writeQueues = new Map();
 
 function jsonResponse(body, status = 200) {
@@ -64,6 +69,25 @@ function findLastWebserverOverride(doc) {
     }
   }
   return match;
+}
+
+function createJsExprNode(doc, expression) {
+  const node = doc.createNode(expression);
+  node.tag = 'tag:yaml.org,2002:js';
+  return node;
+}
+
+function createDynamicWebserverConfig(doc, enabled) {
+  const config = doc.createNode({});
+  config.set('host', createJsExprNode(doc, DEFAULT_DYNAMIC_HOST_EXPR));
+  config.set('port', createJsExprNode(doc, DEFAULT_DYNAMIC_PORT_EXPR));
+  config.set('tls', createJsExprNode(doc, DEFAULT_DYNAMIC_TLS_EXPR));
+  config.set('compression', enabled ? 'gzip' : 'none');
+  if (enabled) {
+    config.set('compressionLevel', DEFAULT_COMPRESSION_LEVEL);
+    config.set('compressionThresholdBytes', DEFAULT_COMPRESSION_THRESHOLD_BYTES);
+  }
+  return config;
 }
 
 function readPositiveInt(value, fallback) {
@@ -151,13 +175,18 @@ export function readPatchHttpCompression(rawText, { fallbackEnabled = null, fall
 
 /**
  * Pure comment-preserving update of `cordis.patch.yml` for `webserver` HTTP gzip.
- * Preserves existing `host`, `port`, `tls`, comments, and `!!js` tags.
+ * Preserves existing `host`, `port`, `tls`, comments, and `!!js` tags. When no
+ * `webserver` override exists yet, writes dynamic `!!js ctx.webStartup` entries
+ * instead of pinning live launch-time host/port/tls values.
  */
 export function updatePatchHttpCompression(rawText, enabled, { liveConfig = null } = {}) {
   const text = typeof rawText === 'string' ? rawText : '';
   const useCrlf = text.includes('\r\n');
   const normalized = useCrlf ? text.replaceAll('\r\n', '\n') : text;
   const doc = normalized.trim() === '' ? parsePatchYaml('[]\n') : parsePatchYaml(normalized);
+  if (doc.contents === null) {
+    doc.contents = doc.createNode([]);
+  }
   if (!isSeq(doc.contents)) {
     throw new Error('Profile patch root must be a YAML sequence.');
   }
@@ -165,13 +194,9 @@ export function updatePatchHttpCompression(rawText, enabled, { liveConfig = null
   if (row) {
     let config = row.get('config', true);
     if (!isMap(config)) {
-      if (!liveConfig) {
-        throw new Error('Cannot safely update webserver config without host and port.');
-      }
-      config = doc.createNode({ ...liveConfig });
+      config = createDynamicWebserverConfig(doc, enabled);
       row.set('config', config);
-    }
-    if (enabled) {
+    } else if (enabled) {
       config.set('compression', 'gzip');
       if (!config.has('compressionLevel')) config.set('compressionLevel', DEFAULT_COMPRESSION_LEVEL);
       if (!config.has('compressionThresholdBytes')) config.set('compressionThresholdBytes', DEFAULT_COMPRESSION_THRESHOLD_BYTES);
@@ -179,20 +204,12 @@ export function updatePatchHttpCompression(rawText, enabled, { liveConfig = null
       config.set('compression', 'none');
     }
   } else {
-    if (!liveConfig || typeof liveConfig.host !== 'string' || typeof liveConfig.port !== 'number') {
+    if (liveConfig === false) {
       throw new Error('Cannot add webserver override without known host and port.');
     }
-    const configObj = {
-      host: liveConfig.host,
-      port: liveConfig.port,
-      ...(liveConfig.tls ? { tls: liveConfig.tls } : {}),
-      compression: enabled ? 'gzip' : 'none',
-      ...(enabled ? {
-        compressionLevel: DEFAULT_COMPRESSION_LEVEL,
-        compressionThresholdBytes: DEFAULT_COMPRESSION_THRESHOLD_BYTES,
-      } : {}),
-    };
-    doc.contents.add(doc.createNode({ id: 'webserver', config: configObj }));
+    const entry = doc.createNode({ id: 'webserver' });
+    entry.set('config', createDynamicWebserverConfig(doc, enabled));
+    doc.contents.add(entry);
   }
   const rendered = doc.toString({ lineWidth: 0 });
   return useCrlf ? rendered.replaceAll('\n', '\r\n') : rendered;
