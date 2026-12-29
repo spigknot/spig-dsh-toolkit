@@ -503,6 +503,7 @@ export function createAcpTransport({
     let stage = 'binding-store';
     let visible = options.messages ?? [];
     let attempts = 2, notice = '';
+    let reused = false, quotaResent = false;
     try {
       for (let attempt = 0; attempt < attempts; attempt += 1) {
         const forceRebuild = attempt > 0;
@@ -534,6 +535,7 @@ export function createAcpTransport({
           incremental = !forceRebuild && Boolean(matches(entry, options, workspaceDir, bridgeKey));
           rec = live.get(key);
           if (rec && (!rec.client.alive || !incremental)) { await close(key); rec = undefined; }
+          reused = rec !== undefined;
           if (!rec) {
             const denyNativeTools = bridge !== undefined;
             let dirs;
@@ -712,6 +714,20 @@ export function createAcpTransport({
         } catch (error) {
           broken = error;
           if (options.signal?.aborted) throw new AgyCliError('Antigravity ACP request cancelled', 'ABORTED');
+          if (typeof error?.quota === 'string') {
+            // agy reads the login only when it starts, so a process kept from an
+            // earlier turn can still use an account the person has switched from.
+            if (emitted || !reused || quotaResent) throw error;
+            let exhausted;
+            try { exhausted = await quotaExhausted?.(options.model); } catch { /* Unknown: one new process settles it. */ }
+            if (options.signal?.aborted) throw new AgyCliError('Antigravity ACP request cancelled', 'ABORTED');
+            if (exhausted === true) throw error;
+            await close(key);
+            warn('Antigravity quota was used up for the account of a running process; sending the request again with the current login.');
+            quotaResent = true;
+            attempts += 1;
+            continue;
+          }
           if (typeof error?.refused === 'string') {
             const refusal = await handleRefusal(error, key, options, !emitted);
             if (options.signal?.aborted) throw new AgyCliError('Antigravity ACP request cancelled', 'ABORTED');

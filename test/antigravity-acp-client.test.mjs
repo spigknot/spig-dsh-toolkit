@@ -294,6 +294,32 @@ test('a provider error notice delivered as answer text fails the turn instead of
 function readCall(target) {
 	return { name: 'read_file', kind: 'read', rawInput: { Path: target }, args: { Path: target }, locations: [{ path: target }], url: 'not inspected' };
 }
+
+test('an account quota notice delivered as answer text fails the turn and is told apart from a content refusal', async (t) => {
+	const notice = '\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 55m33s.\n';
+	const run = async (parts, usage) => {
+		const fx = fake(t, withSession((request, io) => {
+			for (const text of parts) update(io, 's', 'agent_message_chunk', { content: { type: 'text', text } });
+			io.reply(request, { stopReason: 'end_turn', ...(usage ? { usage } : {}) });
+		}));
+		await fx.client.initialize();
+		await fx.client.newSession();
+		return collect(fx.client.prompt({ sessionId: 's', text: 'question' }));
+	};
+	for (const [parts, usage] of [[[notice]], [[notice.slice(0, 19), notice.slice(19)]], [[notice], { inputTokens: 9, outputTokens: 5 }], [['⚠ Individual quota reached. Resets in 107h16m44s.']]]) {
+		await assert.rejects(run(parts, usage), (error) => {
+			assert.equal(error.code, 'ANTIGRAVITY_CLI');
+			assert.equal(error.status, 429);
+			assert.match(error.quota, /^Individual quota reached\..*Resets in/u);
+			assert.equal(error.refused, undefined, 'conversation text is not to blame');
+			return true;
+		});
+	}
+	const textOf = (chunks) => chunks.filter((c) => c.type === 'text-delta').map((c) => c.text).join('');
+	for (const parts of [[`${notice}\nThis is what the log means.`], ['The log says:\n', notice]]) {
+		assert.equal(textOf(await run(parts)), parts.join(''));
+	}
+});
 const permissionOptions = [
 	{ kind: 'allow_always', optionId: 'unacceptable' }, { kind: 'allow_once', optionId: 'yes' }, { kind: 'reject_once', optionId: 'no' },
 ];

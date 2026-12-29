@@ -675,6 +675,85 @@ test('compacting the refused span lifts the cut, and archives never hold withhel
 	assert.ok(f.prompts.at(-1).includes('new output'));
 });
 
+// ---------------------------------------------------------------------------
+// Account quota: an agy process signs in once, so it outlives an account switch
+// ---------------------------------------------------------------------------
+
+/** Each process keeps the account that was signed in when it started, as agy does. */
+async function accounts(t, extra = {}) {
+	const state = { login: 'A', used: new Set(), prompts: [] };
+	const f = await refusing(t, {
+		quotaExhausted: async () => state.used.has(state.login),
+		clientFactory: () => {
+			const account = state.login;
+			return {
+				alive: true, async initialize() {}, async newSession() { return `agy-${account}`; }, async loadSession() { return false; },
+				async *prompt({ text }) {
+					state.prompts.push({ account, text });
+					if (state.used.has(account)) throw Object.assign(new Error('Antigravity quota used up'), { code: 'ANTIGRAVITY_CLI', status: 429, quota: 'Individual quota reached. Resets in 55m33s.' });
+					yield* textChunks(`answer from ${account}`);
+				},
+				dispose() { this.alive = false; }
+			};
+		},
+		...extra
+	});
+	const sent = () => state.prompts.map((p) => p.account).join('');
+	return { ...f, state, sent };
+}
+const opening = [ask('review the diff'), call('c1'), result('c1', 'clean output')];
+
+test('after an account switch, a process still signed in to the used-up account is replaced in the same turn', async t => {
+	const f = await accounts(t);
+	const transport = f.make();
+	assert.equal(textOf(await f.run(transport, opening)), 'answer from A');
+	f.state.used.add('A');
+	f.state.login = 'B';
+	const history = [...opening, said('answer from A'), ask('retome')];
+	assert.equal(textOf(await f.run(transport, history)), 'answer from B');
+	assert.equal(f.sent(), 'AAB');
+	const rebuilt = f.state.prompts.at(-1).text;
+	for (const kept of ['review the diff', 'clean output', 'retome']) assert.ok(rebuilt.includes(kept), `the new process gets the history: ${kept}`);
+	assert.ok(!rebuilt.includes('Output withheld'), 'quota is not a content refusal');
+	assert.equal(textOf(await f.run(transport, [...history, said('answer from B'), ask('thanks')])), 'answer from B');
+	assert.equal(f.sent(), 'AABB');
+	assert.ok(!f.state.prompts.at(-1).text.includes('review the diff'), 'the new process stays in use');
+});
+
+test('used-up quota on the current account fails once, and the next message starts a new process', async t => {
+	const f = await accounts(t);
+	const transport = f.make();
+	await f.run(transport, opening);
+	f.state.used.add('A');
+	const history = [...opening, said('answer from A'), ask('retome')];
+	await assert.rejects(f.run(transport, history), { code: 'ANTIGRAVITY_CLI', status: 429 });
+	assert.equal(f.sent(), 'AA', 'no resend while the signed-in account has no quota');
+	f.state.login = 'B';
+	assert.equal(textOf(await f.run(transport, history)), 'answer from B', 'the switch works on the first retry');
+	assert.equal(f.sent(), 'AAB');
+});
+
+test('a quota refusal is resent at most once, only from a reused process, and never after a cancel', async t => {
+	const unknown = { quotaExhausted: async () => { throw new Error('offline'); } };
+	const f = await accounts(t, unknown);
+	const transport = f.make();
+	await f.run(transport, opening);
+	f.state.used.add('A');
+	const history = [...opening, said('answer from A'), ask('retome')];
+	await assert.rejects(f.run(transport, history), { status: 429 });
+	assert.equal(f.sent(), 'AAA', 'quota state unknown: one resend');
+	await assert.rejects(f.run(transport, history), { status: 429 });
+	assert.equal(f.sent(), 'AAAA', 'a process that just signed in is not replaced');
+
+	const abort = new AbortController();
+	const g = await accounts(t, { quotaExhausted: async () => { abort.abort(); return false; } });
+	const other = g.make();
+	await g.run(other, opening);
+	g.state.used.add('A');
+	await assert.rejects(g.run(other, history, { signal: abort.signal }), { code: 'ABORTED' });
+	assert.equal(g.sent(), 'AA');
+});
+
 test('a simulated follow-up turn resets the ACP session for the next step', async (t) => {
 	const f = await fixture(t);
 	let tag;

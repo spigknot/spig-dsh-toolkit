@@ -83,8 +83,13 @@ function failure(detail, code = 'ACP_TRANSPORT') {
 // After exhausting its own retries, agy 1.6 ends the turn normally and sends the
 // provider error as the only answer line. Real answers report output tokens.
 const NOTICE = /^\s*⚠ ([A-Z][A-Z_]+ \(code (\d{3})\): [^\n]*\S)\s*$/u;
+// The account's own quota has a different line, without a code. It is specific
+// enough to trust whatever usage the turn reports.
+const QUOTA_NOTICE = /^\s*⚠ (Individual quota reached\.(?: [^\n]*)? Resets in (?:\d+[dhms])+\.?)\s*$/u;
 const maybeNotice = (text) => /^\s*⚠[^\n]{0,2000}\s*$/u.test(text);
 function noticeFailure(text, usage) {
+	const quota = QUOTA_NOTICE.exec(text)?.[1];
+	if (quota !== undefined) return new AgyCliError(`Antigravity quota used up for the signed-in account: ${quota} After switching accounts in Antigravity, send the message again.`, 'ANTIGRAVITY_CLI', { status: 429, quota });
 	const [, detail, code] = NOTICE.exec(text) ?? [];
 	if (detail === undefined || usage?.outputTokens > 0) return;
 	if (code !== '429') return failure(detail, 'ANTIGRAVITY_CLI');

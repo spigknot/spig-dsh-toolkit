@@ -33,6 +33,17 @@ Nuances que já causaram leitura errada:
 
 ## 429 com cota disponível
 
+### Cota da conta esgotada e troca de conta
+
+`Individual quota reached. … Resets in …` é a cota da conta em uso, não recusa de conteúdo.
+
+- **O `agy` lê o login só ao iniciar.** O processo ACP fica vivo entre mensagens (10 min ocioso) e continua na conta antiga depois de uma troca. O painel e `agy -p /usage` abrem um processo novo, por isso já mostram a conta nova.
+- **Incidente de 29/12/2026:** o aviso chegava como texto de resposta e era aceito como turno concluído, o que mantinha o processo vivo e renovava o prazo ocioso a cada tentativa. Cinco tentativas entre 13:57 e 14:00 saíram do mesmo processo; reiniciar o DSH resolveu.
+- **Hoje:** o aviso é um erro e encerra o processo. Se ele já vinha de um turno anterior e a conta atual tem cota (ou a consulta falha), o pedido é reenviado uma vez num processo novo. Sem cota na conta atual, o erro aparece, e a próxima mensagem já usa o login do momento.
+- **Para conferir:** compare `applyAuthResult` nos `acp-server-*.log` da sessão; não copie o e-mail para relatórios.
+
+### Recusa de conteúdo
+
 `RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota)` **não prova** falta de cota. Confira `agy -p /usage` antes de concluir.
 
 - **Conteúdo pode disparar a recusa.** Em 24/12/2026 (agy 1.6.4), a linha de `providers/codex.js` com a frase de identidade padrão do Codex, lida para o contexto, bastou para o Google recusar a chamada. Teste em pares no Hydrogen Low, uma execução por caso: com a frase, 429 em todas as tentativas; sem ela, resposta normal, tanto com 52 KB quanto com uma única linha. A regra do Google não é pública; outras frases podem ter o mesmo efeito.
