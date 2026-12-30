@@ -45,10 +45,11 @@ describe('subscriptions direct frontend: providers/categories', () => {
       const re = new RegExp(`id: "${id}",\\s*name: "[^"]+",\\s*category: "providers"`);
       assert.ok(re.test(bundle), `${id} must be category providers`);
     }
-    // primary tabs Direct first, initial Direct/Codex
-    mustContain('const categoryTabs = ["direct", "providers"]');
+    // primary tabs Direct first, Providers second, Decisions third; initial Direct/Codex
+    mustContain('const categoryTabs = ["direct", "providers", "decisions"]');
     mustContain('providerCategoryProviders');
     mustContain('providerCategoryDirect');
+    mustContain('providerCategoryDecisions');
     mustContain('function providerCategoryOf');
     mustContain('function providersByCategory');
     mustContain('activeCategory');
@@ -57,6 +58,7 @@ describe('subscriptions direct frontend: providers/categories', () => {
     // exact labels
     mustContain('providerCategoryDirect: "Direct"');
     mustContain('providerCategoryProviders: "Providers"');
+    mustContain('providerCategoryDecisions: "Decisions"');
   });
 
   it('protects Codex rotation contract exactly', () => {

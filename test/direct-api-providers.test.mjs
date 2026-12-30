@@ -5,7 +5,8 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LlmAdapter, LlmError, EMPTY_RESPONSE_CODE, QUOTA_EXCEEDED_CODE, ReasoningEffortId } from '@deepseek-ai/dsh-llm';
@@ -18,7 +19,15 @@ import { ModelCatalogCache, httpLlmError, idleWatchdog, mapFetchFailure, mergeRe
 import { unionAccountCatalogs, DISCOVERY_TIMEOUT_MS } from '../components/subscriptions/lib/providers/accounts.js';
 import { DEFAULT_RATE_LIMIT_WAIT, DEFAULT_RETRY, subscriptionRetryPolicy } from '../components/subscriptions/lib/providers/rate-limit.js';
 import { PROVIDER_IDS, LLM_ROUTE_FOR, accountKeyOf, llmRouteFor } from '../components/subscriptions/lib/auth/store.js';
-import { PROVIDER_TOOLS, validatePreferences } from '../components/subscriptions/lib/provider-settings.js';
+import { PROVIDER_TOOLS, ProviderSettingsStore, validatePreferences } from '../components/subscriptions/lib/provider-settings.js';
+import {
+  DECISION_PROVIDER_IDS,
+  DEFAULT_DECISION_MODELS,
+  validateDecisionPriority,
+  mergeDecisionPriorityUpdate,
+  resolveDecisionPriority,
+  readDecisionPriorityFromDisk,
+} from '../components/subscriptions/lib/decision-priority.js';
 import { TOOL_ALIASES } from '../components/subscriptions/lib/tools/registration.js';
 import {
   TYPESAFE_API_BASE,
@@ -110,15 +119,15 @@ const sharedDeps = {
   withToolResultImages,
 };
 
-describe('Direct UI layout: Antigravity rename and 2nd Direct tab row', () => {
-  it('renames Google to Antigravity and puts TypeSafe Jev, Google AI Studio, Liquid AI on Direct row 2', () => {
+describe('Decisions UI tab: Antigravity rename and TypeSafe / AI Studio / Liquid in Decisions', () => {
+  it('keeps 6 subscriptions on Direct and moves TypeSafe Jev, Google AI Studio, Liquid AI to Decisions', () => {
     const match = clientBundle.match(/const PROVIDERS = (\[[\s\S]*?\n\]);/u);
     assert.ok(match, 'PROVIDERS array found in client bundle');
     const providers = new Function(`return ${match[1]}`)();
-    const directRow1 = providers.filter(p => p.category === 'direct' && (p.row ?? 1) === 1);
-    const directRow2 = providers.filter(p => p.category === 'direct' && p.row === 2);
+    const direct = providers.filter(p => p.category === 'direct');
+    const decisions = providers.filter(p => p.category === 'decisions');
     const agg = providers.filter(p => p.category === 'providers');
-    assert.deepEqual(directRow1.map(p => [p.id, p.name]), [
+    assert.deepEqual(direct.map(p => [p.id, p.name]), [
       ['codex', 'Codex'],
       ['claude', 'Claude'],
       ['antigravity', 'Antigravity'],
@@ -126,13 +135,16 @@ describe('Direct UI layout: Antigravity rename and 2nd Direct tab row', () => {
       ['grok', 'Grok'],
       ['copilot', 'Copilot'],
     ]);
-    assert.deepEqual(directRow2.map(p => [p.id, p.name]), [
+    assert.deepEqual(decisions.map(p => [p.id, p.name]), [
       ['typesafe', 'TypeSafe Jev'],
       ['aistudio', 'Google AI Studio'],
       ['liquid', 'Liquid AI'],
     ]);
     assert.deepEqual(agg.map(p => p.id), ['commandcode', 'opencode', 'opengateway']);
-    assert.ok(clientBundle.includes('dsh-subscription-tabs-rows'));
+    assert.ok(clientBundle.includes('providerCategoryDecisions'));
+    assert.ok(clientBundle.includes('data-decision-priority'));
+    assert.ok(clientBundle.includes('"decisionPriority"'));
+    assert.ok(clientBundle.includes('"setDecisionPriority"'));
     assert.ok(clientBundle.includes('"spig-aistudio": "aistudio"'));
     assert.ok(clientBundle.includes('"spig-liquid": "liquid"'));
     assert.ok(!clientBundle.includes('"spig-typesafe"'), 'typesafe is not a chat LLM route');
@@ -489,5 +501,90 @@ describe('systemone_decide tool', () => {
     assert.equal(called[2].headers['x-goog-api-key'], 'AQ.Ab8RN6-secret1234');
     assert.equal(called[2].body.model, 'gemini-decision-2');
     assert.equal(called[2].body.input, 'Hello team');
+  });
+
+  it('honors configured decision priority, only lists configured API keys, and falls back on failure', async () => {
+    assert.deepEqual(DECISION_PROVIDER_IDS, ['typesafe', 'aistudio', 'liquid']);
+    assert.throws(() => validateDecisionPriority([{ provider: 'codex' }]));
+    assert.throws(() => validateDecisionPriority([{ provider: 'liquid' }, { provider: 'liquid' }]));
+
+    const normalized = validateDecisionPriority([
+      { provider: 'liquid', model: 'd1.3-ultra' },
+      { provider: 'aistudio' },
+    ]);
+    assert.deepEqual(normalized, [
+      { provider: 'liquid', model: 'd1.3-ultra' },
+      { provider: 'aistudio', model: DEFAULT_DECISION_MODELS.aistudio },
+    ]);
+
+    // Only providers with a configured API key appear in resolved priority.
+    const onlyAiStudio = resolveDecisionPriority(normalized, ['aistudio']);
+    assert.deepEqual(onlyAiStudio.map(e => [e.provider, e.model, e.priority]), [
+      ['aistudio', 'gemini-decision-2', 1],
+    ]);
+    assert.deepEqual(resolveDecisionPriority(normalized, []), []);
+
+    // Updating UI order for configured providers preserves hidden saved preferences.
+    const merged = mergeDecisionPriorityUpdate(
+      [{ provider: 'typesafe', model: 'jev-1.16.0' }, { provider: 'liquid', model: 'd1.3' }],
+      [{ provider: 'aistudio', model: 'gemini-decision-1' }],
+    );
+    assert.deepEqual(merged, [
+      { provider: 'aistudio', model: 'gemini-decision-1' },
+      { provider: 'typesafe', model: 'jev-1.16.0' },
+      { provider: 'liquid', model: 'd1.3' },
+    ]);
+
+    // Persists through ProviderSettingsStore and can be read directly from disk by other tools.
+    const dir = mkdtempSync(join(tmpdir(), 'spig-decision-priority-'));
+    try {
+      const settingsPath = join(dir, 'provider-settings.json');
+      const store = new ProviderSettingsStore(settingsPath);
+      await store.setDecisionPriority([
+        { provider: 'liquid', model: 'd1.3-ultra' },
+        { provider: 'aistudio', model: 'gemini-decision-2' },
+        { provider: 'typesafe', model: 'jev-1.16.0' },
+      ]);
+      assert.deepEqual(readDecisionPriorityFromDisk(settingsPath), [
+        { provider: 'liquid', model: 'd1.3-ultra' },
+        { provider: 'aistudio', model: 'gemini-decision-2' },
+        { provider: 'typesafe', model: 'jev-1.16.0' },
+      ]);
+      const reloaded = new ProviderSettingsStore(settingsPath);
+      assert.deepEqual(reloaded.decisionPriority(), store.decisionPriority());
+
+      // Runtime fallback: #1 liquid fails with 503 -> falls back to #2 aistudio.
+      const attempts = [];
+      const tool = createSystemOneTool({
+        typesafeTokens: fakeTokens({ accessToken: 'ts_live_12345678' }),
+        aistudioTokens: fakeTokens({ accessToken: 'AQ.Ab8RN6-secret1234' }),
+        liquidTokens: fakeTokens({ accessToken: 'liquid_12345678' }),
+        decisionPriority: () => reloaded.decisionPriority(),
+        fetchFn: async (url, init) => {
+          const body = JSON.parse(init.body);
+          attempts.push({ url, model: body.model });
+          if (url.includes('api.liquid.ai')) {
+            return new Response(JSON.stringify({ error: { message: 'overloaded' } }), { status: 503 });
+          }
+          return new Response(JSON.stringify({
+            answers: { ok: { type: 'noul', noul: 0.9 } },
+            usage: { total_input_tokens: 10, total_output_tokens: 0 },
+          }), { status: 200, headers: { 'content-type': 'application/json' } });
+        },
+      });
+      const result = await tool.execute(
+        { state: 'test payload', questions: { ok: { type: 'noul', instructions: 'Is this ok?' } } },
+        { signal: undefined },
+      );
+      assert.equal(attempts.length, 2);
+      assert.equal(attempts[0].url, `${LIQUID_API_BASE}/decisions/v1/systemone`);
+      assert.equal(attempts[0].model, 'd1.3-ultra');
+      assert.equal(attempts[1].url, `${AISTUDIO_API_BASE}${AISTUDIO_DECISIONS_PATH}`);
+      assert.equal(attempts[1].model, 'gemini-decision-2');
+      assert.equal(result.provider, 'aistudio');
+      assert.equal(result.model, 'gemini-decision-2');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

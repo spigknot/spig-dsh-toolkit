@@ -5,6 +5,7 @@ import { dshHomePath } from '@deepseek-ai/dsh-home-paths';
 import { PROVIDER_IDS } from './auth/store.js';
 import { parseJsonText } from './json-text.js';
 import { antigravityModelId } from './antigravity-model-id.js';
+import { validateDecisionPriority } from './decision-priority.js';
 export const PROVIDER_TOOLS = {
     codex: ['image_generate', 'web_search'],
     claude: [],
@@ -218,7 +219,7 @@ export function validatePreferences(provider, input) {
 }
 /** Durable user preferences, independent of expiring discovery caches. */
 export class ProviderSettingsStore {
-    current = { providers: {}, toolHistory: [] };
+    current = { providers: {}, toolHistory: [], decisionPriority: [] };
     writes = Promise.resolve();
     path;
     constructor(path = dshHomePath('plugins', 'subscriptions', 'provider-settings.json')) {
@@ -237,6 +238,9 @@ export class ProviderSettingsStore {
                 const tools = validatePreferences(revision.provider, { tools: revision.tools }).tools ?? {};
                 return { at: revision.at, provider: revision.provider, tools };
             }).sort((a, b) => a.at - b.at);
+            if (raw.decisionPriority !== undefined) {
+                this.current.decisionPriority = validateDecisionPriority(raw.decisionPriority);
+            }
         }
         catch (error) {
             if (error.code !== 'ENOENT')
@@ -245,6 +249,28 @@ export class ProviderSettingsStore {
     }
     get(provider) {
         return structuredClone(this.current.providers[provider] ?? {});
+    }
+    decisionPriority() {
+        return structuredClone(this.current.decisionPriority ?? []);
+    }
+    setDecisionPriority(entries) {
+        const validated = validateDecisionPriority(entries);
+        const run = this.writes.then(async () => {
+            const next = structuredClone(this.current);
+            next.decisionPriority = validated;
+            await mkdir(dirname(this.path), { recursive: true });
+            const temporary = `${this.path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+            try {
+                await writeFile(temporary, JSON.stringify(next, null, 2), { mode: 0o600 });
+                await rename(temporary, this.path);
+            }
+            finally {
+                await rm(temporary, { force: true });
+            }
+            this.current = next;
+        });
+        this.writes = run.catch(() => undefined);
+        return run;
     }
     visible(provider, model) {
         const selected = this.current.providers[provider]?.visibleModels;

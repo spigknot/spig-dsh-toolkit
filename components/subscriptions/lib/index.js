@@ -17,6 +17,7 @@ import { TYPESAFE_DISPLAY_NAME, TYPESAFE_PREEMPT_MS, createTypeSafeApiKeySession
 import { AISTUDIO_DISPLAY_NAME, AISTUDIO_PREEMPT_MS, createAiStudioAdapterClass, createAiStudioApiKeySession, fetchAiStudioUsage, isAiStudioPermanentAuthError, refreshAiStudio } from "./aistudio-provider.js";
 import { LIQUID_DISPLAY_NAME, LIQUID_PREEMPT_MS, createLiquidAdapterClass, createLiquidApiKeySession, fetchLiquidUsage, isLiquidPermanentAuthError, refreshLiquid } from "./liquid-provider.js";
 import { createSystemOneTool } from "./tools/systemone.js";
+import { DECISION_PROVIDER_IDS, mergeDecisionPriorityUpdate, resolveDecisionPriority, validateDecisionPriority } from "./decision-priority.js";
 import z from "@deepseek-ai/schemastery";
 import * as llm from "@deepseek-ai/dsh-llm";
 import { CONTEXT_WINDOW_EXCEEDED_CODE, EMPTY_RESPONSE_CODE, LlmAdapter, LlmError, QUOTA_EXCEEDED_CODE, ReasoningEffortId, attributionHeaders, errorChain, isContextWindowExceededError, isQuotaExceededError, resolveRetryPolicy } from "@deepseek-ai/dsh-llm";
@@ -1785,7 +1786,9 @@ const SUBSCRIPTIONS_AUTH_ENDPOINTS = [
 	"proxySet",
 	"proxyTest",
 	"modelDefaults",
-	"setModelDefault"
+	"setModelDefault",
+	"decisionPriority",
+	"setDecisionPriority"
 ];
 /** Media types the attachment store accepts (ImageMediaType). */
 const IMAGE_MEDIA_TYPES = [
@@ -2294,6 +2297,13 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
 				await modelDefaults.set(input.provider, input.model, input.effort);
 			}
 			return ok({ ok: true });
+		case "decisionPriority":
+			if (typeof providerSettings?.decisionPriority !== "function") throw new BadRequest("decision priority is unavailable");
+			return ok(await providerSettings.decisionPriority(readForce(payload)));
+		case "setDecisionPriority":
+			if (typeof providerSettings?.setDecisionPriority !== "function") throw new BadRequest("decision priority is unavailable");
+			if (!Array.isArray(payload.entries)) throw new BadRequest("payload.entries must be an array");
+			return ok(await providerSettings.setDecisionPriority(payload.entries));
 		default: throw new BadRequest(`unknown /subscriptions-auth endpoint "${endpoint}"`);
 	}
 }
@@ -13448,7 +13458,8 @@ function validatePreferences(provider, input) {
 var ProviderSettingsStore = class {
 	current = {
 		providers: {},
-		toolHistory: []
+		toolHistory: [],
+		decisionPriority: []
 	};
 	writes = Promise.resolve();
 	path;
@@ -13467,12 +13478,34 @@ var ProviderSettingsStore = class {
 					tools
 				};
 			}).sort((a, b) => a.at - b.at);
+			if (raw.decisionPriority !== void 0) this.current.decisionPriority = validateDecisionPriority(raw.decisionPriority);
 		} catch (error) {
 			if (error.code !== "ENOENT") throw new Error(`Cannot read provider settings at ${path}`, { cause: error });
 		}
 	}
 	get(provider) {
 		return structuredClone(this.current.providers[provider] ?? {});
+	}
+	decisionPriority() {
+		return structuredClone(this.current.decisionPriority ?? []);
+	}
+	setDecisionPriority(entries) {
+		const validated = validateDecisionPriority(entries);
+		const run = this.writes.then(async () => {
+			const next = structuredClone(this.current);
+			next.decisionPriority = validated;
+			await mkdir(dirname(this.path), { recursive: true });
+			const temporary = `${this.path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+			try {
+				await writeFile(temporary, JSON.stringify(next, null, 2), { mode: 384 });
+				await rename(temporary, this.path);
+			} finally {
+				await rm(temporary, { force: true });
+			}
+			this.current = next;
+		});
+		this.writes = run.catch(() => void 0);
+		return run;
 	}
 	visible(provider, model) {
 		const selected = this.current.providers[provider]?.visibleModels;
@@ -15539,6 +15572,43 @@ function apply(ctx, config) {
 			else await preferences.set(provider, validated, false, { fromEditor: true });
 			poolAdapter?.invalidate();
 			for (const [route, handle] of handles) handle.replace([route]);
+		},
+		async decisionPriority(force = false) {
+			const available = new Set();
+			const modelsByProvider = {};
+			await Promise.all(DECISION_PROVIDER_IDS.map(async (provider) => {
+				const tokens = accountTokens.get(provider);
+				if (!tokens) return;
+				const accounts = await tokens.list().catch(() => []);
+				if (accounts.length === 0) return;
+				available.add(provider);
+				const adapter = adapters.get(provider);
+				if (!adapter) return;
+				let discovered = [];
+				if (typeof adapter.listDecisionModels === "function") {
+					discovered = await withTimeout((signal) => adapter.listDecisionModels(void 0, signal, !force), DISCOVERY_TIMEOUT_MS).catch(() => []);
+				} else if (provider === "typesafe") {
+					discovered = await withTimeout((signal) => adapter.listOwnModels("typesafe", void 0, signal, !force), DISCOVERY_TIMEOUT_MS).catch(() => []);
+				}
+				if (Array.isArray(discovered) && discovered.length > 0) {
+					modelsByProvider[provider] = discovered.map((m) => ({ id: m.id, name: m.name ?? m.id }));
+				}
+			}));
+			const saved = preferences.decisionPriority();
+			return {
+				entries: resolveDecisionPriority(saved, available, modelsByProvider),
+				saved
+			};
+		},
+		async setDecisionPriority(entries) {
+			let merged;
+			try {
+				merged = mergeDecisionPriorityUpdate(preferences.decisionPriority(), entries);
+			} catch (error) {
+				throw new BadRequest(error instanceof Error ? error.message : String(error));
+			}
+			await preferences.setDecisionPriority(merged);
+			return this.decisionPriority(false);
 		}
 	}, initFailures);
 	ctx.effect(() => startCatalogRefresh(async (signal) => {
@@ -15593,7 +15663,8 @@ function apply(ctx, config) {
 				...typesafeTokens === void 0 ? {} : { typesafeTokens },
 				...aistudioTokens === void 0 ? {} : { aistudioTokens },
 				...liquidTokens === void 0 ? {} : { liquidTokens },
-				providerEnabled: (provider, createdAt) => preferences.toolEnabled(provider, "systemone_decide", createdAt)
+				providerEnabled: (provider, createdAt) => preferences.toolEnabled(provider, "systemone_decide", createdAt),
+				decisionPriority: () => preferences.decisionPriority()
 			}));
 			if (result !== void 0) registeredNames.set("systemone_decide", result.name);
 		}

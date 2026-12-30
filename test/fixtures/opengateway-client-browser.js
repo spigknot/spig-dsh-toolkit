@@ -150,7 +150,7 @@
   const settingsRoot = ReactDOMClient.createRoot(document.querySelector('main'));
   flushSync(() => settingsRoot.render(React.createElement(Settings, settingsInjected)));
   await wait(() => document.querySelector('.dsh-subscriptions-settings'), 'settings mounted');
-  await wait(() => categoryTabs().length === 2, 'category tabs');
+  await wait(() => categoryTabs().length === 3, 'category tabs');
 
   categoryTabs()[1].click();
   await wait(() => providerTablistLabel() === 'Providers', 'Providers category');

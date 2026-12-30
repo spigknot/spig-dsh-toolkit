@@ -26,6 +26,7 @@ export const SUBSCRIPTIONS_AUTH_ENDPOINTS = [
     'speed', 'setSpeed', 'setAccountRotation', 'setRotationPreferences',
     'proxyGet', 'proxySet', 'proxyTest',
     'modelDefaults', 'setModelDefault',
+    'decisionPriority', 'setDecisionPriority',
 ];
 /** Media types the attachment store accepts (ImageMediaType). */
 const IMAGE_MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
@@ -538,6 +539,16 @@ async function dispatch(controller, speed, proxy, modelDefaults, endpoint, paylo
                 await modelDefaults.set(input.provider, input.model, input.effort);
             }
             return ok({ ok: true });
+        case 'decisionPriority':
+            if (typeof providerSettings?.decisionPriority !== 'function')
+                throw new BadRequest('decision priority is unavailable');
+            return ok(await providerSettings.decisionPriority(readForce(payload)));
+        case 'setDecisionPriority':
+            if (typeof providerSettings?.setDecisionPriority !== 'function')
+                throw new BadRequest('decision priority is unavailable');
+            if (!Array.isArray(payload.entries))
+                throw new BadRequest('payload.entries must be an array');
+            return ok(await providerSettings.setDecisionPriority(payload.entries));
         default:
             throw new BadRequest(`unknown /subscriptions-auth endpoint "${endpoint}"`);
     }

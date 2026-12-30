@@ -11,6 +11,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { validateDecisionPriority } from '../components/subscriptions/lib/decision-priority.js';
 
 const root = new URL('../components/subscriptions/lib/', import.meta.url);
 const bundle = readFileSync(new URL('index.js', root), 'utf8');
@@ -37,8 +38,8 @@ function bundledRegion(name) {
 
 const providerIds = ['codex', 'claude', 'grok', 'copilot', 'antigravity', 'muse', 'commandcode', 'opencode', 'opengateway'];
 function loadStore(source) {
-	return new Function('PROVIDER_IDS', 'readFileSync', 'parseJsonText', 'mkdir', 'dirname', 'writeFile', 'rename', 'rm',
-		`${source}\nreturn ProviderSettingsStore;`)(providerIds, readFileSync, JSON.parse, mkdir, dirname, writeFile, rename, rm);
+	return new Function('PROVIDER_IDS', 'readFileSync', 'parseJsonText', 'mkdir', 'dirname', 'writeFile', 'rename', 'rm', 'validateDecisionPriority',
+		`${source}\nreturn ProviderSettingsStore;`)(providerIds, readFileSync, JSON.parse, mkdir, dirname, writeFile, rename, rm, validateDecisionPriority);
 }
 
 const BundleStore = loadStore(bundledRegion('provider-settings'));

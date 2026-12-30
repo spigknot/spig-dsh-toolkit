@@ -103,6 +103,37 @@
       case 'proxyGet':
         value = { enabled: false, url: '', bypass: [] };
         break;
+      case 'decisionPriority': {
+        const available = ['typesafe', 'aistudio', 'liquid'].filter((id) => (statuses[id]?.accounts?.length ?? 0) > 0);
+        const defaults = { typesafe: 'jev-latest', aistudio: 'gemini-decision-2', liquid: 'd1' };
+        const names = { typesafe: 'TypeSafe Jev', aistudio: 'Google AI Studio', liquid: 'Liquid AI' };
+        value = {
+          entries: available.map((id, i) => ({
+            provider: id,
+            name: names[id],
+            model: defaults[id],
+            priority: i + 1,
+            models: [{ id: defaults[id], name: defaults[id] }],
+          })),
+          saved: [],
+        };
+        break;
+      }
+      case 'setDecisionPriority': {
+        writes.push({ method: endpoint, payload: structuredClone(payload) });
+        const names = { typesafe: 'TypeSafe Jev', aistudio: 'Google AI Studio', liquid: 'Liquid AI' };
+        value = {
+          entries: (payload.entries ?? []).map((entry, i) => ({
+            provider: entry.provider,
+            name: names[entry.provider] ?? entry.provider,
+            model: entry.model,
+            priority: i + 1,
+            models: [{ id: entry.model, name: entry.model }],
+          })),
+          saved: payload.entries ?? [],
+        };
+        break;
+      }
       default:
         unexpected.push(endpoint); throw Error('unexpected RPC ' + endpoint);
     }
@@ -156,10 +187,10 @@
   };
   const categoryTabs = () => [...document.querySelectorAll('[role="tablist"][aria-label="Subscription providers"] button[role="tab"]')];
   const providerTabs = () => {
-    const lists = [...document.querySelectorAll('[role="tablist"][aria-label="Direct"], [role="tablist"][aria-label="Providers"]')];
+    const lists = [...document.querySelectorAll('[role="tablist"][aria-label="Direct"], [role="tablist"][aria-label="Providers"], [role="tablist"][aria-label="Decisions"]')];
     return lists.flatMap((list) => [...list.querySelectorAll('button[role="tab"]')]);
   };
-  const providerTablistLabel = () => document.querySelector('[role="tablist"][aria-label="Direct"], [role="tablist"][aria-label="Providers"]')?.getAttribute('aria-label');
+  const providerTablistLabel = () => document.querySelector('[role="tablist"][aria-label="Direct"], [role="tablist"][aria-label="Providers"], [role="tablist"][aria-label="Decisions"]')?.getAttribute('aria-label');
   const panel = (id) => document.querySelector(`[role="tabpanel"][data-subscription-provider="${id}"]`);
   const visiblePanel = (id) => { const p = panel(id); return p && !p.hidden ? p : null; };
 
@@ -190,15 +221,25 @@
   };
   mountSettings();
   await wait(() => document.querySelector('.dsh-subscriptions-settings'), 'settings mounted');
-  await wait(() => categoryTabs().length === 2, 'category tabs');
+  await wait(() => categoryTabs().length === 3, 'category tabs');
   const cats = categoryTabs();
-  assert(cats[0].textContent.trim() === 'Direct' && cats[1].textContent.trim() === 'Providers', 'category order Direct then Providers, got ' + cats.map((b) => b.textContent.trim()).join(','));
+  assert(cats[0].textContent.trim() === 'Direct' && cats[1].textContent.trim() === 'Providers' && cats[2].textContent.trim() === 'Decisions', 'category order Direct, Providers, Decisions, got ' + cats.map((b) => b.textContent.trim()).join(','));
   assert(providerTablistLabel() === 'Direct', 'initial provider tablist is Direct');
   let tabs = providerTabs();
   const directLabels = tabs.map((b) => b.textContent.replace(/●|○/g, '').trim());
-  assert(JSON.stringify(directLabels) === JSON.stringify(['Codex', 'Claude', 'Antigravity', 'Muse', 'Grok', 'Copilot', 'TypeSafe Jev', 'Google AI Studio', 'Liquid AI']), 'Direct order/labels, got ' + JSON.stringify(directLabels));
+  assert(JSON.stringify(directLabels) === JSON.stringify(['Codex', 'Claude', 'Antigravity', 'Muse', 'Grok', 'Copilot']), 'Direct order/labels, got ' + JSON.stringify(directLabels));
   assert(tabs[0].getAttribute('aria-selected') === 'true', 'initial Direct/Codex selected');
   assert(visiblePanel('codex'), 'initial Codex panel visible');
+
+  // Real click: Decisions category -> TypeSafe Jev / Google AI Studio / Liquid AI + priority card.
+  cats[2].click();
+  await wait(() => providerTablistLabel() === 'Decisions', 'Decisions tablist after category click');
+  tabs = providerTabs();
+  const decisionLabels = tabs.map((b) => b.textContent.replace(/●|○/g, '').trim());
+  assert(JSON.stringify(decisionLabels) === JSON.stringify(['TypeSafe Jev', 'Google AI Studio', 'Liquid AI']), 'Decisions order/labels, got ' + JSON.stringify(decisionLabels));
+  assert(visiblePanel('typesafe'), 'TypeSafe panel visible after Decisions click');
+  const priorityCard = await wait(() => document.querySelector('[data-decision-priority]'), 'decision priority card visible');
+  assert(priorityCard.querySelectorAll('[data-decision-priority-provider]').length === 0, 'no unconfigured decision providers in priority selector');
 
   // Real click: Providers category -> CommandCode/OpenCode, then OpenCode tab.
   cats[1].click();

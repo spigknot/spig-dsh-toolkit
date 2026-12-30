@@ -76,6 +76,8 @@ export declare class ProviderSettingsStore {
     readonly path: string;
     constructor(path?: string);
     get(provider: ProviderId): ProviderPreferences;
+    decisionPriority(): import('./decision-priority.js').DecisionPriorityEntry[];
+    setDecisionPriority(entries: unknown): Promise<void>;
     visible(provider: ProviderId, model: string): boolean;
     modelName(provider: ProviderId, model: string, fallback: string): string;
     contextWindow(model: string): number | undefined;

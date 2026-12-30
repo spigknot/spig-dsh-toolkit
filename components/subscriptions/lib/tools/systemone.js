@@ -10,6 +10,7 @@ import { proxiedFetch } from '../http.js';
 import { callTypeSafeSystemOne, TYPESAFE_DEFAULT_MODEL } from '../typesafe-provider.js';
 import { callAiStudioDecision, buildAiStudioDecisionInput, AISTUDIO_DEFAULT_DECISION_MODEL } from '../aistudio-provider.js';
 import { callLiquidSystemOne, LIQUID_DEFAULT_DECISION_MODEL } from '../liquid-provider.js';
+import { resolveDecisionPriority } from '../decision-priority.js';
 
 const VALID_PROVIDERS = new Set(['typesafe', 'aistudio', 'liquid']);
 const VALID_QUESTION_TYPES = new Set(['noul', 'choice', 'score', 'box']);
@@ -77,27 +78,47 @@ function inferProviderFromModel(model) {
   return undefined;
 }
 
-async function pickProvider({ requested, model, typesafeTokens, aistudioTokens, liquidTokens, providerEnabled }) {
+async function resolveCandidates({ requested, model, typesafeTokens, aistudioTokens, liquidTokens, providerEnabled, decisionPriority }) {
   const isAllowed = (id) => providerEnabled === undefined || providerEnabled(id) !== false;
   const tokensByProvider = { typesafe: typesafeTokens, aistudio: aistudioTokens, liquid: liquidTokens };
+  const defaultModelFor = (id) => (
+    id === 'typesafe' ? TYPESAFE_DEFAULT_MODEL
+      : id === 'aistudio' ? AISTUDIO_DEFAULT_DECISION_MODEL
+        : LIQUID_DEFAULT_DECISION_MODEL
+  );
+  const saved = typeof decisionPriority === 'function' ? decisionPriority() : decisionPriority;
+  const savedByProvider = new Map((Array.isArray(saved) ? saved : []).map(entry => [entry.provider, entry.model]));
   const inferred = inferProviderFromModel(model);
-  const candidates = requested !== undefined
-    ? [requested]
-    : inferred !== undefined
-      ? [inferred]
-      : ['typesafe', 'aistudio', 'liquid'];
-  for (const id of candidates) {
+  const target = requested ?? inferred;
+  if (target !== undefined) {
+    if (isAllowed(target)) {
+      const tokens = tokensByProvider[target];
+      if (tokens) {
+        const accounts = await tokens.list();
+        if (accounts.length > 0) {
+          return [{ id: target, tokens, model: model ?? savedByProvider.get(target) ?? defaultModelFor(target) }];
+        }
+      }
+    }
+    throw new Error(`systemone_decide: no active ${target} account configured (add an API key in Settings → Subscriptions → Decisions)`);
+  }
+  const available = new Set();
+  for (const id of ['typesafe', 'aistudio', 'liquid']) {
     if (!isAllowed(id)) continue;
     const tokens = tokensByProvider[id];
     if (!tokens) continue;
     const accounts = await tokens.list();
-    if (accounts.length > 0) return { id, tokens };
+    if (accounts.length > 0) available.add(id);
   }
-  const target = requested ?? inferred;
-  if (target !== undefined) {
-    throw new Error(`systemone_decide: no active ${target} account configured (add an API key in Settings → Subscriptions → Direct)`);
+  const ordered = resolveDecisionPriority(saved, available);
+  if (ordered.length > 0) {
+    return ordered.map(entry => ({
+      id: entry.provider,
+      tokens: tokensByProvider[entry.provider],
+      model: entry.model || defaultModelFor(entry.provider),
+    }));
   }
-  throw new Error('systemone_decide: no TypeSafe Jev, Google AI Studio, or Liquid AI account configured (add an API key in Settings → Subscriptions → Direct)');
+  throw new Error('systemone_decide: no TypeSafe Jev, Google AI Studio, or Liquid AI account configured (add an API key in Settings → Subscriptions → Decisions)');
 }
 
 export function createSystemOneTool(options) {
@@ -167,46 +188,58 @@ export function createSystemOneTool(options) {
     },
     async execute(args, exec) {
       const req = buildSystemOneRequest(args);
-      const chosen = await pickProvider({
+      const candidates = await resolveCandidates({
         requested: req.provider,
         model: req.model,
         typesafeTokens: options.typesafeTokens,
         aistudioTokens: options.aistudioTokens,
         liquidTokens: options.liquidTokens,
         providerEnabled: options.providerEnabled,
+        decisionPriority: options.decisionPriority,
       });
-      const session = await chosen.tokens.session();
-      const model = req.model ?? (
-        chosen.id === 'typesafe' ? TYPESAFE_DEFAULT_MODEL
-          : chosen.id === 'aistudio' ? AISTUDIO_DEFAULT_DECISION_MODEL
-            : LIQUID_DEFAULT_DECISION_MODEL
-      );
-      if (chosen.id === 'aistudio') {
-        const body = {
-          model,
-          input: buildAiStudioDecisionInput(req.state, req.images),
-          questions: req.questions,
-        };
-        const response = await callAiStudioDecision({ apiKey: session.accessToken, body, fetchFn, signal: exec.signal });
-        if (!response.ok) {
-          throw await httpLlmError(response, 'Google AI Studio');
+      const failures = [];
+      for (let i = 0; i < candidates.length; i++) {
+        const chosen = candidates[i];
+        const model = chosen.model;
+        try {
+          const session = await chosen.tokens.session();
+          if (chosen.id === 'aistudio') {
+            const body = {
+              model,
+              input: buildAiStudioDecisionInput(req.state, req.images),
+              questions: req.questions,
+            };
+            const response = await callAiStudioDecision({ apiKey: session.accessToken, body, fetchFn, signal: exec.signal });
+            if (!response.ok) {
+              throw await httpLlmError(response, 'Google AI Studio');
+            }
+            return parseSystemOneResponse('aistudio', await response.json(), model);
+          }
+          const body = {
+            model,
+            state: req.state,
+            questions: req.questions,
+            ...(chosen.id === 'typesafe' && req.assets ? { assets: req.assets } : {}),
+            ...(chosen.id === 'liquid' && req.images ? { images: req.images } : {}),
+          };
+          const response = chosen.id === 'typesafe'
+            ? await callTypeSafeSystemOne({ apiKey: session.accessToken, body, longContext: req.longContext, fetchFn, signal: exec.signal })
+            : await callLiquidSystemOne({ apiKey: session.accessToken, body, fetchFn, signal: exec.signal });
+          if (!response.ok) {
+            throw await httpLlmError(response, chosen.id === 'typesafe' ? 'TypeSafe Jev' : 'Liquid AI');
+          }
+          return parseSystemOneResponse(chosen.id, await response.json(), model);
+        } catch (error) {
+          if (exec?.signal?.aborted || i === candidates.length - 1) {
+            if (failures.length === 0) throw error;
+            const lastMessage = error instanceof Error ? error.message : String(error);
+            failures.push(`${chosen.id} (${model}): ${lastMessage}`);
+            throw new Error(`systemone_decide: all configured decision providers failed — ${failures.join('; ')}`, { cause: error });
+          }
+          const message = error instanceof Error ? error.message : String(error);
+          failures.push(`${chosen.id} (${model}): ${message}`);
         }
-        return parseSystemOneResponse('aistudio', await response.json(), model);
       }
-      const body = {
-        model,
-        state: req.state,
-        questions: req.questions,
-        ...(chosen.id === 'typesafe' && req.assets ? { assets: req.assets } : {}),
-        ...(chosen.id === 'liquid' && req.images ? { images: req.images } : {}),
-      };
-      const response = chosen.id === 'typesafe'
-        ? await callTypeSafeSystemOne({ apiKey: session.accessToken, body, longContext: req.longContext, fetchFn, signal: exec.signal })
-        : await callLiquidSystemOne({ apiKey: session.accessToken, body, fetchFn, signal: exec.signal });
-      if (!response.ok) {
-        throw await httpLlmError(response, chosen.id === 'typesafe' ? 'TypeSafe Jev' : 'Liquid AI');
-      }
-      return parseSystemOneResponse(chosen.id, await response.json(), model);
     },
   });
 }
