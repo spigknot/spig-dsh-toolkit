@@ -140,6 +140,7 @@ Corpo da requisição e stream são contrato, não detalhe: `include`/`summary`/
 | `components/subscriptions/lib/model-speeds.js` | `ModelSpeeds` | Tier Standard/Fast por modelo (`model-speeds.json`). |
 | `components/subscriptions/lib/provider-settings.js` | `PROVIDER_TOOLS`, `PROMPT_CACHE_TTLS` (`5m`,`1h`), `validatePreferences`, `ProviderSettingsStore` | Preferências por provider: displayName, visibleModels, context windows, cache TTL (Claude), toggles agy (Antigravity), fast (Codex), ordem de contas e limites de rotação, tools, subagentSpeeds. |
 | `components/subscriptions/lib/decision-priority.js` | `DECISION_PROVIDER_IDS`, `DECISION_PROVIDER_NAMES`, `DEFAULT_DECISION_MODELS`, `KNOWN_DECISION_MODELS`, `validateDecisionPriority`, `mergeDecisionPriorityUpdate`, `resolveDecisionPriority`, `readDecisionPriorityFromDisk` | Contrato compartilhado de prioridade e fallback dos modelos de decisão (TypeSafe Jev, Google AI Studio, Liquid AI) persistido em `provider-settings.json` (`decisionPriority`) e usado por `systemone_decide` e demais ferramentas do toolkit. |
+| `components/subscriptions/lib/decision-service.js` | `DECISION_SERVICE`, `createDecisionService` | Serviço opcional `spigDecisionV1`, consultado por outros componentes com `ctx.get`: `live`, `first`, `decide`. Usa a cadeia da aba Decisions e some junto com Subscriptions. |
 | `components/subscriptions/lib/compaction-switch-wire.js` | `switchSummaryHint`, `markSwitchSummaryMessages`, `isSwitchSummaryMessages` | Marca (via `WeakSet`) o resumo de troca de modelo; compartilhado com o Compaction Selector. |
 | `components/subscriptions/lib/codex-budget-defaults.js` | `CODEX_CONTEXT_WINDOW` (400k), `CODEX_DEFAULT_MAX_TOKENS` (8 192) | Fallbacks de orçamento do Codex. |
 
@@ -253,7 +254,7 @@ Na aba Direct/Provider, a ordem salva por provedor é independente do login padr
 | `components/subscriptions/lib/tools/image-generate.js` | `imagesDirectory`, `sniffImageMediaType`, `buildImageGenerateBody/GrokBody`, `parseImageGenerateResponse`, `createImageGenerateTool` | Tool `image_generate`: Codex (`gpt-image-2`) com fallback Grok (`grok-imagine-image-2.0`). |
 | `components/subscriptions/lib/tools/video-generate.js` | `videosDirectory`, `videoStatusUrl`, `buildVideoGenerateBody`, `parseVideoStart/StatusResponse`, `createVideoGenerateTool` | Tool `video_generate`: Grok, submit → poll (3 s / 10 min) → MP4. |
 | `components/subscriptions/lib/tools/x-search.js` | `X_SEARCH_URL/MODEL`, `buildXSearchRequest`, `parseXSearchResponse`, `createXSearchTool` | Tool `x_search` via Responses da xAI. |
-| `components/subscriptions/lib/tools/systemone.js` | `buildSystemOneRequest`, `parseSystemOneResponse`, `createSystemOneTool` | Tool `systemone_decide` (noul/choice/score/box) via TypeSafe Jev, Google AI Studio (`gemini-decision-2`) ou Liquid AI d1. |
+| `components/subscriptions/lib/tools/systemone.js` | `buildSystemOneRequest`, `parseSystemOneResponse`, `createDecisionRunner`, `createSystemOneTool` | Tool `systemone_decide` (noul/choice/score/box) via TypeSafe Jev, Google AI Studio (`gemini-decision-2`) ou Liquid AI d1. Recusa antes da rede o que o provedor não lê, valida as respostas e só troca de provedor quando a falha não é do conteúdo. |
 
 ### 3.8 Client (Settings/aba Subscriptions) — `components/subscriptions/lib/`
 

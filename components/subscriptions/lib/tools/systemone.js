@@ -14,6 +14,16 @@ import { resolveDecisionPriority } from '../decision-priority.js';
 
 const VALID_PROVIDERS = new Set(['typesafe', 'aistudio', 'liquid']);
 const VALID_QUESTION_TYPES = new Set(['noul', 'choice', 'score', 'box']);
+const PROVIDER_LABELS = { typesafe: 'TypeSafe Jev', aistudio: 'Google AI Studio', liquid: 'Liquid AI' };
+/** What each API reads. Anything else would be dropped without a word. */
+const CAPABILITIES = {
+  typesafe: new Set(['assets', 'box']),
+  aistudio: new Set(['images']),
+  liquid: new Set(['images', 'box']),
+};
+const IMAGE_RE = /^(?:data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=\s]+|https?:\/\/\S+)$/iu;
+const ATTEMPT_TIMEOUT_MS = 20_000;
+const TOTAL_TIMEOUT_MS = 45_000;
 
 function isRecord(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -46,21 +56,20 @@ export function buildSystemOneRequest(args) {
   const model = typeof args.model === 'string' && args.model.trim().length > 0 ? args.model.trim() : undefined;
   const longContext = args.long_context === true;
   const assets = isRecord(args.assets) && Object.keys(args.assets).length > 0 ? args.assets : undefined;
-  const images = Array.isArray(args.images) && args.images.length > 0 ? args.images.filter(v => typeof v === 'string' && v.length > 0) : undefined;
+  const images = Array.isArray(args.images) && args.images.length > 0 ? args.images : undefined;
+  const badImage = images?.findIndex(v => typeof v !== 'string' || !IMAGE_RE.test(v.trim())) ?? -1;
+  if (badImage >= 0) {
+    throw new Error(`systemone_decide: images[${badImage}] must be a base64 image data URL or an http(s) URL, not a file path`);
+  }
   return { provider, model, state: args.state, questions: args.questions, longContext, assets, images };
 }
 
 export function parseSystemOneResponse(provider, payload, fallbackModel = '') {
   const body = isRecord(payload) ? payload : {};
-  let usage = { input_tokens: 0, output_tokens: 0 };
-  if (isRecord(body.usage)) {
-    usage = { ...body.usage };
-    if (typeof usage.input_tokens !== 'number' && typeof usage.total_input_tokens === 'number') {
-      usage.input_tokens = usage.total_input_tokens;
-    }
-    if (typeof usage.output_tokens !== 'number') {
-      usage.output_tokens = typeof usage.total_output_tokens === 'number' ? usage.total_output_tokens : 0;
-    }
+  // An API that reports nothing did not necessarily charge nothing.
+  const usage = isRecord(body.usage) ? { ...body.usage } : { reported: false };
+  for (const [key, total] of [['input_tokens', 'total_input_tokens'], ['output_tokens', 'total_output_tokens']]) {
+    if (typeof usage[key] !== 'number' && typeof usage[total] === 'number') usage[key] = usage[total];
   }
   return {
     provider,
@@ -70,6 +79,48 @@ export function parseSystemOneResponse(provider, payload, fallbackModel = '') {
   };
 }
 
+const probability = value => typeof value === 'number' && value >= 0 && value <= 1;
+
+/** Why an answer cannot be used, or undefined when it can. */
+function answerProblem(question, answer) {
+  if (!isRecord(answer)) return 'missing';
+  if (answer.type !== undefined && answer.type !== question.type) return `answered as ${JSON.stringify(answer.type)}`;
+  if (question.type === 'noul' && !probability(answer.noul)) return 'without a probability';
+  if (question.type === 'choice' && !(typeof answer.choice === 'string' && Object.hasOwn(question.criteria, answer.choice))) return 'outside the given options';
+  if (question.type === 'score' && !(Number.isFinite(answer.score) && answer.score >= 0 && answer.score <= question.criteria.length)) return 'outside the scale';
+  return undefined;
+}
+
+/** A 200 without usable answers is a provider failure, never a negative answer. */
+function assertAnswered(questions, answers, label) {
+  const problems = Object.entries(questions).flatMap(([name, question]) => {
+    const problem = answerProblem(question, answers[name]);
+    return problem === undefined ? [] : [`${JSON.stringify(name)} ${problem}`];
+  });
+  if (problems.length > 0) throw new Error(`${label} returned an unusable answer: ${problems.join(', ')}`);
+}
+
+/**
+ * Whether the provider refused this content. Another provider would refuse it
+ * too, and sending it there only spreads the data. Google answers 400 for an
+ * invalid key, which says nothing about the content.
+ */
+function isInputError(error) {
+  if (![400, 413, 422].includes(error?.failure?.status)) return false;
+  return !/api[ _-]?key/iu.test(error.message ?? '');
+}
+
+/** Input kinds of a request that not every provider reads. */
+function requiredCapabilities(req) {
+  return [
+    ...(req.images ? ['images'] : []),
+    ...(req.assets ? ['assets'] : []),
+    ...(Object.values(req.questions).some(q => q.type === 'box') ? ['box'] : []),
+  ];
+}
+
+const missingCapabilities = (id, needed) => needed.filter(kind => !CAPABILITIES[id].has(kind));
+
 function inferProviderFromModel(model) {
   if (typeof model !== 'string') return undefined;
   if (/^jev(?:[-:]|$)/iu.test(model)) return 'typesafe';
@@ -78,8 +129,10 @@ function inferProviderFromModel(model) {
   return undefined;
 }
 
-async function resolveCandidates({ requested, model, typesafeTokens, aistudioTokens, liquidTokens, providerEnabled, decisionPriority }) {
-  const isAllowed = (id) => providerEnabled === undefined || providerEnabled(id) !== false;
+async function resolveCandidates({ requested, model, needed = [], createdAt, typesafeTokens, aistudioTokens, liquidTokens, providerEnabled, decisionPriority }) {
+  // Allowed when the session started and still allowed now, so a revocation applies at once.
+  const isAllowed = (id) => providerEnabled === undefined
+    || (providerEnabled(id) !== false && (createdAt === undefined || providerEnabled(id, createdAt) !== false));
   const tokensByProvider = { typesafe: typesafeTokens, aistudio: aistudioTokens, liquid: liquidTokens };
   const defaultModelFor = (id) => (
     id === 'typesafe' ? TYPESAFE_DEFAULT_MODEL
@@ -91,6 +144,10 @@ async function resolveCandidates({ requested, model, typesafeTokens, aistudioTok
   const inferred = inferProviderFromModel(model);
   const target = requested ?? inferred;
   if (target !== undefined) {
+    const missing = missingCapabilities(target, needed);
+    if (missing.length > 0) {
+      throw new Error(`systemone_decide: ${PROVIDER_LABELS[target]} does not support ${missing.join(' or ')}; nothing was sent`);
+    }
     if (isAllowed(target)) {
       const tokens = tokensByProvider[target];
       if (tokens) {
@@ -110,7 +167,11 @@ async function resolveCandidates({ requested, model, typesafeTokens, aistudioTok
     const accounts = await tokens.list();
     if (accounts.length > 0) available.add(id);
   }
-  const ordered = resolveDecisionPriority(saved, available);
+  const configured = resolveDecisionPriority(saved, available);
+  const ordered = configured.filter(entry => missingCapabilities(entry.provider, needed).length === 0);
+  if (configured.length > 0 && ordered.length === 0) {
+    throw new Error(`systemone_decide: no configured decision provider supports ${needed.join(' with ')}; nothing was sent`);
+  }
   if (ordered.length > 0) {
     return ordered.map(entry => ({
       id: entry.provider,
@@ -121,8 +182,72 @@ async function resolveCandidates({ requested, model, typesafeTokens, aistudioTok
   throw new Error('systemone_decide: no TypeSafe Jev, Google AI Studio, or Liquid AI account configured (add an API key in Settings → Subscriptions → Decisions)');
 }
 
-export function createSystemOneTool(options) {
+/** One attempt against one provider. Throws unless every question has a usable answer. */
+async function decideWith({ id, tokens, model }, req, fetchFn, signal) {
+  const { accessToken: apiKey } = await tokens.session();
+  let response;
+  if (id === 'aistudio') {
+    const body = { model, input: buildAiStudioDecisionInput(req.state, req.images), questions: req.questions };
+    response = await callAiStudioDecision({ apiKey, body, fetchFn, signal });
+  } else if (id === 'typesafe') {
+    const body = { model, state: req.state, questions: req.questions, ...(req.assets ? { assets: req.assets } : {}) };
+    response = await callTypeSafeSystemOne({ apiKey, body, longContext: req.longContext, fetchFn, signal });
+  } else {
+    const body = { model, state: req.state, questions: req.questions, ...(req.images ? { images: req.images } : {}) };
+    response = await callLiquidSystemOne({ apiKey, body, fetchFn, signal });
+  }
+  if (!response.ok) throw await httpLlmError(response, PROVIDER_LABELS[id]);
+  const result = parseSystemOneResponse(id, await response.json(), model);
+  assertAnswered(req.questions, result.answers, PROVIDER_LABELS[id]);
+  return result;
+}
+
+/**
+ * The decision chain set in Settings → Subscriptions → Decisions, shared by the
+ * tool and by the `spigDecisionV1` service.
+ *
+ * A provider the caller names is the only one tried. Otherwise the next one is
+ * tried after a failure, except when the content itself was refused.
+ */
+export function createDecisionRunner(options) {
   const fetchFn = options.fetchFn ?? proxiedFetch;
+  const attemptTimeoutMs = options.attemptTimeoutMs ?? ATTEMPT_TIMEOUT_MS;
+  const candidatesFor = (req, createdAt) => resolveCandidates({
+    requested: req.provider, model: req.model, needed: requiredCapabilities(req), createdAt,
+    typesafeTokens: options.typesafeTokens, aistudioTokens: options.aistudioTokens, liquidTokens: options.liquidTokens,
+    providerEnabled: options.providerEnabled, decisionPriority: options.decisionPriority,
+  });
+  return {
+    /** The provider and model that would answer first, or undefined for none. */
+    async first() {
+      try {
+        const [{ id, model }] = await candidatesFor({ questions: {} });
+        return { provider: id, model };
+      } catch { return undefined; }
+    },
+    async decide(args, { signal, createdAt, timeoutMs = TOTAL_TIMEOUT_MS } = {}) {
+      const req = buildSystemOneRequest(args);
+      const candidates = await candidatesFor(req, createdAt);
+      const deadline = AbortSignal.timeout(timeoutMs);
+      const failures = [];
+      for (const [i, candidate] of candidates.entries()) {
+        const signals = [deadline, AbortSignal.timeout(attemptTimeoutMs), ...(signal ? [signal] : [])];
+        try {
+          return await decideWith(candidate, req, fetchFn, AbortSignal.any(signals));
+        } catch (error) {
+          signal?.throwIfAborted();
+          const last = i === candidates.length - 1 || deadline.aborted || isInputError(error);
+          if (last && failures.length === 0) throw error;
+          failures.push(`${candidate.id} (${candidate.model}): ${error instanceof Error ? error.message : String(error)}`);
+          if (last) throw new Error(`systemone_decide: all attempted decision providers failed — ${failures.join('; ')}`, { cause: error });
+        }
+      }
+    },
+  };
+}
+
+export function createSystemOneTool(options) {
+  const runner = options.runner ?? createDecisionRunner(options);
   return defineTool({
     name: 'systemone_decide',
     description: 'Run fast, calibrated System One structured decisions (yes/no noul, choice, score, or bounding box) via TypeSafe Jev, Google AI Studio (gemini-decision-2), or Liquid AI d1.',
@@ -148,12 +273,12 @@ export function createSystemOneTool(options) {
       },
       assets: {
         type: 'json',
-        description: 'Optional TypeSafe image assets keyed by placeholder name.',
+        description: 'Optional image assets keyed by placeholder name. TypeSafe only.',
       },
       images: {
         type: 'array',
         items: { type: 'string' },
-        description: 'Optional image data URLs (base64) for Liquid AI or Google AI Studio Decisions.',
+        description: 'Optional image data URLs (base64), not file paths. Google AI Studio and Liquid AI only.',
       },
       long_context: {
         type: 'boolean',
@@ -186,60 +311,6 @@ export function createSystemOneTool(options) {
         kind: 'other',
       };
     },
-    async execute(args, exec) {
-      const req = buildSystemOneRequest(args);
-      const candidates = await resolveCandidates({
-        requested: req.provider,
-        model: req.model,
-        typesafeTokens: options.typesafeTokens,
-        aistudioTokens: options.aistudioTokens,
-        liquidTokens: options.liquidTokens,
-        providerEnabled: options.providerEnabled,
-        decisionPriority: options.decisionPriority,
-      });
-      const failures = [];
-      for (let i = 0; i < candidates.length; i++) {
-        const chosen = candidates[i];
-        const model = chosen.model;
-        try {
-          const session = await chosen.tokens.session();
-          if (chosen.id === 'aistudio') {
-            const body = {
-              model,
-              input: buildAiStudioDecisionInput(req.state, req.images),
-              questions: req.questions,
-            };
-            const response = await callAiStudioDecision({ apiKey: session.accessToken, body, fetchFn, signal: exec.signal });
-            if (!response.ok) {
-              throw await httpLlmError(response, 'Google AI Studio');
-            }
-            return parseSystemOneResponse('aistudio', await response.json(), model);
-          }
-          const body = {
-            model,
-            state: req.state,
-            questions: req.questions,
-            ...(chosen.id === 'typesafe' && req.assets ? { assets: req.assets } : {}),
-            ...(chosen.id === 'liquid' && req.images ? { images: req.images } : {}),
-          };
-          const response = chosen.id === 'typesafe'
-            ? await callTypeSafeSystemOne({ apiKey: session.accessToken, body, longContext: req.longContext, fetchFn, signal: exec.signal })
-            : await callLiquidSystemOne({ apiKey: session.accessToken, body, fetchFn, signal: exec.signal });
-          if (!response.ok) {
-            throw await httpLlmError(response, chosen.id === 'typesafe' ? 'TypeSafe Jev' : 'Liquid AI');
-          }
-          return parseSystemOneResponse(chosen.id, await response.json(), model);
-        } catch (error) {
-          if (exec?.signal?.aborted || i === candidates.length - 1) {
-            if (failures.length === 0) throw error;
-            const lastMessage = error instanceof Error ? error.message : String(error);
-            failures.push(`${chosen.id} (${model}): ${lastMessage}`);
-            throw new Error(`systemone_decide: all configured decision providers failed — ${failures.join('; ')}`, { cause: error });
-          }
-          const message = error instanceof Error ? error.message : String(error);
-          failures.push(`${chosen.id} (${model}): ${message}`);
-        }
-      }
-    },
+    execute: (args, exec) => runner.decide(args, { signal: exec?.signal, createdAt: exec?.agent?.session?.header?.createdAt }),
   });
 }

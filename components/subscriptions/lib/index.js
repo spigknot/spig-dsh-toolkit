@@ -16,7 +16,8 @@ import { OPENCODE_DISPLAY_NAME, OPENCODE_PREEMPT_MS, createOpenCodeAdapterClass,
 import { TYPESAFE_DISPLAY_NAME, TYPESAFE_PREEMPT_MS, createTypeSafeApiKeySession, createTypeSafeCatalogAdapterClass, fetchTypeSafeUsage, isTypeSafePermanentAuthError, refreshTypeSafe } from "./typesafe-provider.js";
 import { AISTUDIO_DISPLAY_NAME, AISTUDIO_PREEMPT_MS, createAiStudioAdapterClass, createAiStudioApiKeySession, fetchAiStudioUsage, isAiStudioPermanentAuthError, refreshAiStudio } from "./aistudio-provider.js";
 import { LIQUID_DISPLAY_NAME, LIQUID_PREEMPT_MS, createLiquidAdapterClass, createLiquidApiKeySession, fetchLiquidUsage, isLiquidPermanentAuthError, refreshLiquid } from "./liquid-provider.js";
-import { createSystemOneTool } from "./tools/systemone.js";
+import { createDecisionRunner, createSystemOneTool } from "./tools/systemone.js";
+import { DECISION_SERVICE, createDecisionService } from "./decision-service.js";
 import { DECISION_PROVIDER_IDS, mergeDecisionPriorityUpdate, resolveDecisionPriority, validateDecisionPriority } from "./decision-priority.js";
 import z from "@deepseek-ai/schemastery";
 import * as llm from "@deepseek-ai/dsh-llm";
@@ -15641,6 +15642,18 @@ function apply(ctx, config) {
 			}));
 		});
 	}
+	const decisionRunner = typesafeTokens === void 0 && aistudioTokens === void 0 && liquidTokens === void 0 ? void 0 : createDecisionRunner({
+		...typesafeTokens === void 0 ? {} : { typesafeTokens },
+		...aistudioTokens === void 0 ? {} : { aistudioTokens },
+		...liquidTokens === void 0 ? {} : { liquidTokens },
+		providerEnabled: (provider, createdAt) => preferences.toolEnabled(provider, "systemone_decide", createdAt),
+		decisionPriority: () => preferences.decisionPriority()
+	});
+	if (decisionRunner !== void 0) {
+		const decisions = createDecisionService(decisionRunner);
+		ctx.reflect.provide(DECISION_SERVICE, decisions.service);
+		ctx.effect(() => () => decisions.close(), "dsh-plugin-subscriptions: decision service");
+	}
 	ctx.inject(["tools"], (toolsCtx) => {
 		const registeredNames = /* @__PURE__ */ new Map();
 		if (grokTokens !== void 0) for (const definition of [createXSearchTool({ tokens: grokTokens }), createVideoGenerateTool({ tokens: grokTokens })]) {
@@ -15658,14 +15671,8 @@ function apply(ctx, config) {
 			}));
 			if (result !== void 0) registeredNames.set("image_generate", result.name);
 		}
-		if (typesafeTokens !== void 0 || aistudioTokens !== void 0 || liquidTokens !== void 0) {
-			const result = registerWithAlias(toolsCtx.tools, createSystemOneTool({
-				...typesafeTokens === void 0 ? {} : { typesafeTokens },
-				...aistudioTokens === void 0 ? {} : { aistudioTokens },
-				...liquidTokens === void 0 ? {} : { liquidTokens },
-				providerEnabled: (provider, createdAt) => preferences.toolEnabled(provider, "systemone_decide", createdAt),
-				decisionPriority: () => preferences.decisionPriority()
-			}));
+		if (decisionRunner !== void 0) {
+			const result = registerWithAlias(toolsCtx.tools, createSystemOneTool({ runner: decisionRunner }));
 			if (result !== void 0) registeredNames.set("systemone_decide", result.name);
 		}
 		toolsCtx.on("agent/created", ({ agent: agent$1 }) => {
