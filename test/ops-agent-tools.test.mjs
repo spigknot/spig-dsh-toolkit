@@ -230,6 +230,13 @@ test('batch-search: git queries never print restricted files', (t) => {
 		assert.doesNotMatch(out, /TOKEN=/, pattern);
 		assert.match(out, /\[patch of a restricted file omitted\]/, pattern);
 	}
+	const blob = (path) => git('rev-parse', `HEAD:${path}`).toString().trim();
+	for (const pattern of ['show :0:.env', 'show ":0:.env"', `show ${blob('.env')}`, `show ${blob('.env').slice(0, 10)}^{blob}`, `diff ${blob('.env')} ${blob('app.js')}`, `diff ${blob('.env')}..${blob('app.js')}`])
+		assert.match(ask(pattern), /\[rejected: /, pattern);
+	for (const pattern of ['diff --color=always', 'log -p --color', 'log -p --graph --color=always', 'diff --color-words', 'diff --word-diff=color', 'diff --line-prefix=ZZ', 'log -p --line-pref=diff', 'diff --src-prefix=x --dst-prefix=y', 'diff --color=always -- .env'])
+		assert.doesNotMatch(ask(pattern), /TOKEN|three/, pattern);
+	for (const pattern of ['diff --outp=leak.txt', 'diff --ext-d', 'log -p --textc', 'diff --no-ind a b']) assert.match(ask(pattern), /\[rejected: forbidden git flag\]/, pattern);
+	assert.match(ask('diff --text HEAD~1 HEAD -- app.js'), /two-public/);
 	const log = ask('log -p');
 	assert.ok(['set one', 'set two', 'one-public', 'two-public'].every((text) => log.includes(text)), 'the rest of the history stays');
 	assert.match(ask('show HEAD:app.js'), /two-public/);

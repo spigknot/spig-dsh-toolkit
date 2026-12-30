@@ -8,6 +8,7 @@ import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { isSensitivePath, resolveInsideCwd } from './error-hydrate.js';
 import { globMatcher } from './glob.js';
+import { stripAnsi } from './output-filter.js';
 import { getFileOutline } from './outliners.js';
 import { computeWaterFillBudgets } from './output-filter.js';
 
@@ -25,8 +26,15 @@ const GIT_READONLY_SUBCOMMANDS = new Set(['status', 'log', 'diff', 'branch', 'sh
 const PATCH_SUBCOMMANDS = new Set(['diff', 'log', 'show']);
 /** An empty `diff.external` would make every diff fail instead. */
 const NO_EXTERNAL_DIFF = ['--no-ext-diff', '--no-textconv'];
-const GIT_FORBIDDEN_LONG_FLAG_RE = /^--(?:output|exec|ext-diff|textconv|no-index|git-dir|work-tree|namespace|super-prefix|config|config-env|upload-pack|receive-pack|edit|editor|write|prune|gc|repack|fsck|force|delete|move|copy|set-upstream-to|unset-upstream|edit-description|track|no-track|create-reflog)(?:=|$)/iu;
+const GIT_FORBIDDEN_LONG_FLAGS = 'output|exec|ext-diff|textconv|no-index|git-dir|work-tree|namespace|super-prefix|config|config-env|upload-pack|receive-pack|edit|editor|write|prune|gc|repack|fsck|force|delete|move|copy|set-upstream-to|unset-upstream|edit-description|track|no-track|create-reflog'.split('|');
 const GIT_FORBIDDEN_SHORT_FLAG_RE = /^-(?:[oO]|c|x)(?:$|=|.+)/u;
+/** Git also accepts the start of a long option, so "--outp=x" writes a file like "--output=x". */
+function isForbiddenLongFlag(token) {
+	const name = /^--([^=]+)/u.exec(token)?.[1].toLowerCase();
+	return name !== undefined && name !== 'text' && GIT_FORBIDDEN_LONG_FLAGS.some((flag) => flag === name || (name.length > 2 && flag.startsWith(name)));
+}
+/** The last option wins, so patches always have the headers `hideRestrictedPatches` looks for. */
+const PLAIN_PATCH = ['--no-color', '--line-prefix=', '--src-prefix=a/', '--dst-prefix=b/'];
 const GIT_BRANCH_ALLOWED_FLAGS = new Set([
 	'-a', '--all', '-r', '--remotes', '-v', '-vv', '--verbose',
 	'-l', '--list', '--show-current', '--merged', '--no-merged',
@@ -298,11 +306,11 @@ function runGitQuery(rootDir, q) {
 	}
 	const args = tokens.slice(1);
 	for (const tok of args) {
-		if (GIT_FORBIDDEN_LONG_FLAG_RE.test(tok) || GIT_FORBIDDEN_SHORT_FLAG_RE.test(tok)) {
+		if (isForbiddenLongFlag(tok) || GIT_FORBIDDEN_SHORT_FLAG_RE.test(tok)) {
 			return '[rejected: forbidden git flag]';
 		}
 		// "show HEAD:.env" prints the file itself.
-		if (tok.includes(':') && isSensitivePath(tok.slice(tok.indexOf(':') + 1))) return '[rejected: restricted file]';
+		if (tok.split(':').slice(1).some((path) => isSensitivePath(path.replace(/["']/gu, '')))) return '[rejected: restricted file]';
 	}
 	if (sub === 'branch') {
 		let hasListTrigger = false;
@@ -323,12 +331,23 @@ function runGitQuery(rootDir, q) {
 			return '[rejected: git branch only allows read-only listing]';
 		}
 	}
+	const git = (...argv) => execFileSync(
+		'git',
+		['-c', 'core.fsmonitor=false', '-c', 'gpg.program=false', ...argv],
+		{ cwd: rootDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000, maxBuffer: 512 * 1024, env: { ...process.env, GIT_CONFIG_COUNT: '0', GIT_OPTIONAL_LOCKS: '0' } },
+	);
+	const isBlob = (name) => {
+		try { return git('cat-file', '-t', `${name}^{}`).trim() === 'blob'; } catch { return false; }
+	};
+	const patches = PATCH_SUBCOMMANDS.has(sub);
+	const end = args.includes('--') ? args.indexOf('--') : args.length;
+	// The hash of a file says nothing about which file it is.
+	const names = args.slice(0, end).filter((tok) => !tok.startsWith('-') && !tok.includes(':')).flatMap((tok) => tok.split(/\.{2,3}/u));
+	if (patches && names.some((name) => name && isBlob(name))) return '[rejected: name the file as <commit>:<path>]';
 	try {
-		const out = execFileSync(
-			'git',
-			['-c', 'core.fsmonitor=false', '-c', 'gpg.program=false', sub, ...(PATCH_SUBCOMMANDS.has(sub) ? NO_EXTERNAL_DIFF : []), ...args],
-			{ cwd: rootDir, encoding: 'utf8', timeout: 5000, maxBuffer: 512 * 1024, env: { ...process.env, GIT_CONFIG_COUNT: '0', GIT_OPTIONAL_LOCKS: '0' } },
-		);
+		const out = patches
+			? stripAnsi(git(sub, ...NO_EXTERNAL_DIFF, ...args.slice(0, end), ...PLAIN_PATCH, ...args.slice(end)))
+			: git(sub, ...args);
 		return hideRestrictedPatches(out).trim() || '(clean / empty output)';
 	} catch (err) {
 		return `[git error: ${err.message?.split('\n')[0] ?? 'failed'}]`;
