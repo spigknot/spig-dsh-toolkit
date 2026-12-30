@@ -86,6 +86,9 @@ test('a 200 without a usable answer is a failure, not a negative answer', async 
     [{ ...answers, s: { type: 'noul', noul: 1 } }, /"s" answered as "noul"/],
   ]) await assert.rejects(decide({ answers: bad }), message);
   assert.deepEqual((await decide({ answers })).usage, { reported: false }, 'unknown usage is not zero');
+  const box = (answer) => lab(() => json({ answers: { b: answer } })).runner.decide({ state: 's', questions: { b: { type: 'box', instructions: '?' } } });
+  await assert.rejects(box({ type: 'box', confidence: 0.9 }), /"b" without a box/);
+  assert.ok((await box({ type: 'box', box: [0, 0, 1, 1] })).answers.b);
 });
 
 test('a silent provider gives way to the next, and the whole chain has a deadline', async () => {
@@ -104,6 +107,14 @@ test('a silent provider gives way to the next, and the whole chain has a deadlin
   const cancelled = lab((_, __, signal) => { cancel.abort(new Error('user stopped')); return hang(signal); });
   await assert.rejects(cancelled.runner.decide(ask, { signal: cancel.signal }), /user stopped/);
   assert.equal(cancelled.sent.length, 1);
+
+  const deaf = new AbortController();
+  const ignores = lab(async () => { deaf.abort(new Error('user stopped')); return json(good); });
+  await assert.rejects(ignores.runner.decide(ask, { signal: deaf.signal }), /user stopped/, 'an answer after the cancellation is not used');
+  const never = { list: () => new Promise(() => {}), session: () => new Promise(() => {}) };
+  const alive = setInterval(() => {}, 5);
+  await assert.rejects(createDecisionRunner({ liquidTokens: never }).decide(ask, { timeoutMs: 30 }), { name: 'TimeoutError' }, 'reading the accounts counts too');
+  clearInterval(alive);
 });
 
 test('a provider answers only if allowed when the session started and still allowed now', async () => {
@@ -117,6 +128,11 @@ test('a provider answers only if allowed when the session started and still allo
   assert.equal(await run((id, at) => !(id === 'typesafe' && at === undefined)), 'aistudio', 'revoked since');
   assert.equal(await run((id, at) => !(id === 'typesafe' && at === START)), 'aistudio', 'not allowed at the start');
   assert.equal(await run(() => true), 'typesafe');
+
+  let allowed = true;
+  const revoked = lab(() => { allowed = false; return json({ error: 'x' }, 503); }, { providerEnabled: () => allowed });
+  await assert.rejects(revoked.runner.decide(ask), /aistudio .*turned off meanwhile/);
+  assert.deepEqual(revoked.tried(), ['typesafe'], 'a revocation during the chain stops the next provider');
 });
 
 test('the service follows its owner and says who would answer', async () => {

@@ -88,6 +88,7 @@ function answerProblem(question, answer) {
   if (question.type === 'noul' && !probability(answer.noul)) return 'without a probability';
   if (question.type === 'choice' && !(typeof answer.choice === 'string' && Object.hasOwn(question.criteria, answer.choice))) return 'outside the given options';
   if (question.type === 'score' && !(Number.isFinite(answer.score) && answer.score >= 0 && answer.score <= question.criteria.length)) return 'outside the scale';
+  if (question.type === 'box' && !Object.keys(answer).some(key => key !== 'type' && key !== 'confidence')) return 'without a box';
   return undefined;
 }
 
@@ -129,10 +130,7 @@ function inferProviderFromModel(model) {
   return undefined;
 }
 
-async function resolveCandidates({ requested, model, needed = [], createdAt, typesafeTokens, aistudioTokens, liquidTokens, providerEnabled, decisionPriority }) {
-  // Allowed when the session started and still allowed now, so a revocation applies at once.
-  const isAllowed = (id) => providerEnabled === undefined
-    || (providerEnabled(id) !== false && (createdAt === undefined || providerEnabled(id, createdAt) !== false));
+async function resolveCandidates({ requested, model, needed = [], isAllowed, typesafeTokens, aistudioTokens, liquidTokens, decisionPriority }) {
   const tokensByProvider = { typesafe: typesafeTokens, aistudio: aistudioTokens, liquid: liquidTokens };
   const defaultModelFor = (id) => (
     id === 'typesafe' ? TYPESAFE_DEFAULT_MODEL
@@ -182,6 +180,16 @@ async function resolveCandidates({ requested, model, needed = [], createdAt, typ
   throw new Error('systemone_decide: no TypeSafe Jev, Google AI Studio, or Liquid AI account configured (add an API key in Settings → Subscriptions → Decisions)');
 }
 
+/** Settles with `work`, or rejects as soon as `signal` aborts, even if the work ignores it. */
+function untilAborted(work, signal) {
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    if (signal.aborted) stop();
+    else signal.addEventListener('abort', stop, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+  });
+}
+
 /** One attempt against one provider. Throws unless every question has a usable answer. */
 async function decideWith({ id, tokens, model }, req, fetchFn, signal) {
   const { accessToken: apiKey } = await tokens.session();
@@ -212,28 +220,35 @@ async function decideWith({ id, tokens, model }, req, fetchFn, signal) {
 export function createDecisionRunner(options) {
   const fetchFn = options.fetchFn ?? proxiedFetch;
   const attemptTimeoutMs = options.attemptTimeoutMs ?? ATTEMPT_TIMEOUT_MS;
-  const candidatesFor = (req, createdAt) => resolveCandidates({
-    requested: req.provider, model: req.model, needed: requiredCapabilities(req), createdAt,
+  const { providerEnabled } = options;
+  // Allowed when the session started and still allowed now, so a revocation applies at once.
+  const allowedFor = (createdAt) => (id) => providerEnabled === undefined
+    || (providerEnabled(id) !== false && (createdAt === undefined || providerEnabled(id, createdAt) !== false));
+  const candidatesFor = (req, isAllowed) => resolveCandidates({
+    requested: req.provider, model: req.model, needed: requiredCapabilities(req), isAllowed,
     typesafeTokens: options.typesafeTokens, aistudioTokens: options.aistudioTokens, liquidTokens: options.liquidTokens,
-    providerEnabled: options.providerEnabled, decisionPriority: options.decisionPriority,
+    decisionPriority: options.decisionPriority,
   });
   return {
     /** The provider and model that would answer first, or undefined for none. */
     async first() {
       try {
-        const [{ id, model }] = await candidatesFor({ questions: {} });
+        const [{ id, model }] = await candidatesFor({ questions: {} }, allowedFor());
         return { provider: id, model };
       } catch { return undefined; }
     },
     async decide(args, { signal, createdAt, timeoutMs = TOTAL_TIMEOUT_MS } = {}) {
       const req = buildSystemOneRequest(args);
-      const candidates = await candidatesFor(req, createdAt);
+      const isAllowed = allowedFor(createdAt);
       const deadline = AbortSignal.timeout(timeoutMs);
+      const stop = signal ? AbortSignal.any([deadline, signal]) : deadline;
+      const candidates = await untilAborted(candidatesFor(req, isAllowed), stop);
       const failures = [];
       for (const [i, candidate] of candidates.entries()) {
-        const signals = [deadline, AbortSignal.timeout(attemptTimeoutMs), ...(signal ? [signal] : [])];
+        const attempt = AbortSignal.any([stop, AbortSignal.timeout(attemptTimeoutMs)]);
         try {
-          return await decideWith(candidate, req, fetchFn, AbortSignal.any(signals));
+          if (!isAllowed(candidate.id)) throw new Error('turned off meanwhile');
+          return await untilAborted(decideWith(candidate, req, fetchFn, attempt), attempt);
         } catch (error) {
           signal?.throwIfAborted();
           const last = i === candidates.length - 1 || deadline.aborted || isInputError(error);
