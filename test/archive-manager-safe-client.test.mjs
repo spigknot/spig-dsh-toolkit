@@ -348,3 +348,100 @@ test('Trash tab searches only Trash content, renders snippets, paginates, and cl
   assert.deepEqual(calls.filter(c => c.key === 'listTrash').at(-1).payload, {});
   assert.match(text(render()), /Trashed A/);
 });
+
+test('sessions filed inside a folder can be renamed in-place', async () => {
+  const { render, click, submit, get, calls } = await panel({
+    renameSession: (p) => ({ sessionId: p.sessionId, title: p.title, seq: 3 }),
+  });
+  await click('folders', 'tab');
+  await click('safe', 'folder');
+  await click('rename-session');
+  assert.equal(get('input', 'session-title').props.value, 'Keep me');
+  await submit('session-title', 'Keep me renamed');
+  assert.deepEqual(calls.find(c => c.key === 'renameSession')?.payload, { sessionId: 's1', title: 'Keep me renamed' });
+  assert.match(text(render()), /Keep me renamed/);
+  assert.doesNotMatch(text(render()), />Keep me</);
+});
+
+test('move-to-folder picker renders a collapsible folder tree instead of flattening subfolders', async () => {
+  const treeFolders = [
+    { id: 'work', name: 'Work', count: 2 },
+    { id: 'auth', name: 'Auth', parentId: 'work', count: 1 },
+    { id: 'oauth', name: 'OAuth', parentId: 'auth', count: 0 },
+    { id: 'billing', name: 'Billing', parentId: 'work', count: 0 },
+    { id: 'other', name: 'Other', count: 3 },
+  ];
+  const { render, click, get, calls } = await panel({
+    listFolders: () => ({ folders: [...treeFolders] }),
+  });
+  await click('move-to-folder');
+  // Root level only on open: Work and Other visible; nested subfolders collapsed:
+  assert.ok(get('picker-tree', 'root'));
+  assert.ok(get('folder', 'work'));
+  assert.ok(get('folder', 'other'));
+  assert.equal(find(render(), n => n.props['data-spig-archive-folder'] === 'auth').length, 0);
+  assert.equal(find(render(), n => n.props['data-spig-archive-folder'] === 'oauth').length, 0);
+  assert.equal(find(render(), n => n.props['data-spig-archive-folder'] === 'billing').length, 0);
+  assert.equal(get('tree-toggle', 'work').props['aria-expanded'], false);
+  assert.equal(find(render(), n => n.props['data-spig-archive-tree-toggle'] === 'other').length, 0);
+  // Expand Work -> shows direct children (Auth, Billing), grandchild OAuth still collapsed:
+  await click('work', 'tree-toggle');
+  assert.equal(get('tree-toggle', 'work').props['aria-expanded'], true);
+  assert.ok(get('folder', 'auth'));
+  assert.ok(get('folder', 'billing'));
+  assert.equal(find(render(), n => n.props['data-spig-archive-folder'] === 'oauth').length, 0);
+  // Expand Auth -> shows OAuth nested at depth 2:
+  await click('auth', 'tree-toggle');
+  assert.ok(get('folder', 'oauth'));
+  assert.equal(find(render(), n => n.props['data-spig-archive-tree-depth'] === 2).length, 1);
+  // Collapse Work -> hides nested descendants again:
+  await click('work', 'tree-toggle');
+  assert.equal(find(render(), n => n.props['data-spig-archive-folder'] === 'auth').length, 0);
+  assert.equal(find(render(), n => n.props['data-spig-archive-folder'] === 'oauth').length, 0);
+  // Re-expand Work (Auth stays remembered while open) and move into OAuth:
+  await click('work', 'tree-toggle');
+  await click('oauth', 'folder');
+  assert.deepEqual(calls.filter(c => c.key === 'moveToFolder').map(c => c.payload), [
+    { folderId: 'oauth', items: [{ sessionId: 's9', workspaceId: 'ws' }] },
+  ]);
+});
+
+test('move-to-folder tree keeps current parent expandable to reach subfolders and prunes empty current leaves', async () => {
+  const treeFolders = [
+    { id: 'work', name: 'Work', count: 1 },
+    { id: 'auth', name: 'Auth', parentId: 'work', count: 1 },
+    { id: 'other', name: 'Other', count: 0 },
+  ];
+  const workEntry = { entryId: 'ew', sessionId: 'sw', revision: 1, title: 'In Work', description: '', projectTitle: 'Alpha', savedAt: 1, folderId: 'work' };
+  const authEntry = { entryId: 'ea', sessionId: 'sa', revision: 2, title: 'In Auth', description: '', projectTitle: 'Alpha', savedAt: 2, folderId: 'auth' };
+  const { render, click, get, calls } = await panel({
+    listFolders: () => ({ folders: [...treeFolders] }),
+    listSafe: ({ folderId }) => ({ items: folderId === 'work' ? [workEntry] : folderId === 'auth' ? [authEntry] : [] }),
+  });
+  // Moving from Work (which has subfolder Auth): Work is a non-selectable expandable branch:
+  await click('folders', 'tab');
+  await click('work', 'folder');
+  await click('move-to-folder');
+  const dialog = () => find(render(), n => n.type === 'dialog')[0];
+  assert.equal(find(dialog(), n => n.props['data-spig-archive-folder'] === 'work').length, 0);
+  assert.ok(find(dialog(), n => n.props['data-spig-archive-tree-branch'] === 'work').length === 1);
+  assert.equal(find(dialog(), n => n.props['data-spig-archive-folder'] === 'auth').length, 0);
+  await click('work', 'tree-branch');
+  assert.equal(find(dialog(), n => n.props['data-spig-archive-folder'] === 'auth').length, 1);
+  find(dialog(), n => n.props['data-spig-archive-folder'] === 'auth')[0].props.onClick();
+  render(); await flush(); render(); await flush();
+  assert.deepEqual(calls.filter(c => c.key === 'moveToFolder').at(-1).payload, {
+    folderId: 'auth', items: [{ sessionId: 'sw', entryId: 'ew', revision: 1 }],
+  });
+  // Moving from leaf subfolder Auth (only child of Work): Auth is pruned and Work has no empty toggle:
+  await click('auth', 'folder');
+  await click('move-to-folder');
+  assert.equal(find(dialog(), n => n.props['data-spig-archive-folder'] === 'auth').length, 0);
+  assert.equal(find(dialog(), n => n.props['data-spig-archive-folder'] === 'work').length, 1);
+  assert.equal(find(dialog(), n => n.props['data-spig-archive-tree-toggle'] === 'work').length, 0);
+  find(dialog(), n => n.props['data-spig-archive-folder'] === 'work')[0].props.onClick();
+  render(); await flush(); render(); await flush();
+  assert.deepEqual(calls.filter(c => c.key === 'moveToFolder').at(-1).payload, {
+    folderId: 'work', items: [{ sessionId: 'sa', entryId: 'ea', revision: 2 }],
+  });
+});

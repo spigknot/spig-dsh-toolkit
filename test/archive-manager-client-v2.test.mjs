@@ -490,3 +490,69 @@ test('native All conversations and Archived only exclude Trash even with the Arc
   disposers.splice(0).reverse().forEach(fn => fn());
   assert.equal(entry.component, native);
 });
+
+test('renaming an archived session updates row and preview title, hides when unsupported, and preserves draft on error', async t => {
+  const calls = [];
+  let failWith = null;
+  const { render, unmount } = mountPanel(async (method, payload) => {
+    calls.push({ method, payload });
+    if (method === 'spig-archive.capabilities') return { canRenameSession: true };
+    if (method === 'spig-archive.projects') return { projects: [{ id: 'w1', title: 'Alpha', path: '/a', archivedCount: 1, unarchivedCount: 1 }] };
+    if (method === 'spig-archive.listArchived') return { items: [{ sessionId: 's1', workspaceId: 'w1', title: 'Old Title' }] };
+    if (method === 'spig-archive.listUnarchived') return { items: [{ sessionId: 'u1', workspaceId: 'w1', title: 'Active Title' }] };
+    if (method === 'spig-archive.preview') return { sessionId: 's1', messages: [{ seq: 1, role: 'user', text: 'hi' }] };
+    if (method === 'spig-archive.renameSession') {
+      if (failWith) throw failWith;
+      return { sessionId: payload.sessionId, title: payload.title.trim(), seq: 9 };
+    }
+    return {};
+  }, { get: () => undefined });
+  t.after(unmount);
+  render(); await flush(); render(); await flush();
+
+  // Open preview so we also verify preview title updates on rename
+  find(render(), n => n.type === 'button' && n.children.includes('Preview'))[0].props.onClick();
+  await flush(); render();
+
+  // Click Rename on archived row
+  const renameBtn = find(render(), n => n.props['data-spig-archive-action'] === 'rename-session')[0];
+  assert.ok(renameBtn, 'Rename button should appear on archived rows');
+  renameBtn.props.onClick();
+  let tree = render();
+  const input = () => find(tree, n => n.props['data-spig-archive-input'] === 'session-title')[0];
+  const form = () => find(tree, n => n.props['data-spig-archive-form'] === 'session-title')[0];
+  assert.equal(input().props.value, 'Old Title');
+
+  // Stale host 404 shows restart guidance and preserves draft
+  failWith = Object.assign(new Error('HTTP 404'), { status: 404 });
+  input().props.onChange({ target: { value: 'Renamed Draft' } });
+  tree = render();
+  form().props.onSubmit({ preventDefault() {} });
+  await flush(); tree = render();
+  assert.equal(input().props.value, 'Renamed Draft');
+  assert.ok(find(tree, n => n.props.role === 'alert' && /restart DeepSeek Harness/i.test(String(n.children[0]))).length);
+
+  // Retry succeeds and updates list + preview title
+  failWith = null;
+  form().props.onSubmit({ preventDefault() {} });
+  await flush(); tree = render();
+  assert.equal(find(tree, n => n.type === 'dialog').length, 0);
+  assert.deepEqual(calls.filter(c => c.method === 'spig-archive.renameSession').at(-1).payload, { sessionId: 's1', title: 'Renamed Draft' });
+  assert.ok(find(tree, n => n.type === 'strong' && n.children.includes('Renamed Draft')).length);
+  assert.ok(find(tree, n => n.type === 'strong' && String(n.children[0]).includes('Renamed Draft')).length);
+
+  // Unarchived tab must NOT show the archived-session rename button
+  find(tree, n => n.props['data-spig-archive-tab'] === 'unarchived')[0].props.onClick();
+  render(); await flush(); tree = render();
+  assert.equal(find(tree, n => n.props['data-spig-archive-action'] === 'rename-session').length, 0);
+
+  // Hidden when capabilities.canRenameSession is explicitly false
+  const unsupported = mountPanel(async (method) => {
+    if (method === 'spig-archive.capabilities') return { canRenameSession: false };
+    if (method === 'spig-archive.listArchived') return { items: [{ sessionId: 's1', workspaceId: 'w1', title: 'Locked' }] };
+    return {};
+  }, { get: () => undefined });
+  t.after(unsupported.unmount);
+  unsupported.render(); await flush(); unsupported.render(); await flush();
+  assert.equal(find(unsupported.render(), n => n.props['data-spig-archive-action'] === 'rename-session').length, 0);
+});

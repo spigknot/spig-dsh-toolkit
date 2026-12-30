@@ -23,6 +23,7 @@ export const ARCHIVE_METHODS = [
   'spig-archive.diagnoseCaches',
   'spig-archive.rebuildCaches',
   'spig-archive.moveSession',
+  'spig-archive.renameSession',
   'spig-archive.listTrash',
   'spig-archive.trash',
   'spig-archive.trashAll',
@@ -187,6 +188,13 @@ function validate(method, p) {
       if (!isNonEmptyString(p.sessionId)) return 'sessionId must be a non-empty string';
       if (!isNonEmptyString(p.targetWorkspaceId)) return 'targetWorkspaceId must be a non-empty string';
       return null;
+    case 'spig-archive.renameSession': {
+      if (!isNonEmptyString(p.sessionId)) return 'sessionId must be a non-empty string';
+      if (typeof p.title !== 'string') return 'title must be a string';
+      const trimmed = p.title.trim();
+      if (trimmed.length === 0 || trimmed.length > 200) return 'title must be a non-empty string up to 200 characters';
+      return null;
+    }
     case 'spig-archive.trash':
     case 'spig-archive.moveToSafe':
       if (!isNonEmptyString(p.sessionId)) return 'sessionId must be a non-empty string';
@@ -230,6 +238,7 @@ const HANDLER_KEY = {
   'spig-archive.diagnoseCaches': 'diagnoseCaches',
   'spig-archive.rebuildCaches': 'rebuildCaches',
   'spig-archive.moveSession': 'moveSession',
+  'spig-archive.renameSession': 'renameSession',
   'spig-archive.listTrash': 'listTrash',
   'spig-archive.trash': 'trash',
   'spig-archive.trashAll': 'trashAll',

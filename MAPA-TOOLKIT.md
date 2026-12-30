@@ -330,7 +330,7 @@ Provas: `test/subagent-addressed.test.mjs`, `test/subagent-addressed-dsh.test.mj
 
 ## 7. Archive Manager — `src/components/archive-manager/`
 
-`defaultEnabled:false`, `inject ['workspaceRegistry','sessionQuery','connection','loader']` (serviços internos opcionais via `ctx.get`: `sessionPersistence`, `sessionProjectionCache`, `sessions`, `agents`, `sessionController`, `workingDirectory`, `spillStore`). Lixeira com **deleção física real** (quando o host expõe `sessionPersistence.locate`) + **Safe** + Favoritos + Idle Cleanup + Quick Preview + Manutenção + Mover entre workspaces.
+`defaultEnabled:false`, `inject ['workspaceRegistry','sessionQuery','connection','loader']` (serviços internos opcionais via `ctx.get`: `sessionPersistence`, `sessionProjectionCache`, `sessions`, `agents`, `sessionController`, `sessionTitle`, `workingDirectory`, `spillStore`). Lixeira com **deleção física real** (quando o host expõe `sessionPersistence.locate`) + **Safe** + Favoritos + Idle Cleanup + Quick Preview + Manutenção + Mover entre workspaces + Renomear arquivadas.
 
 | Arquivo | Exports | Função |
 |---|---|---|
@@ -348,8 +348,8 @@ Provas: `test/subagent-addressed.test.mjs`, `test/subagent-addressed-dsh.test.mj
 | `src/components/archive-manager/session-lifecycle.js` | `migrationContext`, `migrationInProgressError`, `installSessionLifecycle`, `lifecycleFor`, `withReleasedSession` | Hooks reversíveis em `agents.create`/`resume` para soltar e reanexar sessões residentes ociosas durante migração. |
 | `src/components/archive-manager/session-move.js` | `scanFirstZstdFrame`, `rewriteSessionArtifactCwd`, `moveSessionToWorkspace` | Migração segura entre workspaces (reescreve 1º frame zstd ou 1ª linha JSONL com backup e rollback completo). |
 | `src/components/archive-manager/runtime.js` | `createArchiveManagerHost`, `installArchiveManager` | Compõe todos os módulos do Archive Manager com degradação graciosa e fila serial de operações em disco. |
-| `src/components/archive-manager/rpc.js` | `ARCHIVE_METHODS` (29), `registerArchiveManagerRpc` | 29 RPCs `spig-archive.*` (**todos** owner-only): catálogo, busca, preview, archive/unarchive, idle, favoritos, settings, explorer, órfãos, cache, move, trash/purge físico e Safe. |
-| `src/client/archive-manager-client.js` | `createArchiveManagerClient`, `ArchiveManagerPanel`, `createArchivedNavigator`, `setupSidebarTrash` | Abas Archived/Unarchived/Trash/Safe/Maintenance, toggle de entrada na Sidebar (`sidebar.panellist` + `main` largo), preview, filtros, favoritos, idle cleanup + undo, mover workspace e abrir arquivada mantendo arquivada. A lista e a busca de `sidebar.workspaces` excluem os IDs da Lixeira (`spig-archive.listTrash({ idsOnly: true })` → `sessionIds`), independentemente do atalho. Prova: `test/archive-manager-client-v2.test.mjs`. |
+| `src/components/archive-manager/rpc.js` | `ARCHIVE_METHODS` (36), `registerArchiveManagerRpc` | 36 RPCs `spig-archive.*` (**todos** owner-only): catálogo, busca, preview, archive/unarchive, idle, favoritos, settings, explorer, órfãos, cache, move, rename, trash/purge físico e Safe/pastas. |
+| `src/client/archive-manager-client.js` | `createArchiveManagerClient`, `ArchiveManagerPanel`, `createArchivedNavigator`, `setupSidebarTrash` | Abas Archived/Unarchived/Trash/Safe/Maintenance, toggle de entrada na Sidebar (`sidebar.panellist` + `main` largo), preview, filtros, favoritos, idle cleanup + undo, mover workspace, renomear sessões arquivadas (Arquivadas e Pastas) e abrir arquivada mantendo arquivada. A lista e a busca de `sidebar.workspaces` excluem os IDs da Lixeira (`spig-archive.listTrash({ idsOnly: true })` → `sessionIds`), independentemente do atalho. Prova: `test/archive-manager-client-v2.test.mjs`. |
 
 ## 8. General Configs — `src/components/general-configs/`
 

@@ -63,6 +63,7 @@ export function createArchiveManagerHost({
   sessionsService = null,
   agentsService = null,
   sessionController = null,
+  sessionTitle = null,
   workingDirectory = null,
   spillStore = null,
   emitRemoved = null,
@@ -237,6 +238,7 @@ export function createArchiveManagerHost({
       canCleanOrphans: orphanManager.supported && safeReadable() && trashReadable(),
       canRebuildCache: cacheRebuilder.supported,
       canMoveSession: Boolean(sessionPersistence && typeof sessionPersistence.locate === 'function') && trashReadable() && safeReadable(),
+      canRenameSession: Boolean(typeof sessionController?.rename === 'function' || typeof sessionTitle?.rename === 'function') && trashReadable(),
     };
   }
 
@@ -653,6 +655,74 @@ export function createArchiveManagerHost({
     });
   }
 
+  function renameSession({ sessionId, title } = {}) {
+    const trimmed = typeof title === 'string' ? title.trim() : '';
+    if (!trimmed || trimmed.length > 200) {
+      return Promise.reject(new TrashError('archive/bad-request', 'title must be a non-empty string up to 200 characters'));
+    }
+    return enqueueRegistryOp(async () => {
+      if (!trashReadable()) {
+        throw new TrashError('archive/in-trash', 'The trash cannot be read, so the session cannot be proven absent from it before renaming.');
+      }
+      if (trashStore.hiddenIds().has(sessionId)) {
+        throw new TrashError('archive/in-trash', 'Restore the session from the trash before renaming it.');
+      }
+      if (!catalog.isArchived(sessionId)) {
+        throw new TrashError('archive/not-archived', 'Only archived sessions can be renamed here.');
+      }
+      if (typeof sessionController?.rename === 'function') {
+        let renamed;
+        try {
+          renamed = await sessionController.rename({ sessionId, title: trimmed });
+        } catch (error) {
+          if (error instanceof TrashError) throw error;
+          const code = error?.code ?? error?.name;
+          if (code === 'SessionTitleInvalidError' || /invalid title|empty title/i.test(String(error?.message ?? ''))) {
+            throw new TrashError('archive/bad-request', error?.message || 'Invalid session title.');
+          }
+          if (code === 'SESSION_NOT_FOUND' || code === 'ENOENT' || /not found/i.test(String(error?.message ?? ''))) {
+            throw new TrashError('archive/not-found', error?.message || 'Session not found.');
+          }
+          throw new TrashError('archive/rename-failed', error?.message || 'Could not rename this session.');
+        }
+        const acceptedTitle = typeof renamed?.title === 'string' && renamed.title.length > 0 ? renamed.title : trimmed;
+        const live = sessionsService?.get?.(sessionId) ?? agentsService?.get?.(sessionId)?.session;
+        if (live) {
+          try { await sessionsService?.flush?.(live); } catch {}
+          try { await sessionProjectionCache?.write?.(live); } catch {}
+        }
+        return {
+          sessionId,
+          title: acceptedTitle,
+          ...(typeof renamed?.seq === 'number' ? { seq: renamed.seq } : {}),
+        };
+      }
+      if (typeof sessionTitle?.rename === 'function') {
+        const live = sessionsService?.get?.(sessionId) ?? agentsService?.get?.(sessionId)?.session;
+        if (!live) {
+          throw new TrashError('archive/unavailable', 'Session renaming for archived sessions requires sessionController.rename in this host.');
+        }
+        let snap;
+        try {
+          snap = sessionTitle.rename(live, trimmed);
+        } catch (error) {
+          if (error?.name === 'SessionTitleInvalidError') {
+            throw new TrashError('archive/bad-request', error.message || 'Invalid session title.');
+          }
+          throw new TrashError('archive/rename-failed', error?.message || 'Could not rename this session.');
+        }
+        try { await sessionsService?.flush?.(live); } catch {}
+        try { await sessionProjectionCache?.write?.(live); } catch {}
+        return {
+          sessionId,
+          title: snap?.title || trimmed,
+          ...(typeof snap?.eventSeq === 'number' ? { seq: snap.eventSeq } : {}),
+        };
+      }
+      throw new TrashError('archive/unavailable', 'Session renaming is not available in this host.');
+    });
+  }
+
   function unarchive({ sessionId }) {
     // Serialized with trash/Safe movements (ROUND2 race): without the queue,
     // an unarchive could pass its hidden checks, wait on the registry, and
@@ -803,9 +873,11 @@ export function createArchiveManagerHost({
   function folderToTrash(payload) {
     return enqueueRegistryOp(async () => {
       const entry = folderEntry(payload, true);
+      const liveTitles = await catalog.readTitles([entry.sessionId]).catch(() => new Map());
+      const freshTitle = liveTitles.get(entry.sessionId)?.title || entry.title;
       // Destination first. On interruption the folder retains ownership and
       // purge protection; retry reuses the existing Trash entry by session ID.
-      const trashed = await trashStore.trash(entry);
+      const trashed = await trashStore.trash(freshTitle === entry.title ? entry : { ...entry, title: freshTitle });
       try {
         await safeStore.restore(entry);
       } catch (error) {
@@ -861,6 +933,7 @@ export function createArchiveManagerHost({
     diagnoseCaches,
     rebuildCaches,
     moveSession,
+    renameSession,
     listTrash,
     trash,
     trashAll,
@@ -916,6 +989,7 @@ export async function installArchiveManager(ctx, overrides = {}) {
   const sessionsService = overrides.sessionsService ?? ctx.get?.('sessions') ?? null;
   const agentsService = overrides.agentsService ?? ctx.get?.('agents') ?? null;
   const sessionController = overrides.sessionController ?? ctx.get?.('sessionController') ?? null;
+  const sessionTitle = overrides.sessionTitle ?? ctx.get?.('sessionTitle') ?? null;
   const workingDirectory = overrides.workingDirectory ?? ctx.get?.('workingDirectory') ?? null;
   const spillStore = overrides.spillStore ?? ctx.get?.('spillStore') ?? null;
 
@@ -940,6 +1014,7 @@ export async function installArchiveManager(ctx, overrides = {}) {
     sessionsService,
     agentsService,
     sessionController,
+    sessionTitle,
     workingDirectory,
     spillStore,
     emitRemoved: (id) => ctx.emit?.('api-session/removed', id),

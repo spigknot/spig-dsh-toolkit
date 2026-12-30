@@ -23,6 +23,7 @@ export function adaptProjectionCache(cache, sessionData) {
     || typeof sessionData.open !== 'function') return cache;
   return {
     requireTable: () => cache.requireTable(),
+    write: (session) => cache.write(session),
     cachedSnapshot(header, keys) {
       const decoded = sessionData.getStatesFromCache(header, keys);
       return decoded && { asOfSeq: decoded.asOfSeq, values: decoded.states };

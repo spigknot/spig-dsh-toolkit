@@ -136,3 +136,123 @@ test('trashAll moves all archived sessions of the selected project to trash with
   const listB = await h.call('spig-archive.listArchived', { workspaceId: 'ws-b' });
   assert.equal(listB.value.items.length, 1);
 });
+
+test('renameSession enforces owner-only, validates input, renames archived and folder sessions, and rejects active or trashed sessions', async (t) => {
+  const guest = makeHarness(t, { owner: false });
+  await installArchiveManager(guest.ctx, { queryLib: guest.queryLib, trashPath: guest.trashPath });
+  const forbidden = await guest.call('spig-archive.renameSession', { sessionId: 's1', title: 'Nope' });
+  assert.equal(forbidden.ok, false);
+  assert.equal(forbidden.error.code, 'archive/forbidden');
+
+  const h = makeHarness(t);
+  const titles = new Map([['s1', 'Title s1'], ['s2', 'Title s2']]);
+  const renameCalls = [];
+  const flushed = [];
+  const cached = [];
+  const liveSession = { id: 's1' };
+  const sessionController = {
+    async rename({ sessionId, title }) {
+      renameCalls.push({ sessionId, title });
+      const normalized = title.replace(/\s+/g, ' ').trim();
+      titles.set(sessionId, normalized);
+      return { title: normalized, seq: 7 };
+    },
+  };
+  const sessionsService = {
+    get: (id) => (id === 's1' ? liveSession : undefined),
+    async flush(s) { flushed.push(s.id); },
+  };
+  const sessionProjectionCache = {
+    async write(s) { cached.push(s.id); },
+  };
+  const sessionQuery = {
+    ...h.ctx.get('sessionQuery'),
+    async readTitleSnapshots(ids) {
+      return ids.map((id) => ({ sessionId: id, status: 'fulfilled', value: { session: { id, createdAt: 1000 }, title: { title: titles.get(id) ?? ('Title ' + id), updatedAt: 1000 } } }));
+    },
+  };
+  await installArchiveManager(h.ctx, {
+    queryLib: h.queryLib,
+    trashPath: h.trashPath,
+    sessionQuery,
+    sessionController,
+    sessionsService,
+    sessionProjectionCache,
+  });
+
+  const caps = await h.call('spig-archive.capabilities');
+  assert.equal(caps.ok, true);
+  assert.equal(caps.value.canRenameSession, true);
+
+  // Validation guards
+  const blank = await h.call('spig-archive.renameSession', { sessionId: 's1', title: '   ' });
+  assert.equal(blank.ok, false);
+  assert.equal(blank.error.code, 'archive/bad-request');
+  const tooLong = await h.call('spig-archive.renameSession', { sessionId: 's1', title: 'x'.repeat(201) });
+  assert.equal(tooLong.ok, false);
+  assert.equal(tooLong.error.code, 'archive/bad-request');
+
+  // Refuses unarchived/active session
+  const activeRes = await h.call('spig-archive.renameSession', { sessionId: 's-active', title: 'New Name' });
+  assert.equal(activeRes.ok, false);
+  assert.equal(activeRes.error.code, 'archive/not-archived');
+
+  // Renames archived session, flushes + checkpoints cache, keeps archived
+  const renamed = await h.call('spig-archive.renameSession', { sessionId: 's1', title: '  Deploy   checklist  ' });
+  assert.equal(renamed.ok, true);
+  assert.deepEqual(renamed.value, { sessionId: 's1', title: 'Deploy checklist', seq: 7 });
+  assert.deepEqual(renameCalls, [{ sessionId: 's1', title: 'Deploy   checklist' }]);
+  assert.deepEqual(flushed, ['s1']);
+  assert.deepEqual(cached, ['s1']);
+  assert.equal(h.archived.has('s1'), true, 'renaming must keep the session archived');
+
+  // Renames archived session filed in a Folder/Safe and propagates title on folderToTrash
+  const safeEntry = (await h.call('spig-archive.moveToSafe', { sessionId: 's2', workspaceId: 'ws-b' })).value;
+  const renamedSafe = await h.call('spig-archive.renameSession', { sessionId: 's2', title: 'Safe renamed' });
+  assert.equal(renamedSafe.ok, true);
+  assert.equal(renamedSafe.value.title, 'Safe renamed');
+  const safeList = await h.call('spig-archive.listSafe');
+  assert.equal(safeList.value.items[0].title, 'Safe renamed');
+  const movedToTrash = await h.call('spig-archive.folderToTrash', { entryId: safeEntry.entryId, revision: safeEntry.revision });
+  assert.equal(movedToTrash.ok, true);
+  const trashList = await h.call('spig-archive.listTrash');
+  assert.equal(trashList.value.items.find((e) => e.sessionId === 's2')?.title, 'Safe renamed');
+
+  // Refuses trashed session
+  const trashedRes = await h.call('spig-archive.renameSession', { sessionId: 's2', title: 'Cannot rename in trash' });
+  assert.equal(trashedRes.ok, false);
+  assert.equal(trashedRes.error.code, 'archive/in-trash');
+});
+
+test('renameSession falls back to live sessionTitle and reports unavailable when neither service can rename', async (t) => {
+  const h = makeHarness(t);
+  const live = { id: 's1' };
+  const calls = [];
+  await installArchiveManager(h.ctx, {
+    queryLib: h.queryLib,
+    trashPath: h.trashPath,
+    sessionsService: { get: (id) => (id === 's1' ? live : undefined) },
+    sessionTitle: {
+      rename(session, title) {
+        calls.push([session.id, title]);
+        return { title, eventSeq: 4 };
+      },
+    },
+  });
+  const ok = await h.call('spig-archive.renameSession', { sessionId: 's1', title: 'Live title' });
+  assert.equal(ok.ok, true);
+  assert.deepEqual(ok.value, { sessionId: 's1', title: 'Live title', seq: 4 });
+  assert.deepEqual(calls, [['s1', 'Live title']]);
+
+  const cold = await h.call('spig-archive.renameSession', { sessionId: 's2', title: 'Cold title' });
+  assert.equal(cold.ok, false);
+  assert.equal(cold.error.code, 'archive/unavailable');
+
+  const hNone = makeHarness(t);
+  await installArchiveManager(hNone.ctx, { queryLib: hNone.queryLib, trashPath: hNone.trashPath });
+  const caps = await hNone.call('spig-archive.capabilities');
+  assert.equal(caps.value.canRenameSession, false);
+  const unavailable = await hNone.call('spig-archive.renameSession', { sessionId: 's1', title: 'No service' });
+  assert.equal(unavailable.ok, false);
+  assert.equal(unavailable.error.code, 'archive/unavailable');
+});
