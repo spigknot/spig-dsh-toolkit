@@ -214,7 +214,7 @@ test('Android host hides Windows and Antigravity Fast Mode, adapts tool controls
   assert.ok(syncedFast.text().includes('fastTitle'));
 });
 
-test('only the notice about a subagent report is coloured, until the component is turned off', () => {
+test('only SPIG Ops notices are coloured, until the component is turned off', () => {
   const node = (text) => ({ textContent: text, marks: new Set(), setAttribute(n) { this.marks.add(n); }, removeAttribute(n) { this.marks.delete(n); } });
   const row = (source, title) => { const summary = title === null ? null : node(title); const label = node(source); label.parentElement = { querySelector: () => summary }; return { label, summary }; };
   const listeners = new Set(), cleanups = [], styles = [];
@@ -228,7 +228,7 @@ test('only the notice about a subagent report is coloured, until the component i
   assert.equal(rows.filter((r) => r.summary?.marks.size).length, 0);
   const animationName = /@keyframes ([\w-]+)/.exec(styles[0].textContent)[1];
   for (const { label } of rows) enter({ animationName, target: label });
-  assert.deepEqual(rows.map((r) => Boolean(r.summary?.marks.size)), [true, false, false, false]);
+  assert.deepEqual(rows.map((r) => Boolean(r.summary?.marks.size)), [true, true, false, false]);
   assert.match(styles[0].textContent, /--dsw-alias-state-warn-primary/);
   for (const stop of cleanups) stop?.();
   assert.deepEqual([listeners.size, styles.length, rows.some((r) => r.summary?.marks.size)], [0, 0, false]);
