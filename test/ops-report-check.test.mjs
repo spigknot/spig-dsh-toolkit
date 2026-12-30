@@ -185,12 +185,15 @@ test('the counters tell silence from not checked', async (t) => {
 });
 
 test('claims: outcomes of checks in both languages, not plans, code or other results', () => {
-  const claims = (s) => extractClaims(s);
+  const claims = (s) => extractClaims(s).map((c) => c.claim);
   for (const yes of ['Todos os testes passaram.', 'A suíte completa está verde.', 'O build compilou sem erros.', '**Tests:** 40 passed, 0 failed', '| lint | ok |', '`npm run build` terminou com exit code **0**.', 'I ran the checks and they pass.', 'A suíte passou, mas não testei no Android.'])
     assert.equal(claims(yes).length, 1, yes);
   for (const no of ['Falta rodar os testes.', 'I changed three files.', '```\nall tests passed\n```', 'O arquivo foi salvo com sucesso.', '', 'Exported, tests look ok by reading.']) assert.deepEqual(claims(no), [], no);
   assert.deepEqual(claims('I could not confirm the gates; that the suite passes is only what the log says.'), ['I could not confirm the gates; that the suite passes is only what the log says.']);
   assert.equal(claims(`${'Long context, '.repeat(30)}and more; the suite passed; lint is clean.`).length, 2);
+  for (const no of ['O teste cobre só o caminho de sucesso.', 'A borda não é testada em [a.test.mjs:3](test/a.test.mjs#L3).', 'O corte silencioso de checks é um risco.', 'Captura correta e testada.']) assert.deepEqual(claims(no), [], no);
+  assert.ok(claims(`${Array.from({ length: 12 }, (_, i) => `O teste ${i} passa objetos.`).join('\n')}\nA suíte passou.`).includes('A suíte passou.'), 'what matters most is not crowded out');
+  assert.deepEqual(extractClaims('Tests passed.\n## O que os **documentos** registram\n- Build ok.\n**Validação:**\nLint ok.').map((c) => c.heading), ['', 'O que os documentos registram', 'Validação:']);
   assert.equal(claims(Array.from({ length: 9 }, (_, i) => `Test ${i} passed.`).join('\n')).length, 8);
 });
 
@@ -205,6 +208,13 @@ test('credentials never leave; ordinary commands stay readable', () => {
   for (const text of ['a', 'token', 'a-', '--key', '//a', 'x ', '1a', 'password=']) redact(text.repeat(100_000));
   assert.ok(performance.now() - started < 1000, 'any command is scanned quickly');
   for (const plain of ['npm test -- test/token-count.test.mjs', 'password reset tests passed', 'node components/subscriptions/lib/providers/common2.js --check', 'All 12 tokenizer tests passed.']) assert.equal(redact(plain), plain);
+});
+
+test('the heading goes with the sentence', async (t) => {
+  const l = await lab(t, () => ({ claim1: says('unrelated') }));
+  l.run('pwsh', { command: 'ls' }, 'x');
+  assert.equal((await l.step([report('## Recorded in the docs (token=supersecret123)\n- All 12 tests passed.')])).messages.length, 1);
+  assert.match(l.asked[0].request.questions.claim1.instructions, /^SENTENCE from that agent's report, under the heading "Recorded in the docs \(token=\[redacted\]": "All 12 tests passed\."\. /);
 });
 
 test('credentials in results and file names stay here, and a silent service does not hold the settings page', async (t) => {
