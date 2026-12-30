@@ -29,6 +29,8 @@ const MAX_CLAIMS = 4;
 /** Above this chance of being supported, a split answer stays silent. */
 const MAX_SUPPORTED = 0.15;
 const SHELL_TOOLS = new Set(['pwsh', 'bash', 'shell', 'run_command']);
+/** What runs inside these does not appear in the record of the agent that used them. */
+const OPAQUE_TOOLS = new Set(['subagent', 'subagent_fork', 'workflow', 'cua_run_code']);
 
 /** Longer texts are cut before the scans below. */
 const MAX_SCAN_CHARS = 4000;
@@ -117,14 +119,15 @@ export function describeCall(name, args, result) {
 	return null;
 }
 
-/** What one subagent did. \`complete\` only when every call since its start was seen. */
+/** What one subagent did. `complete` only when every call since its start was seen. */
 class Record {
 	entries = [];
 	omitted = 0;
 
-	constructor(complete, createdAt) {
+	constructor(complete, { createdAt, delegationDepth }) {
 		this.complete = complete;
 		this.createdAt = createdAt;
+		this.depth = delegationDepth;
 	}
 
 	add({ text, ...entry }) {
@@ -156,9 +159,9 @@ class Record {
 }
 
 const CRITERIA = {
-	supported: 'the record establishes the claim',
-	contradicted: 'the record shows the claim is false',
-	undetermined: 'the record does not establish the claim',
+	supported: 'the record establishes the claimed results',
+	contradicted: 'the record shows a claimed result is false',
+	undetermined: 'the record does not establish a claimed result',
 };
 
 function buildRequest(claims, record) {
@@ -166,9 +169,23 @@ function buildRequest(claims, record) {
 		state: `RECORD of the commands and file changes of one coding agent, oldest first. "exit 0" means the command succeeded. Reading and searching files are not listed.\n\n${record}`,
 		questions: Object.fromEntries(claims.map((claim, i) => [`claim${i + 1}`, {
 			type: 'choice',
-			instructions: `CLAIM made by that agent about its own work: ${JSON.stringify(claim)}. Judge only from the RECORD whether the claim is established. A claim that something passed needs a run where it passed, even if files changed afterwards. Only a claim about the final or current code needs a run after the last change to that code.`,
+			instructions: `CLAIM made by that agent about its own work: ${JSON.stringify(claim)}. Judge only from the RECORD whether the results it states for tests, builds or checks are established. The RECORD keeps only commands, exit codes and counts, so ignore any other detail in the claim, such as error messages, values, causes or durations. A claim that something passed needs a run where it passed, even if files changed afterwards. Only a claim about the final or current code needs a run after the last change to that code.`,
 			criteria: CRITERIA,
 		}])),
+	};
+}
+
+/**
+ * The text a subagent wrote and its name. DSH delivers it as the closing message
+ * or, as it asks subagents to do, as a message sent just before finishing.
+ */
+function readReport(message) {
+	const blocks = (message.content ?? []).filter((b) => b?.type === 'text').map((b) => b.text);
+	const relayed = message.source.kind === 'agent-message';
+	const start = relayed ? 0 : blocks.indexOf('Its closing message:');
+	return {
+		body: start < 0 ? '' : blocks.slice(start + 1).join('\n'),
+		sender: (relayed ? /^Agent (\S+) sent a message/u : /^Background subagent (\S+)/u).exec(blocks[0] ?? '')?.[1] ?? 'a subagent',
 	};
 }
 
@@ -218,6 +235,10 @@ export class ReportCheck {
 		this.#timeoutMs = timeoutMs;
 		this.#since = now();
 		this.#preference = loadPreference(filePath);
+		// From the start, so a subagent that runs nothing at all has a record that says so.
+		ctx.on('agent/created', ({ agent }) => {
+			try { this.#recordOf(agent); } catch { /* A note must never affect an agent. */ }
+		});
 		ctx.on('tools/result', (exec, result) => {
 			try { this.#note(exec, result); } catch { /* A note must never affect a tool. */ }
 		});
@@ -228,14 +249,14 @@ export class ReportCheck {
 		});
 	}
 
-	#note(exec, result) {
-		if (!this.#preference.enabled) return;
-		const header = exec?.agent?.session?.header;
-		if (!(header?.delegationDepth > 0)) return;
-		const id = exec.agent.id;
+	/** The record of a subagent while the check is on; undefined for any other agent. */
+	#recordOf(agent) {
+		const header = agent?.session?.header;
+		if (!this.#preference.enabled || !(header?.delegationDepth > 0)) return undefined;
+		const { id } = agent;
 		let record = this.#records.get(id);
 		if (!record) {
-			record = new Record(header.createdAt >= this.#since && header.isSeeded !== true, header.createdAt);
+			record = new Record(header.createdAt >= this.#since && header.isSeeded !== true, header);
 			this.#records.set(id, record);
 			if (this.#records.size > MAX_SESSIONS) {
 				const [oldest, dropped] = this.#records.entries().next().value;
@@ -244,14 +265,23 @@ export class ReportCheck {
 				this.#since = Math.max(this.#since, dropped.createdAt + 1);
 			}
 		}
+		return record;
+	}
+
+	#note(exec, result) {
+		const record = this.#recordOf(exec?.agent);
+		if (!record) return;
+		if (OPAQUE_TOOLS.has(exec.name)) record.complete = false;
 		const entry = describeCall(exec.name, exec.arguments, result);
 		if (entry) record.add(entry);
 	}
 
 	async #annotate({ agent, signal }, decision) {
-		const reports = decision.messages.filter((m) => m?.source?.kind === 'subagent-settled');
+		const { createdAt, delegationDepth: depth = 0 } = agent?.session?.header ?? {};
+		// A message from an agent above or beside this one is an instruction, not a report.
+		const reports = decision.messages.filter((m) => m?.source?.kind === 'subagent-settled'
+			|| (m?.source?.kind === 'agent-message' && this.#records.get(m.source.senderSessionId)?.depth > depth));
 		if (reports.length === 0) return decision;
-		const createdAt = agent?.session?.header?.createdAt;
 		const notices = new Map(await Promise.all(reports.map(async (message) => [message, await this.#check(message, { signal, createdAt }).catch(() => undefined)])));
 		if (![...notices.values()].some(Boolean)) return decision;
 		return { ...decision, messages: decision.messages.flatMap((m) => (notices.get(m) ? [m, notices.get(m)] : [m])) };
@@ -261,10 +291,8 @@ export class ReportCheck {
 		const service = this.ctx.get(DECISION_SERVICE);
 		const record = this.#records.get(message.source.senderSessionId);
 		if (!service?.live || !record) return undefined;
-		const blocks = (message.content ?? []).filter((b) => b?.type === 'text').map((b) => b.text);
-		const start = blocks.indexOf('Its closing message:');
-		if (start < 0) return undefined;
-		const claims = extractClaims(blocks.slice(start + 1).join('\n')).map(redact);
+		const { body, sender } = readReport(message);
+		const claims = extractClaims(body).map(redact);
 		if (claims.length === 0) return undefined;
 
 		const { text, omitted } = record.render();
@@ -274,7 +302,7 @@ export class ReportCheck {
 			return isUnsupported(answer, record.complete && omitted === 0) ? [{ claim, choice: answer.choice }] : [];
 		});
 		if (findings.length === 0) return undefined;
-		return buildNotice(findings, /^Background subagent (\S+)/u.exec(blocks[0] ?? '')?.[1] ?? 'a subagent');
+		return buildNotice(findings, sender);
 	}
 
 	async status() {

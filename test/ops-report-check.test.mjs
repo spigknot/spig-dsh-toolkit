@@ -30,8 +30,8 @@ async function lab(t, answer, { enabled = true, timeoutMs = 200 } = {}) {
   if (enabled) await check.setEnabled(true);
   const run = (name, args, output = '', { child = 'child', header, isError = false } = {}) => host.emit('tools/result',
     { name, arguments: args, agent: { id: child, session: { header: { delegationDepth: 1, createdAt: 1000, ...header } } } }, { isError, content: text(output) });
-  const step = (messages, signal = new AbortController().signal) => host.waterfall('agent/pre-step',
-    { agent: { session: { header: { createdAt: 7 } } }, messages, signal }, async () => ({ kind: 'enter', messages }));
+  const step = (messages, signal = new AbortController().signal, header = {}) => host.waterfall('agent/pre-step',
+    { agent: { session: { header: { createdAt: 7, ...header } } }, messages, signal }, async () => ({ kind: 'enter', messages }));
   return { check, owner, host, asked, run, step, file: join(dir, 'report.json'), tick: (to) => { clock = to; } };
 }
 
@@ -54,6 +54,29 @@ test('a claim the record does not support gets a notice right after the report',
   assert.match(request.state, /1\. changed src\/a\.js\n2\. ran `npm test -- test\/a\.test\.mjs` -> exit 0; output: tests 3, pass 3, fail 0\n3\. ran `npm run lint` -> exit 1 \(failed\)$/);
   assert.equal(Object.keys(request.questions).length, 3);
   assert.deepEqual([options.createdAt, options.timeoutMs], [7, 200]);
+});
+
+test('a report sent as a message is checked like a closing message, an instruction is not', async (t) => {
+  const l = await lab(t, () => ({ claim1: says('undetermined') }));
+  const relay = (child) => ({ id: 'r', role: 'user', source: { kind: 'agent-message', form: 'relay', senderSessionId: child }, content: [...text('Agent lead/worker sent a message: '), ...text(CLAIM)] });
+  l.run('pwsh', { command: 'ls' }, 'x');
+  const { messages } = await l.step([relay('child')]);
+  assert.match(messages[1].content[0].text, /report of lead\/worker[\s\S]*"All 12 tests passed\."/);
+  for (const delegationDepth of [1, 2]) assert.equal((await l.step([relay('child')], undefined, { delegationDepth })).messages.length, 1, 'from beside or above');
+  assert.equal((await l.step([relay('unknown')])).messages.length, 1);
+  assert.equal(l.asked.length, 1);
+});
+
+test('a subagent that ran nothing has an empty record, one that delegated has a partial one', async (t) => {
+  const agent = (id, delegationDepth) => ({ agent: { id, session: { header: { delegationDepth, createdAt: 1000 } } } });
+  const l = await lab(t, () => ({ claim1: says('undetermined') }));
+  await l.host.serial('agent/created', agent('idle', 1));
+  await l.host.serial('agent/created', agent('root', 0));
+  assert.equal((await l.step([report(CLAIM, 'idle')])).messages.length, 2);
+  assert.match(l.asked[0].request.state, /\(no command and no file change\)$/);
+  assert.equal((await l.step([report(CLAIM, 'root')])).messages.length, 1);
+  l.run('subagent', { prompt: 'run the tests' }, 'started subagent x', { child: 'idle' });
+  assert.equal((await l.step([report(CLAIM, 'idle')])).messages.length, 1, 'the other agent may have run them');
 });
 
 test('without Subscriptions, a key, an answer or a clear answer the step is untouched', async (t) => {

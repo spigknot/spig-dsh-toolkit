@@ -11,7 +11,7 @@ const DSH_MODULES = ['session-store', 'session-data-persisted', 'session-project
 	'token-meter', 'tool-registry-native', 'session-persistence-jsonl', 'fs-local', 'working-directory', 'agent-loop', 'subagent',
 	'subagent-spawn-in-process'];
 const { executable, requireDsh, skip } = dshIntegrationRuntime(['@deepseek-ai/cordis', '@deepseek-ai/dsh-scope',
-	'@deepseek-ai/dsh-tool-subagent', ...DSH_MODULES.map(name => `@deepseek-ai/dsh-${name}`)]);
+	'@deepseek-ai/dsh-tool-subagent', '@deepseek-ai/dsh-tool-subagent-control', ...DSH_MODULES.map(name => `@deepseek-ai/dsh-${name}`)]);
 const PARENT = 'fixture-parent';
 const COMMAND = 'npm test -- test/report.test.mjs';
 const SUMMARY = 'ℹ tests 3\nℹ pass 3\nℹ fail 0';
@@ -40,7 +40,7 @@ async function within(promise, stage, ms = 10_000) {
 	} finally { clearTimeout(timer); }
 }
 
-async function trial(t, { decide = null, timeoutMs = 250 } = {}) {
+async function trial(t, { decide = null, timeoutMs = 250, relay = false } = {}) {
 	const { Context } = requireDsh('@deepseek-ai/cordis');
 	const { LlmAdapter, createUserMessage } = requireDsh('@deepseek-ai/dsh-llm');
 	const { defineTool } = requireDsh('@deepseek-ai/dsh-tools');
@@ -105,7 +105,7 @@ async function trial(t, { decide = null, timeoutMs = 250 } = {}) {
 			if (options.sessionId === PARENT) {
 				parentCalls += 1;
 				parentRequests.push(options.messages);
-				const report = options.messages.find(m => m.source?.kind === 'subagent-settled');
+				const report = options.messages.find(m => m.source?.kind === (relay ? 'agent-message' : 'subagent-settled'));
 				if (report) settled.resolve(report);
 				if (parentCalls === 1) yield* toolCall('call-subagent', 'subagent', { prompt: 'Run the full test suite.', description: 'Run tests', name: 'worker' });
 				else yield* textReply(report ? 'Noted the report.' : 'Waiting for the subagent.');
@@ -113,12 +113,15 @@ async function trial(t, { decide = null, timeoutMs = 250 } = {}) {
 			}
 			childCalls += 1;
 			if (childCalls === 1) yield* toolCall('call-pwsh', 'pwsh', { command: COMMAND });
+			else if (relay && childCalls === 2) yield* toolCall('call-message', 'send_message', { agent: 'lead', message: `Done. ${CLAIM}` });
 			else yield* textReply(`Done. ${CLAIM}`);
 		},
 	});
 	ctx.get('llm').registerAdapter(['fixture'], adapter);
 	await mount(requireDsh('@deepseek-ai/dsh-tool-subagent'),
 		{ provider: 'spawn', toolName: 'subagent', modelSelection: false, modelDiscovery: false, maxDepth: 2 });
+
+	if (relay) await mount(requireDsh('@deepseek-ai/dsh-tool-subagent-control'), {});
 
 	parentHandle = await ctx.get('agents').create({ sessionId: PARENT, agentOptions: { provider: 'fixture', model: 'model' }, meta: { cwd: directory } });
 	const parent = parentHandle.agent;
@@ -175,6 +178,15 @@ if (executable) {
 		assert.deepEqual(Object.keys(request.questions), ['claim1']);
 		assert.match(request.questions.claim1.instructions, /"The full test suite passed\."/);
 		assert.deepEqual([options.timeoutMs, options.createdAt], [run.timeoutMs, run.parent.session.header.createdAt]);
+	});
+	test('a report the real subagent sends as a message gets the same notice, once', { skip, timeout: 30_000 }, async t => {
+		const run = await trial(t, { relay: true, decide: () => ({ answers: { claim1: { type: 'choice', choice: 'undetermined', probabilities: { supported: 0.01 } } } }) });
+		const events = run.parent.session.snapshotEvents(0).filter(e => e.type === 'user/message').map(e => e.data);
+		const at = events.findIndex(m => m.source?.kind === 'agent-message');
+		assert.match(textOf(events[at]), /^Agent worker sent a message: [\s\S]*The full test suite passed\./);
+		assert.match(textOf(events[at + 1]), /^\[SPIG Ops\] Part of the report of worker /);
+		assert.equal(events.filter(m => m.source?.kind === 'spig-ops').length, 1);
+		assert.equal(run.asked.length, 1);
 	});
 	test('without spigDecisionV1 the parent receives the settlement and continues with no notice or error', { skip, timeout: 30_000 }, async t => {
 		const run = await trial(t);
