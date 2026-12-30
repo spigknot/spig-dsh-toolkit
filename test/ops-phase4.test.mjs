@@ -83,6 +83,61 @@ test('run_checks: executes concurrently, respects PS7 guard, failFast, and hydra
 	assert.equal(seenWorkdirs.length, beforeCount);
 });
 
+test('run_checks: reports what was verified and never turns a command that did not run into a failure', async (t) => {
+	const results = {
+		silent: { exitCode: 0, stdout: { text: '' } },
+		counted: { exitCode: 0, stdout: { text: 'ℹ tests 6\nℹ pass 6\nℹ fail 0' } },
+		empty: { exitCode: 0, stdout: { text: 'collected 0 items' } },
+		cut: { exitCode: 1, stdout: { text: 'tail of the log', truncated: true, spillPath: 'C:/tmp/full.log' }, stderr: { text: 'boom' } },
+		long: { exitCode: 1, stdout: { text: Array.from({ length: 900 }, (_, i) => `line ${i} of the failure`).join('\n') } },
+		runner: { exitCode: 1, stdout: { text: '' }, stderr: { text: 'runner' }, sandbox: { mode: 'workspace-write', denied: false, runnerFailed: true } },
+		signal: { exitCode: null, signal: 'SIGKILL', stdout: { text: '' } },
+	};
+	const shell = {
+		resolve: (spec) => spec,
+		execute: async ({ command }) => {
+			if (command === 'refused') throw new Error('no sandbox backend is usable');
+			return { result: async () => { if (command === 'lost') throw new Error('pipe closed'); return results[command]; } };
+		},
+	};
+	const run = async (command, name = 'job') => executeRunChecks({ checks: [{ name, command }] }, { shell, cwd: makeTempDir(t) });
+	assert.equal((await run('silent', 'lint')).split('\n')[1].replace(/\d+ ms/, 'N ms'), '- PASS    lint (N ms, exit 0)');
+	assert.match(await run('silent', 'unit'), /exit 0\) — test count unknown/);
+	assert.match(await run('counted'), /exit 0\) — tests 6, pass 6, fail 0/);
+	assert.match(await run('empty'), /— collected 0 items[\s\S]*WARNING: 0 tests ran!/);
+	assert.match(await run('cut'), /tail of the log\n\[output truncated; full output: C:\/tmp\/full\.log\]\n\[stderr\]\nboom/);
+	assert.match(await run('long'), /line 0 of[\s\S]*line 450 of[\s\S]*line 899 of/);
+	for (const command of ['refused', 'runner']) {
+		const out = await run(command);
+		assert.match(out, /run_checks \(0\/1 passed, 1 not run\):\n- NOT RUN job \(/);
+		assert.doesNotMatch(out, /FAIL/);
+	}
+	assert.match(await run('refused'), /says nothing about the code\.\nno sandbox backend/);
+	assert.match(await run('lost'), /- ERROR {3}job \(\d+ ms\)[\s\S]*result is unknown/);
+	assert.match(await run('signal'), /- FAIL {4}job \(\d+ ms\)[\s\S]*ended by signal SIGKILL/);
+});
+
+test('run_checks: runs under the policy of the calling session, or not at all', async () => {
+	const seen = [];
+	const shell = { sandboxMode: 'workspace-write', resolve: (spec) => { seen.push(spec.sandboxPolicy); return spec; },
+		execute: async () => ({ result: async () => ({ exitCode: 0, stdout: { text: '' } }) }) };
+	const services = { shell, sandboxPolicy: { resolve: ({ session }) => ({ mode: session.mode, workspaceRoot: 'w' }) } };
+	const tool = createRunChecksTool({ get: (name) => services[name] });
+	const args = { checks: [{ name: 'a', command: 'a' }] };
+	for (const mode of ['read-only', 'workspace-write', 'danger-full-access']) {
+		await tool.execute(args, { agent: { id: 's', session: { mode } } });
+		assert.deepEqual(seen.pop(), { mode, workspaceRoot: 'w' });
+	}
+	services.sandboxPolicy = undefined;
+	assert.match(await tool.execute(args, { agent: { id: 's', session: {} } }), /^Blocked: the sandbox policy/);
+	services.sandboxPolicy = { resolve: () => assert.fail('an agent without a session must not get the default') };
+	assert.match(await tool.execute(args, { agent: { id: 's' } }), /^Blocked:/);
+	assert.equal(seen.length, 0);
+	shell.sandboxMode = undefined;
+	assert.match(await tool.execute(args, { agent: { id: 's' } }), /1\/1 passed/);
+	assert.deepEqual(seen, [undefined], 'an executor that does not confine gets no policy');
+});
+
 test('session-snapshot + AgentTools full profile: registers run_checks and opt-in snapshot section', async (t) => {
 	const dir = makeTempDir(t);
 	writeFileSync(join(dir, 'README.md'), '# demo\n', 'utf8');

@@ -4,13 +4,14 @@
  * using the LRU outline cache and water-filling budget allocation.
  */
 import { readFileSync } from 'node:fs';
-import { resolveInsideCwd } from './error-hydrate.js';
-import { getFileOutline } from './outliners.js';
+import { locateInsideCwd } from './error-hydrate.js';
+import { getFileOutline, OUTLINE_MAX_BYTES } from './outliners.js';
 import { computeWaterFillBudgets } from './output-filter.js';
 
 const MAX_TOTAL_BYTES = 24_000;
 const MAX_ITEMS = 16;
 const DEFAULT_SLICE_LIMIT = 200;
+const MAX_FILE_BYTES = 8 * 1024 * 1024;
 
 function resolveSymbolRange(entry, rawName) {
 	if (!entry?.symbols?.length) return null;
@@ -124,9 +125,13 @@ export function executeReadSlices(args, cwd) {
 	const rawBlocks = [];
 
 	for (const req of capped) {
-		const resolved = resolveInsideCwd(cwd, req.filePath);
+		const resolved = locateInsideCwd(cwd, req.filePath);
 		if (!resolved) {
 			rawBlocks.push(`=== ${req.filePath} ===\n[error: file not found, outside workspace, or restricted]`);
+			continue;
+		}
+		if (resolved.size > MAX_FILE_BYTES) {
+			rawBlocks.push(`=== ${resolved.rel} ===\n[error: file too large (${(resolved.size / 1048576).toFixed(1)} MiB, limit ${MAX_FILE_BYTES / 1048576} MiB)]`);
 			continue;
 		}
 		let lines = fileCache.get(resolved.realFile);
@@ -148,6 +153,10 @@ export function executeReadSlices(args, cwd) {
 		if (req.kind === 'symbol') {
 			const outline = getFileOutline(resolved.realFile);
 			const sym = resolveSymbolRange(outline, req.symbol);
+			if (!outline && resolved.size > OUTLINE_MAX_BYTES) {
+				rawBlocks.push(`=== ${resolved.rel}::${req.symbol} ===\n[error: file too large to outline (${(resolved.size / 1048576).toFixed(1)} MiB); use lineRanges]`);
+				continue;
+			}
 			if (!sym) {
 				const avail = (outline?.symbols ?? []).slice(0, 12).map((s) => (s.parent ? `${s.parent}.${s.name}` : s.name));
 				rawBlocks.push(`=== ${resolved.rel}::${req.symbol} ===\n[symbol not found; available: ${avail.join(', ') || 'none'}]`);

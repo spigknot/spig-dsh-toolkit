@@ -1,7 +1,8 @@
 /**
  * Transparent `tools/post-execute` enrichment for SPIG Ops:
- * - Shell (`pwsh`/`bash`) output normalization, green-phase folding, exit-0 alerts,
- *   Head-Tail on failures, and `error-hydrate` (±2 lines of workspace source context).
+ * - Shell (`pwsh`/`bash`) output normalization, green-phase folding, exit-0 alerts, and
+ *   `error-hydrate` (±2 lines of workspace source context). Failures are never shortened:
+ *   the DSH spill policy runs after this and keeps a full copy when it shortens.
  * - `ENOENT` path suggestions (`did you mean: ...?`) on `read`/`edit`/`grep`/`glob`.
  * - Whitespace & closest-region hints on `edit`/`apply_patch` match failures.
  * - Multimodal pressure advisory (`>150k` tokens) via `tokenMeter` on `read_image`.
@@ -10,7 +11,7 @@
  * Always fails open: never throws, never modifies host-pruned results, respects abort.
  */
 import { randomUUID } from 'node:crypto';
-import { filterShellOutput, HOST_PRUNED, stripAnsiAndSpinners } from './output-filter.js';
+import { filterShellOutput, HOST_PRUNED, isCheckCommand, stripAnsiAndSpinners } from './output-filter.js';
 import { hydrateErrorContext } from './error-hydrate.js';
 import { suggestPaths } from './path-suggest.js';
 import { buildEditFailureHint } from './edit-hints.js';
@@ -23,7 +24,23 @@ const SHELL_TOOLS = new Set(['pwsh', 'bash', 'shell', 'run_command']);
 const PATH_TOOLS = new Set(['read', 'edit', 'grep', 'glob', 'read_image']);
 const ENOENT_RE = /\b(?:ENOENT|no such file|not found|does not exist|cannot find the path|could not find)\b/iu;
 const EDIT_MISMATCH_RE = /\b(?:not found|did not match|no match|failed to match|could not find|hunk|old_string)\b/iu;
-const EXIT_CODE_RE = /\[exit code:\s*(-?\d+)\]/u;
+/**
+ * DSH writes the status as the last line, and only when the command did not end
+ * with 0. A marker anywhere else is text the command printed.
+ */
+const EXIT_CODE_RE = /(?:^|\n)\[exit code:\s*(-?\d+)\]\s*$/u;
+const INTERRUPTED_RE = /(?:^|\n)\[(?:timed out after \d+ms|killed by signal: \w+|stopped: [^\n]*)\]\s*$/u;
+
+/** The status a rendered shell result reports. `exitCode` is null when unknown. */
+export function readShellStatus(text, isError = false) {
+	const match = EXIT_CODE_RE.exec(text);
+	if (match) {
+		const exitCode = Number.parseInt(match[1], 10);
+		return { failed: isError || exitCode !== 0, exitCode };
+	}
+	if (isError || INTERRUPTED_RE.test(text)) return { failed: true, exitCode: null };
+	return { failed: false, exitCode: 0 };
+}
 
 export function resetPostExecuteState() {
 	advisoryBandBySession.clear();
@@ -122,12 +139,10 @@ export function enrichPostExecute(ctx, exec, result, decision) {
 	const extraContexts = [];
 
 	if (!hasOwnValue) {
-		// 1. Shell output normalization + folding/head-tail + error-hydrate
+		// 1. Shell output normalization + folding + error-hydrate
 		if (SHELL_TOOLS.has(name) && text.length > 0) {
-			const exitMatch = EXIT_CODE_RE.exec(text);
-			const exitCode = exitMatch ? Number.parseInt(exitMatch[1], 10) : (result.isError ? 1 : 0);
-			const failed = Boolean(result.isError) || (Number.isFinite(exitCode) && exitCode !== 0);
-			const filtered = filterShellOutput(text, { isError: failed, exitCode });
+			const { failed, exitCode } = readShellStatus(text, Boolean(result.isError));
+			const filtered = filterShellOutput(text, { isError: failed, exitCode, alerts: isCheckCommand(exec.arguments?.command) });
 			if (filtered !== text) {
 				updatedText = filtered;
 				changed = true;

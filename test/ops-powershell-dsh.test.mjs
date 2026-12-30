@@ -54,7 +54,8 @@ if (executable) {
       const { SandboxPwshExecutor } = requireDsh('@deepseek-ai/dsh-pwsh-sandbox');
       await ctx.plugin(LocalSandboxProvider).await();
       const policy = Object.freeze({ mode: 'workspace-write', workspaceRoot: dir });
-      ctx.reflect.provide('sandboxPolicy', { defaultMode: policy.mode, resolve: () => policy });
+      let policies = { fallback: policy, session: policy };
+      ctx.reflect.provide('sandboxPolicy', { defaultMode: policy.mode, resolve: ({ session } = {}) => (session ? policies.session : policies.fallback) });
       const sandbox = ctx.plugin(SandboxPwshExecutor, { cwd: dir });
       await sandbox.await();
       const confined = await service.status(exec.signal);
@@ -62,6 +63,22 @@ if (executable) {
       assert.equal(ctx.shell.resolve({ command: 'echo user' }).sandboxPolicy.mode, 'workspace-write');
       assert.equal(deny() === undefined, result.compatible);
       t.diagnostic(`Sandbox executor: ${confined.version}, guard: ${deny() ?? 'allow'}`);
+      // The deployment default cannot run here (its root contains TEMP), as on
+      // a Desktop host whose root is the user folder. The session policy can.
+      const { createRunChecksTool } = await import('../src/components/operations/run-checks.js');
+      const checks = createRunChecksTool(ctx);
+      const session = { header: { cwd: dir } };
+      policies = { fallback: { mode: 'workspace-write', workspaceRoot: tmpdir() }, session: { mode: 'danger-full-access', workspaceRoot: dir } };
+      ctx.reflect.provide('sessions', { get: () => session });
+      const call = args => checks.execute(args, { ...exec, name: 'run_checks', agent: { id: 's', session } });
+      const ran = await call({ checks: [{ name: 'unit', command: "'ℹ tests 2'; 'ℹ pass 2'" }, { name: 'bad', command: 'exit 7' }] });
+      assert.match(ran, /1\/2 passed/u);
+      assert.match(ran, /- PASS {4}unit \(\d+ ms, exit 0\) — tests 2, pass 2/u);
+      assert.match(ran, /- FAIL {4}bad \(\d+ ms, exit 7\)/u);
+      policies.session = policies.fallback;
+      const refused = await call({ checks: [{ name: 'unit', command: 'node --version' }] });
+      t.diagnostic(refused.split('\n').slice(0, 2).join(' '));
+      assert.doesNotMatch(refused, /FAIL/u);
       await sandbox.dispose();
       const legacy = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
       if (existsSync(legacy)) {

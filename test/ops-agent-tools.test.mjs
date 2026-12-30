@@ -176,3 +176,57 @@ test('AgentTools: registers readonly tools + systemPrompt section on profile cha
 
 	agentTools.close();
 });
+
+test('batch-search: globs and include filters', (t) => {
+	const dir = makeTempDir(t);
+	for (const path of ['root.js', 'src/a.js', 'src/deep/b.js', 'src/deep/c.mjs', 'src/deep/(x)+[y].js', 'docs/d.md']) {
+		mkdirSync(join(dir, path, '..'), { recursive: true });
+		writeFileSync(join(dir, path), 'needle\n', 'utf8');
+	}
+	const ask = (query) => executeBatchSearch({ queries: [query] }, dir).split('\n').slice(1).map((l) => l.replace(/:1: needle$/, '')).sort();
+	for (const [pattern, expected, path] of [
+		['*.js', ['root.js', 'src/a.js', 'src/deep/(x)+[y].js', 'src/deep/b.js']],
+		['**/*.js', ['root.js', 'src/a.js', 'src/deep/(x)+[y].js', 'src/deep/b.js']],
+		['src/**/*.js', ['src/a.js', 'src/deep/(x)+[y].js', 'src/deep/b.js']],
+		['src/*.js', ['src/a.js']], ['src\\*.js', ['src/a.js']], ['src/**', ['src/a.js', 'src/deep/(x)+[y].js', 'src/deep/b.js', 'src/deep/c.mjs']],
+		['?.js', ['src/a.js', 'src/deep/b.js']], ['*.{mjs,md}', ['docs/d.md', 'src/deep/c.mjs']], ['(x)+[y].*', ['src/deep/(x)+[y].js']],
+		['deep/*.js', ['src/deep/(x)+[y].js', 'src/deep/b.js'], 'src'],
+	]) {
+		assert.deepEqual(ask({ type: 'glob', pattern, path }), expected, `glob ${pattern}`);
+		assert.deepEqual(ask({ type: 'text', pattern: 'needle', include: pattern, path }), expected, `include ${pattern}`);
+	}
+	assert.deepEqual(ask({ type: 'glob', pattern: '*.py' }), ['(no matching files)']);
+	assert.deepEqual(ask({ type: 'glob', pattern: 'DEEP/b' }), ['src/deep/b.js'], 'without wildcards it is a substring');
+});
+
+test('batch-search: definitions found late still come first, and skipped files are named', (t) => {
+	const dir = makeTempDir(t);
+	writeFileSync(join(dir, 'a.js'), Array.from({ length: 200 }, () => 'foo();').join('\n'), 'utf8');
+	writeFileSync(join(dir, 'z.js'), 'function foo() {}\n', 'utf8');
+	const symbol = executeBatchSearch({ queries: [{ type: 'symbol', pattern: 'foo' }] }, dir).split('\n');
+	assert.equal(symbol[1], 'z.js:1: function foo() {}');
+	assert.equal(symbol.at(-1), '[... 161 more matches omitted]');
+
+	writeFileSync(join(dir, 'big.js'), `${'// filler\n'.repeat(60_000)}const hidden = 1;\n`, 'utf8');
+	writeFileSync(join(dir, '.env'), 'hidden=secret\n', 'utf8');
+	const missed = executeBatchSearch({ queries: [{ type: 'text', pattern: 'hidden' }] }, dir);
+	assert.match(missed, /\[partial coverage: 1 file\(s\) over 512 KiB not searched: big\.js; .*\]\n\(no matches in the files searched\)/);
+	assert.match(executeBatchSearch({ queries: [{ type: 'text', pattern: 'hidden', path: 'big.js' }] }, dir), /big\.js:60001: const hidden = 1;/);
+	assert.doesNotMatch(executeBatchSearch({ queries: [{ type: 'text', pattern: 'hidden', include: 'z.js' }] }, dir), /partial/);
+	for (const path of ['.env', 'gone', '..']) {
+		const out = executeBatchSearch({ queries: [{ type: 'text', pattern: 'hidden', path }, { type: 'glob', pattern: '*', path }] }, dir);
+		assert.equal(out.match(/\[path not found, outside workspace, or restricted: /g).length, 2, path);
+		assert.doesNotMatch(out, /secret/);
+	}
+});
+
+test('read-slices: a large file is read by lines and says why its symbols are not', (t) => {
+	const dir = makeTempDir(t);
+	writeFileSync(join(dir, 'big.js'), `${'// filler\n'.repeat(120_000)}function late() {}\n`, 'utf8');
+	writeFileSync(join(dir, 'huge.txt'), Buffer.alloc(8 * 1024 * 1024 + 1, 97));
+	const out = executeReadSlices({ lineRanges: ['big.js:120001', 'huge.txt:1', 'gone.js:1'], symbols: ['big.js::late'] }, dir);
+	assert.match(out, /120001: function late\(\) \{\}/);
+	assert.match(out, /=== huge\.txt ===\n\[error: file too large \(8\.0 MiB, limit 8 MiB\)\]/);
+	assert.match(out, /=== big\.js::late ===\n\[error: file too large to outline \(1\.1 MiB\); use lineRanges\]/);
+	assert.match(out, /=== gone\.js ===\n\[error: file not found, outside workspace, or restricted\]/);
+});

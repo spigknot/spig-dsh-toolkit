@@ -6,7 +6,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { basename, extname } from 'node:path';
 
 const MAX_CACHE_ENTRIES = 256;
-const MAX_FILE_BYTES = 1024 * 1024;
+export const OUTLINE_MAX_BYTES = 1024 * 1024;
 const outlineCache = new Map();
 
 const EXT_LANG = new Map([
@@ -233,7 +233,7 @@ export function parseOutline(text, filePath) {
 export function getFileOutline(absPath) {
 	let st;
 	try { st = statSync(absPath); } catch { return null; }
-	if (!st.isFile() || st.size > MAX_FILE_BYTES) return null;
+	if (!st.isFile() || st.size > OUTLINE_MAX_BYTES) return null;
 	const sig = `${st.mtimeMs}:${st.ctimeMs}:${st.size}:${st.ino}:${st.dev}`;
 	const cached = outlineCache.get(absPath);
 	if (cached && cached.sig === sig) {

@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import {
 	computeWaterFillBudgets,
+	detectExitZeroAlerts,
+	extractTestSummary,
 	filterShellOutput,
 	HOST_PRUNED,
 	stripAnsiAndSpinners,
@@ -12,11 +14,11 @@ import {
 import { hydrateErrorContext } from '../src/components/operations/error-hydrate.js';
 import { clearPathSuggestCache, suggestPaths } from '../src/components/operations/path-suggest.js';
 import { detectWhitespaceMismatchHint, findClosestRegionSnippet } from '../src/components/operations/edit-hints.js';
-import { enrichPostExecute, resetPostExecuteState } from '../src/components/operations/post-execute.js';
+import { enrichPostExecute, readShellStatus, resetPostExecuteState } from '../src/components/operations/post-execute.js';
 import { executeBatchSearch } from '../src/components/operations/batch-search.js';
 import { executeReadSlices } from '../src/components/operations/read-slices.js';
 
-test('output-filter: strips ANSI/spinners, folds green phases, surfaces exit-0 alerts, and head-tails failures', () => {
+test('output-filter: strips ANSI/spinners, folds green phases, surfaces exit-0 alerts, and keeps failures whole', () => {
 	assert.equal(stripAnsiAndSpinners('\x1b[32mspinner 1\rspinner 2\rDone\x1b[0m\nnext'), 'Done\nnext');
 	assert.deepEqual(computeWaterFillBudgets([100, 200, 10_000], 2000), [100, 200, 1700]);
 	assert.deepEqual(computeWaterFillBudgets([100, 2000, 2000], 400, 256), [100, 256, 256]);
@@ -34,14 +36,56 @@ test('output-filter: strips ANSI/spinners, folds green phases, surfaces exit-0 a
 	assert.match(filtered, /passing\/progress lines folded/);
 
 	const bigFail = Array.from({ length: 400 }, (_, i) => `error line ${i + 1}: ${'x'.repeat(60)}`).join('\n');
-	const sliced = filterShellOutput(bigFail, { isError: true, exitCode: 137, maxBytes: 2000 });
-	assert.match(sliced, /error line 1:/);
-	assert.match(sliced, /error line 400:/);
-	assert.match(sliced, /head 28% \/ tail 72%/);
-	assert.match(sliced, /OOM/);
+	const whole = filterShellOutput(bigFail, { isError: true, exitCode: 137 });
+	assert.ok(whole.startsWith(bigFail), 'nothing is dropped before the DSH spill policy saves a copy');
+	assert.match(whole, /OOM/);
+	const jsonFail = Array.from({ length: 200 }, (_, i) => JSON.stringify({ level: 30, msg: `step ${i}` })).join('\n');
+	assert.equal(filterShellOutput(jsonFail, { isError: true, exitCode: 1 }), jsonFail);
 
 	const pruned = `foo\n${HOST_PRUNED}\nbar`;
 	assert.equal(filterShellOutput(pruned, { isError: false, exitCode: 0 }), pruned);
+});
+
+test('zero-test alert and test summary read the runner, not any text that mentions tests', () => {
+	const zero = 'WARNING: 0 tests ran!';
+	for (const [text, expected] of [
+		['collected 0 items', true], ['ℹ tests 0\nℹ pass 0', true], ['No test files found, exiting with code 0', true],
+		['Ran 0 tests in 0.000s', true], ['  0 passing (2ms)', true],
+		['tests 0 failed', false], ['42 tests, 0 failed', false], ['ℹ tests 224\nℹ pass 224\nℹ fail 0', false],
+		['alert "WARNING: 0 tests ran!"', false], ['collected 0 items\n10 passed in 0.2s', false], ['10 passed', false],
+	]) assert.equal(detectExitZeroAlerts(text).includes(zero), expected, text);
+
+	for (const [text, expected] of [
+		['✔ a\nℹ tests 3\nℹ pass 2\nℹ fail 0\nℹ skipped 1\n', 'tests 3, pass 2, fail 0, skipped 1'],
+		['===== 12 passed, 1 skipped in 0.31s =====', '12 passed, 1 skipped in 0.31s'],
+		['Tests:       1 failed, 41 passed, 42 total', 'Tests:       1 failed, 41 passed, 42 total'],
+		['collected 0 items', 'collected 0 items'], ['Build ok', null], ['', null],
+	]) assert.equal(extractTestSummary(text), expected);
+});
+
+test('shell status comes from the last line only', () => {
+	for (const [text, isError, failed, exitCode] of [
+		['done', false, false, 0],
+		['boom\n[exit code: 3]', false, true, 3],
+		['[exit code: 0]\nboom\n[exit code: 1]', false, true, 1],
+		['yesterday: [exit code: 1]\nall good', false, false, 0],
+		['[exit code: 1]\nall good', false, false, 0],
+		['x\n[timed out after 5000ms]', false, true, null],
+		['x\n[killed by signal: SIGTERM]', false, true, null],
+		['spawn failed', true, true, null],
+	]) assert.deepEqual(readShellStatus(text, isError), { failed, exitCode }, text);
+});
+
+test('post-execute never drops shell output and raises test alerts only for checks', () => {
+	const run = (command, text) => enrichPostExecute({ get: () => undefined }, { name: 'pwsh', arguments: { command }, agent: { id: 's' } },
+		{ isError: false, content: [{ type: 'text', text }] }, { kind: 'accept' }).content?.[0].text ?? text;
+	const log = Array.from({ length: 301 }, (_, i) => (i === 150 ? 'migration 0042 rejected: column owner_id missing' : `[worker] request ${i} got 503 upstream unavailable`)).join('\n');
+	const failed = `${log}\n[output truncated; full output: C:/tmp/out.log]\n${log}\n[exit code: 1]`;
+	assert.equal(run('node migrate.js', failed), failed);
+	const echoed = `history: [exit code: 1]\n${log}`;
+	assert.equal(run('node report.js', echoed), echoed, 'a success that prints a marker stays a success');
+	assert.equal(run('Get-Content notes.md', 'collected 0 items'), 'collected 0 items');
+	assert.match(run('python -m pytest', 'collected 0 items'), /^WARNING: 0 tests ran!/);
 });
 
 test('error-hydrate: extracts ±2 lines inside cwd, skips code frames and blocks sensitive/outside paths', () => {
@@ -163,9 +207,7 @@ test('enrichPostExecute: integrates pwsh hydrate, ENOENT suggest, edit hints, an
 		assert.deepEqual(rVal, { kind: 'accept', value: { custom: true } });
 		assert.equal(Object.hasOwn(rVal, 'content'), false);
 
-		// 6. Single huge line obeys maxBytes in headTailFailure, and read_slices keeps truncated content
-		const hugeFail = filterShellOutput('x'.repeat(30_000), { isError: true, exitCode: 1, maxBytes: 2000 });
-		assert.ok(Buffer.byteLength(hugeFail, 'utf8') <= 2000);
+		// 6. read_slices keeps truncated content of a single huge line
 		writeFileSync(join(dir, 'oneliner.txt'), 'a'.repeat(30_000));
 		const sliceOut = executeReadSlices({ slices: [{ file_path: 'oneliner.txt', offset: 1, limit: 1 }] }, dir);
 		assert.match(sliceOut, /1: a{20,}/);

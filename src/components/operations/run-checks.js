@@ -1,11 +1,15 @@
 /**
  * Native `run_checks` tool (enabled only in `full` profile):
  * Runs up to 8 verification commands concurrently through DSH's `shell` service,
- * respecting the Windows PowerShell 7 guard, with bounded concurrency, failFast,
- * ANSI/spinner filtering, and error-context hydration.
+ * under the calling session's sandbox policy and the Windows PowerShell 7 guard,
+ * with bounded concurrency, failFast, ANSI/spinner filtering, and error-context
+ * hydration.
+ *
+ * A command that never ran is `NOT RUN`, never a failed check: the two call for
+ * opposite reactions.
  */
 import { defineTool } from '@deepseek-ai/dsh-tools';
-import { detectExitZeroAlerts, filterShellOutput, stripAnsiAndSpinners } from './output-filter.js';
+import { detectExitZeroAlerts, extractTestSummary, filterShellOutput, stripAnsiAndSpinners } from './output-filter.js';
 import { hydrateErrorContext } from './error-hydrate.js';
 
 const MAX_CHECKS = 8;
@@ -13,6 +17,9 @@ const MAX_CONCURRENCY = 6;
 const DEFAULT_CONCURRENCY = 4;
 const DEFAULT_TIMEOUT_MS = 120_000;
 const MAX_TIMEOUT_MS = 300_000;
+/** Beyond this the shell itself keeps the tail and saves the whole stream to a file. */
+const STDOUT_MAX_BYTES = 32 * 1024;
+const TEST_NAME_RE = /\b(?:tests?|pytest|vitest|jest|mocha|unit|e2e|spec)\b/iu;
 
 function resolveCwd(ctx, exec) {
 	if (typeof exec?.host?.cwd === 'string' && exec.host.cwd) return exec.host.cwd;
@@ -25,7 +32,29 @@ function resolveCwd(ctx, exec) {
 	return process.cwd();
 }
 
-export async function executeRunChecks(args, { shell, cwd, signal, powershell = null, isRemoteHost = false } = {}) {
+/**
+ * The calling session's sandbox policy, as the native shell tools resolve it.
+ * Without it the executor falls back to the deployment default, which can be
+ * unusable or wider than what the session allows.
+ */
+function resolveSandbox(ctx, shell, exec) {
+	if (shell?.sandboxMode === undefined) return {};
+	const service = ctx.get('sandboxPolicy');
+	const session = exec?.agent?.session;
+	if (typeof service?.resolve !== 'function' || (exec?.agent && !session)) {
+		return { blocked: 'the sandbox policy of this session could not be resolved.' };
+	}
+	return { sandboxPolicy: service.resolve(session ? { session } : {}) };
+}
+
+/** One stream with the notice that names the saved full copy, when there is one. */
+function streamText(stream) {
+	if (!stream?.text && !stream?.truncated) return '';
+	if (!stream.truncated) return stream.text;
+	return `${stream.text}\n[output truncated; full output: ${stream.spillPath ?? '(unavailable)'}]`;
+}
+
+export async function executeRunChecks(args, { shell, cwd, signal, powershell = null, isRemoteHost = false, sandboxPolicy } = {}) {
 	const rawChecks = Array.isArray(args?.checks) ? args.checks.slice(0, MAX_CHECKS) : [];
 	if (rawChecks.length === 0) return 'No checks provided.';
 
@@ -67,40 +96,51 @@ export async function executeRunChecks(args, { shell, cwd, signal, powershell = 
 
 		const timeoutMs = Math.max(1000, Math.min(MAX_TIMEOUT_MS, Number.isFinite(item?.timeoutMs) ? Math.floor(item.timeoutMs) : DEFAULT_TIMEOUT_MS));
 		const t0 = performance.now();
+		let started = false;
 		try {
 			const spec = shell.resolve({
 				command,
 				workdir: cwd,
 				timeoutMs,
 				onExpiry: 'kill',
-				stdoutMaxBytes: 256 * 1024,
+				stdoutMaxBytes: STDOUT_MAX_BYTES,
 				signal: controller.signal,
+				...(sandboxPolicy === undefined ? {} : { sandboxPolicy }),
 			});
-			const res = await (await shell.execute(spec)).result();
+			const running = await shell.execute(spec);
+			started = true;
+			const res = await running.result();
 			const durationMs = Math.round(performance.now() - t0);
-			const combined = [res.stdout?.text ?? '', res.stderr?.text ? `[stderr]\n${res.stderr.text}` : ''].filter(Boolean).join('\n');
-			const exitCode = typeof res.exitCode === 'number' ? res.exitCode : (res.timedOut ? 124 : 1);
-			const status = res.timedOut ? 'TIMEOUT' : res.aborted ? 'ABORTED' : exitCode === 0 ? 'PASS' : 'FAIL';
+			const stderr = streamText(res.stderr);
+			const combined = [streamText(res.stdout), stderr && `[stderr]\n${stderr}`].filter(Boolean).join('\n');
+			const exitCode = typeof res.exitCode === 'number' ? res.exitCode : null;
+			const status = res.sandbox?.runnerFailed ? 'NOT RUN'
+				: res.timedOut ? 'TIMEOUT' : res.aborted ? 'ABORTED' : exitCode === 0 ? 'PASS' : 'FAIL';
 			if (status !== 'PASS') {
 				failedAlready = true;
 				if (failFast) controller.abort();
 			}
-			let detail = filterShellOutput(combined, {
-				isError: status !== 'PASS',
-				exitCode,
-				maxBytes: status === 'PASS' ? 1200 : 4000,
-			});
+			let detail = filterShellOutput(combined, { isError: status !== 'PASS', exitCode });
+			if (res.sandbox?.denied) detail = `${detail}\n[sandbox: file access denied under ${res.sandbox.mode} mode]`;
+			if (status === 'FAIL' && exitCode === null) detail = `${detail}\n[ended by signal ${res.signal ?? 'unknown'}]`;
 			if (status !== 'PASS' && cwd && !isRemoteHost) {
 				const hydrated = hydrateErrorContext(stripAnsiAndSpinners(combined), cwd);
 				if (hydrated) detail = `${detail}\n\n${hydrated}`;
 			}
 			const hasAlerts = status === 'PASS' && detectExitZeroAlerts(combined).length > 0;
-			results[idx] = { name, status, exitCode, durationMs, detail, hasAlerts };
+			const tests = extractTestSummary(combined)
+				?? (status === 'PASS' && (TEST_NAME_RE.test(command) || TEST_NAME_RE.test(name)) ? 'test count unknown' : null);
+			results[idx] = { name, status, exitCode, durationMs, detail, hasAlerts, tests };
 		} catch (err) {
 			const durationMs = Math.round(performance.now() - t0);
 			failedAlready = true;
 			if (failFast) controller.abort();
-			results[idx] = { name, status: 'FAIL', exitCode: 1, durationMs, detail: err?.message ?? 'Execution error.' };
+			const aborted = controller.signal.aborted;
+			results[idx] = {
+				name, durationMs, exitCode: null,
+				status: aborted ? 'ABORTED' : started ? 'ERROR' : 'NOT RUN',
+				detail: `${aborted ? 'Aborted.' : started ? 'The command did not finish, so its result is unknown.' : 'The command did not run, so this says nothing about the code.'}\n${err?.message ?? 'Execution error.'}`,
+			};
 		}
 	};
 
@@ -117,14 +157,15 @@ export async function executeRunChecks(args, { shell, cwd, signal, powershell = 
 	await Promise.all(workers);
 	signal?.removeEventListener?.('abort', onOuterAbort);
 
-	const summary = results.map((r) => `- ${r.status.padEnd(7)} ${r.name} (${r.durationMs} ms${r.exitCode !== null ? `, exit ${r.exitCode}` : ''})`);
+	const summary = results.map((r) => `- ${r.status.padEnd(7)} ${r.name} (${r.durationMs} ms${r.exitCode !== null ? `, exit ${r.exitCode}` : ''})${r.tests ? ` — ${r.tests}` : ''}`);
 	const details = [];
 	for (const r of results) {
 		if (r.status !== 'PASS' || r.hasAlerts) {
 			details.push(`=== ${r.name} [${r.status}] ===\n${r.detail || '(no output)'}`);
 		}
 	}
-	const header = `run_checks (${results.filter((r) => r.status === 'PASS').length}/${results.length} passed):`;
+	const notRun = results.filter((r) => r.status === 'NOT RUN').length;
+	const header = `run_checks (${results.filter((r) => r.status === 'PASS').length}/${results.length} passed${notRun ? `, ${notRun} not run` : ''}):`;
 	return [header, ...summary, ...(details.length ? ['', ...details] : [])].join('\n');
 }
 
@@ -150,12 +191,18 @@ export function createRunChecksTool(ctx, powershell = null) {
 			failFast: { oneOf: [{ type: 'boolean' }, { type: 'null' }], description: 'Stop scheduling remaining checks on first failure.' },
 		},
 		output: { schema: { type: 'string' }, render: (_, text) => [{ type: 'text', text }] },
-		execute: async (args, exec) => executeRunChecks(args, {
-			shell: ctx.get('shell'),
-			cwd: resolveCwd(ctx, exec),
-			signal: exec?.signal,
-			powershell,
-			isRemoteHost: Boolean(exec?.host),
-		}),
+		execute: async (args, exec) => {
+			const shell = ctx.get('shell');
+			const { sandboxPolicy, blocked } = resolveSandbox(ctx, shell, exec);
+			if (blocked) return `Blocked: ${blocked}`;
+			return executeRunChecks(args, {
+				shell,
+				cwd: resolveCwd(ctx, exec),
+				signal: exec?.signal,
+				powershell,
+				isRemoteHost: Boolean(exec?.host),
+				sandboxPolicy,
+			});
+		},
 	});
 }

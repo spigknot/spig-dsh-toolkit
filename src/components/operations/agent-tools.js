@@ -9,8 +9,8 @@
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { replaceFile } from './lock.js';
 import { readJson, refused, SeriesError } from './series.js';
-import { resolveInsideCwd } from './error-hydrate.js';
-import { formatOutline, getFileOutline } from './outliners.js';
+import { locateInsideCwd } from './error-hydrate.js';
+import { formatOutline, getFileOutline, OUTLINE_MAX_BYTES } from './outliners.js';
 import { executeReadSlices } from './read-slices.js';
 import { executeBatchSearch } from './batch-search.js';
 import { buildWorkspaceSnapshot } from './session-snapshot.js';
@@ -93,9 +93,13 @@ export function createReadonlyToolDefinitions(ctx, { git = true } = {}) {
 			const mode = args?.mode === 'skeleton' ? 'skeleton' : 'outline';
 			const blocks = [];
 			for (const p of paths) {
-				const resolved = resolveInsideCwd(cwd, String(p ?? ''));
+				const resolved = locateInsideCwd(cwd, String(p ?? ''));
 				if (!resolved) {
 					blocks.push(`${p}: (not found, outside workspace, or restricted)`);
+					continue;
+				}
+				if (resolved.size > OUTLINE_MAX_BYTES) {
+					blocks.push(`${resolved.rel}: (too large to outline: ${(resolved.size / 1048576).toFixed(1)} MiB; use read_slices with lineRanges)`);
 					continue;
 				}
 				blocks.push(formatOutline(resolved.rel, getFileOutline(resolved.realFile), { mode }));

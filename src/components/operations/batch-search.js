@@ -14,6 +14,8 @@ const MAX_QUERIES = 8;
 const MAX_TOTAL_BYTES = 24_000;
 const MAX_FILES_WALK = 5000;
 const MAX_FILE_BYTES = 512 * 1024;
+/** For the one file a query names in `path`. */
+const MAX_NAMED_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_MATCHES_PER_QUERY = 40;
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', '.next', '.nuxt', 'target', '__pycache__', '.venv', 'venv', 'coverage', '.cache']);
@@ -39,50 +41,82 @@ function shouldSkipFile(name) {
 	return false;
 }
 
+/**
+ * Files under `subPath`, or null when it is missing, outside the workspace or
+ * restricted. `named` marks a query for one file; `partial` a walk that stopped.
+ */
 function walkFiles(rootDir, subPath = '') {
 	const start = subPath ? resolve(rootDir, subPath) : rootDir;
 	let realStart;
-	try { realStart = realpathSync(start); } catch { return []; }
+	try { realStart = realpathSync(start); } catch { return null; }
 	const relStart = relative(rootDir, realStart).replace(/\\/g, '/');
-	if (relStart === '..' || relStart.startsWith('../') || relStart.startsWith('/') || isAbsolute(relStart) || /^[A-Za-z]:/u.test(relStart)) return [];
+	if (relStart === '..' || relStart.startsWith('../') || relStart.startsWith('/') || isAbsolute(relStart) || /^[A-Za-z]:/u.test(relStart)) return null;
 
 	try {
 		const st = statSync(realStart);
-		if (st.isFile()) return [relStart || basename(realStart)];
-	} catch { return []; }
+		if (st.isFile()) {
+			if (isSensitivePath(start) || isSensitivePath(realStart)) return null;
+			return { files: [relStart || basename(realStart)], base: '', named: true, partial: false };
+		}
+	} catch { return null; }
 
 	const files = [];
 	const stack = [relStart];
-	while (stack.length > 0 && files.length < MAX_FILES_WALK) {
+	let partial = false;
+	while (stack.length > 0 && !partial) {
 		const relDir = stack.pop();
 		const absDir = relDir ? join(rootDir, relDir) : rootDir;
 		let entries;
 		try { entries = readdirSync(absDir, { withFileTypes: true }); } catch { continue; }
 		for (const entry of entries) {
-			if (files.length >= MAX_FILES_WALK) break;
 			if (entry.isDirectory()) {
 				if (!SKIP_DIRS.has(entry.name)) stack.push(relDir ? `${relDir}/${entry.name}` : entry.name);
 			} else if (entry.isFile() && !shouldSkipFile(entry.name)) {
+				if (files.length >= MAX_FILES_WALK) { partial = true; break; }
 				files.push(relDir ? `${relDir}/${entry.name}` : entry.name);
 			}
 		}
 	}
-	return files;
+	return { files, base: relStart, named: false, partial };
 }
 
+const pathProblem = (q) => `[path not found, outside workspace, or restricted: ${q.path}]`;
+
+/** What a search did not look at, so an empty answer is not read as "none exist". */
+function coverageNote({ partial = false, large = [] }) {
+	const notes = [];
+	if (partial) notes.push(`stopped after ${MAX_FILES_WALK} files; narrow "path"`);
+	if (large.length > 0) {
+		const names = large.slice(0, 3).join(', ') + (large.length > 3 ? ', ...' : '');
+		notes.push(`${large.length} file(s) over ${MAX_FILE_BYTES / 1024} KiB not searched: ${names}; name one in "path" to search it`);
+	}
+	return notes.length > 0 ? `[partial coverage: ${notes.join('; ')}]` : '';
+}
+
+/** One pass over the glob, so generated syntax is never read as a wildcard again. */
 function globToRegex(glob) {
-	const escaped = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&')
-		.replace(/\*\*\//g, '(?:.+/)?')
-		.replace(/\*\*/g, '.*')
-		.replace(/\*/g, '[^/]*')
-		.replace(/\?/g, '[^/]');
-	return new RegExp(`^${escaped}$`, 'iu');
+	let out = '';
+	let group = false;
+	for (let i = 0; i < glob.length; i += 1) {
+		const ch = glob[i];
+		if (ch === '*' && glob[i + 1] === '*') {
+			if (glob[i + 2] === '/') { out += '(?:.+/)?'; i += 2; } else { out += '.*'; i += 1; }
+		} else if (ch === '*') out += '[^/]*';
+		else if (ch === '?') out += '[^/]';
+		else if (ch === '{' && !group && glob.indexOf('}', i) > i) { out += '(?:'; group = true; }
+		else if (ch === '}' && group) { out += ')'; group = false; }
+		else if (ch === ',' && group) out += '|';
+		else out += ch.replace(/[.+^${}()|[\]\\]/u, '\\$&');
+	}
+	return new RegExp(`^${out}$`, 'iu');
 }
 
-function matchesInclude(rel, include) {
-	if (!include || typeof include !== 'string') return true;
-	const re = globToRegex(include.includes('/') ? include : `**/${include}`);
-	return re.test(rel);
+/** Matches from the workspace root or from the queried directory. */
+function globMatcher(glob, base) {
+	const pattern = glob.replace(/\\/g, '/').replace(/^\.\//u, '');
+	const re = globToRegex(pattern.includes('/') ? pattern : `**/${pattern}`);
+	const prefix = base ? `${base}/` : '';
+	return (rel) => re.test(rel) || (prefix !== '' && rel.startsWith(prefix) && re.test(rel.slice(prefix.length)));
 }
 
 function enclosingLabel(absPath, lineNum) {
@@ -129,15 +163,21 @@ function runTextOrSymbolQuery(rootDir, q, isSymbol) {
 		return `[invalid regex: ${err.message}]`;
 	}
 
-	const files = walkFiles(rootDir, q.path ?? '').filter((f) => matchesInclude(f, q.include));
-	const hits = [];
+	const walk = walkFiles(rootDir, q.path ?? '');
+	if (!walk) return pathProblem(q);
+	const included = typeof q.include === 'string' && q.include.trim() ? globMatcher(q.include.trim(), walk.base) : () => true;
+	const maxFileBytes = walk.named ? MAX_NAMED_FILE_BYTES : MAX_FILE_BYTES;
+	const large = [];
+	// Kept per rank, so a definition found late still enters the answer.
+	const ranked = [[], [], [], [], []];
 	const counts = new Map();
 
-	for (const rel of files) {
+	for (const rel of walk.files) {
+		if (!included(rel)) continue;
 		const abs = join(rootDir, rel);
 		let st;
 		try { st = statSync(abs); } catch { continue; }
-		if (st.size > MAX_FILE_BYTES) continue;
+		if (st.size > maxFileBytes) { large.push(rel); continue; }
 		let raw;
 		try { raw = readFileSync(abs, 'utf8'); } catch { continue; }
 		if (raw.includes('\0')) continue;
@@ -146,32 +186,39 @@ function runTextOrSymbolQuery(rootDir, q, isSymbol) {
 		for (let i = 0; i < lines.length; i += 1) {
 			if (!re.test(lines[i])) continue;
 			fileCount += 1;
-			if (outputMode === 'content' && hits.length < MAX_MATCHES_PER_QUERY * 3) {
+			if (outputMode === 'content') {
 				const rank = isSymbol ? classifySymbolLine(rel, lines[i], pattern) : 2;
-				hits.push({ rel, abs, line: i + 1, text: lines[i].trim().slice(0, 180), rank });
+				if (ranked[rank].length < MAX_MATCHES_PER_QUERY) {
+					ranked[rank].push({ rel, abs, line: i + 1, text: lines[i].trim().slice(0, 180) });
+				}
 			}
 		}
 		if (fileCount > 0) counts.set(rel, fileCount);
 	}
 
-	if (counts.size === 0) return '(no matches)';
-	if (outputMode === 'files_with_matches') {
-		return [...counts.keys()].slice(0, MAX_MATCHES_PER_QUERY).join('\n');
+	// First, because the query budget cuts from the end.
+	const note = coverageNote({ partial: walk.partial, large });
+	const answer = (rows) => (note ? [note, ...rows] : rows).join('\n');
+	if (counts.size === 0) return answer([note ? '(no matches in the files searched)' : '(no matches)']);
+	if (outputMode !== 'content') {
+		const rows = [...counts].slice(0, MAX_MATCHES_PER_QUERY).map(([f, c]) => (outputMode === 'count' ? `${f}: ${c}` : f));
+		if (counts.size > rows.length) rows.push(`[... ${counts.size - rows.length} more files]`);
+		return answer(rows);
 	}
-	if (outputMode === 'count') {
-		return [...counts.entries()].slice(0, MAX_MATCHES_PER_QUERY).map(([f, c]) => `${f}: ${c}`).join('\n');
-	}
-	if (isSymbol) hits.sort((a, b) => a.rank - b.rank || a.rel.localeCompare(b.rel) || a.line - b.line);
-	const shown = hits.slice(0, MAX_MATCHES_PER_QUERY);
+	if (isSymbol) for (const list of ranked) list.sort((a, b) => a.rel.localeCompare(b.rel) || a.line - b.line);
+	const shown = ranked.flat().slice(0, MAX_MATCHES_PER_QUERY);
+	const total = [...counts.values()].reduce((sum, n) => sum + n, 0);
 	const rows = shown.map((h) => `${h.rel}:${h.line}${enclosing ? enclosingLabel(h.abs, h.line) : ''}: ${h.text}`);
-	if (hits.length > shown.length) rows.push(`[... ${hits.length - shown.length} more matches omitted]`);
-	return rows.join('\n');
+	if (total > shown.length) rows.push(`[... ${total - shown.length} more matches omitted]`);
+	return answer(rows);
 }
 
 function runGlobOrFuzzyQuery(rootDir, q, isFuzzy) {
 	const pattern = String(q.pattern ?? '').trim();
 	if (!pattern) return '[empty pattern]';
-	const files = walkFiles(rootDir, q.path ?? '');
+	const walk = walkFiles(rootDir, q.path ?? '');
+	if (!walk) return pathProblem(q);
+	const { files } = walk;
 	let matched;
 	if (isFuzzy) {
 		const needle = pattern.toLowerCase();
@@ -181,9 +228,8 @@ function runGlobOrFuzzyQuery(rootDir, q, isFuzzy) {
 			return tokens.every((t) => low.includes(t));
 		});
 	} else {
-		const hasGlob = /[*?\[]/u.test(pattern);
-		const re = hasGlob ? globToRegex(pattern.includes('/') ? pattern : `**/${pattern}`) : new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu');
-		matched = files.filter((f) => re.test(f));
+		const literal = pattern.replace(/\\/g, '/').toLowerCase();
+		matched = files.filter(/[*?{]/u.test(pattern) ? globMatcher(pattern, walk.base) : (f) => f.toLowerCase().includes(literal));
 	}
 	if (q.sortBy === 'mtime') {
 		matched = matched.map((f) => {
@@ -192,10 +238,11 @@ function runGlobOrFuzzyQuery(rootDir, q, isFuzzy) {
 			return { f, mtime };
 		}).sort((a, b) => b.mtime - a.mtime).map((x) => x.f);
 	}
-	if (matched.length === 0) return '(no matching files)';
+	const note = coverageNote({ partial: walk.partial });
+	if (matched.length === 0) return note ? `${note}\n(no matching files in the part walked)` : '(no matching files)';
 	const shown = matched.slice(0, MAX_MATCHES_PER_QUERY);
 	if (matched.length > shown.length) shown.push(`[... ${matched.length - shown.length} more files]`);
-	return shown.join('\n');
+	return (note ? [note, ...shown] : shown).join('\n');
 }
 
 function runRelatedQuery(rootDir, q) {
@@ -212,7 +259,8 @@ function runRelatedQuery(rootDir, q) {
 	}
 
 	const stem = basename(resolved.rel, extname(resolved.rel));
-	const allFiles = walkFiles(rootDir, '');
+	const walk = walkFiles(rootDir, '');
+	const allFiles = walk?.files ?? [];
 	const tests = allFiles.filter((f) => f !== resolved.rel && f.toLowerCase().includes(stem.toLowerCase()) && /(?:test|spec)/iu.test(f)).slice(0, 8);
 
 	const importers = [];
@@ -226,6 +274,8 @@ function runRelatedQuery(rootDir, q) {
 	}
 
 	const lines = [`Related to ${resolved.rel}:`];
+	const note = coverageNote({ partial: walk?.partial });
+	if (note) lines.push(`  ${note}`);
 	lines.push(`  imports: ${imports.size ? [...imports].slice(0, 12).join(', ') : '(none)'}`);
 	lines.push(`  importers: ${importers.length ? importers.join(', ') : '(none)'}`);
 	lines.push(`  tests: ${tests.length ? tests.join(', ') : '(none)'}`);

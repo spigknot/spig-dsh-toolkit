@@ -141,7 +141,7 @@ test('no model, session event or sibling code; only the Windows module may touch
     if (file === 'powershell.js') assert.doesNotMatch(code, /\.get\('(?!shell'|tools'|dsh-win-pwsh7')|node:child_process/);
     else if (file === 'post-execute.js') assert.doesNotMatch(code, /\.get\('(?!sessions'|tokenMeter')|tools\/pre-execute|\.guard\(|node:child_process/);
     else if (file === 'agent-tools.js') assert.doesNotMatch(code, /\.get\('(?!tools'|systemPrompt'|sessions')|tools\/pre-execute|\.guard\(|node:child_process/);
-    else if (file === 'run-checks.js') assert.doesNotMatch(code, /\.get\('(?!shell'|sessions')|tools\/pre-execute|\.guard\(|node:child_process/);
+    else if (file === 'run-checks.js') assert.doesNotMatch(code, /\.get\('(?!shell'|sessions'|sandboxPolicy')|tools\/pre-execute|\.guard\(|node:child_process/);
     else if (file === 'capabilities.js') assert.doesNotMatch(code, /\.get\('(?!shell')|tools\/pre-execute|\.guard\(/);
     else if (file === 'batch-search.js' || file === 'session-snapshot.js') assert.doesNotMatch(code, /(?:ctx|web)\.get\(|tools\/pre-execute|\.guard\(/);
     else assert.doesNotMatch(code, /(?:ctx|web)\.get\('(?!connection')|tools\/pre-execute|\.guard\(/);

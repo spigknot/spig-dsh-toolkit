@@ -1,6 +1,9 @@
 /**
  * Pure terminal output normalization, water-filling budget allocation, green-phase
- * folding, exit-0 alerts, and root-cause Head-Tail slicing for SPIG Ops.
+ * folding, exit-0 alerts, and test-count extraction for SPIG Ops.
+ *
+ * Failure output is never shortened here: what this module drops never reaches
+ * the DSH spill policy, which saves a recoverable copy before it shortens.
  */
 
 export const HOST_PRUNED = '[... tool result middle pruned ...]';
@@ -102,13 +105,23 @@ const GREEN_PHASE_RE = /^\s*(?:[✔✓]\s|ok\s+\S+|PASS\s+\S+|passed\s+\S+|Compi
 const KEEP_LINE_RE = /\b(?:error|fail(?:ed|ure)?|warn(?:ing)?|exception|panic|fatal|assert|traceback|skipped|todo|cancelled|exit code)\b|✖|✗|✘|FAIL|ERR!/iu;
 const PINO_INFO_RE = /^\s*\{[^\n]*"level"\s*:\s*(?:10|20|30|"(?:trace|debug|info)")[^\n]*\}\s*$/iu;
 
+const CHECK_COMMAND_RE = /\b(?:tests?|pytest|vitest|jest|mocha|ava|ctest|nextest|rspec|phpunit|playwright|unittest|lint|eslint|ruff|biome|tsc|typecheck|check|build|gradlew?|mvn|msbuild|make|cargo|npm t)\b/iu;
+
+/** Whether a shell command is a verification, so its output may carry test alerts. */
+export function isCheckCommand(command) {
+	return typeof command === 'string' && CHECK_COMMAND_RE.test(command);
+}
+
+const ZERO_TESTS_RE = /^\W*(?:tests\s+0\s*$|collected\s+0\s+items\b|ran\s+0\s+tests\b|0\s+passing\b|no\s+tests?\s+(?:files?\s+)?(?:found|ran)\b|0\s+tests?\s+(?:ran|passed|executed)\b)/imu;
+const SOME_TESTS_RE = /(?:^|[^\d.])[1-9]\d*\s+(?:tests?\s+)?(?:passed|passing|pass)\b|^\W*(?:tests|pass)\s+[1-9]\d*\s*$|\b[1-9]\d*\s+tests?\b/imu;
+
 /**
  * Detect exit-0 silent traps (0 tests ran, skipped tests, warnings) so they
  * are surfaced prominently even when a command exits with code 0.
  */
 export function detectExitZeroAlerts(text) {
 	const alerts = [];
-	if (/\b(?:0\s+tests?\s+(?:ran|passed|executed)|tests\s+0\b|collected\s+0\s+items|no\s+tests?\s+(?:found|ran)|0\s+passing)\b/iu.test(text)) {
+	if (ZERO_TESTS_RE.test(text) && !SOME_TESTS_RE.test(text)) {
 		alerts.push('WARNING: 0 tests ran!');
 	}
 	const skipMatch = /\b([1-9]\d*)\s+skipped\b|\bskipped\s+([1-9]\d*)\b/iu.exec(text);
@@ -121,6 +134,26 @@ export function detectExitZeroAlerts(text) {
 		alerts.push(`Notice: ${warnCount} warnings in output`);
 	}
 	return alerts;
+}
+
+const TAP_COUNT_RE = /^\W*(tests|pass|fail|skipped)\s+(\d+)\s*$/iu;
+const SUMMARY_LINE_RE = /\b\d+\s+(?:tests?\s+)?(?:passed|passing|failed|failing)\b|\bcollected\s+0\s+items\b|\bran\s+\d+\s+tests?\b/iu;
+
+/**
+ * The counts a test runner printed, in its own words, or null when it printed
+ * none. Null means unknown, never zero.
+ */
+export function extractTestSummary(text, maxChars = 160) {
+	const lines = stripAnsiAndSpinners(text).split('\n').slice(-400);
+	const tap = new Map();
+	let last = null;
+	for (const line of lines) {
+		const count = TAP_COUNT_RE.exec(line);
+		if (count) tap.set(count[1].toLowerCase(), count[2]);
+		else if (SUMMARY_LINE_RE.test(line)) last = line.trim().replace(/^[=\s]+|[=\s]+$/gu, '');
+	}
+	const summary = tap.has('tests') ? [...tap].map(([name, n]) => `${name} ${n}`).join(', ') : last;
+	return summary ? summary.slice(0, maxChars) : null;
 }
 
 /**
@@ -174,89 +207,21 @@ export function foldSuccessOutput(text) {
 }
 
 /**
- * Smart Head-Tail truncation for large failures: keeps 28% from the head
- * (first root cause) and 72% from the tail (final failure/summary).
- */
-export function headTailFailure(text, maxBytes = 12_000) {
-	if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
-	const sliceUtf8Head = (str, bytes) => {
-		if (bytes <= 0) return '';
-		const buf = Buffer.from(str, 'utf8');
-		if (buf.length <= bytes) return str;
-		let end = bytes;
-		while (end > 0 && (buf[end] & 0xc0) === 0x80) end -= 1;
-		return buf.subarray(0, end).toString('utf8');
-	};
-	const sliceUtf8Tail = (str, bytes) => {
-		if (bytes <= 0) return '';
-		const buf = Buffer.from(str, 'utf8');
-		if (buf.length <= bytes) return str;
-		let start = buf.length - bytes;
-		while (start < buf.length && (buf[start] & 0xc0) === 0x80) start += 1;
-		return buf.subarray(start).toString('utf8');
-	};
-	const lines = text.split('\n');
-	const headBudget = Math.floor(maxBytes * 0.28);
-	const tailBudget = maxBytes - headBudget - 96;
-
-	const head = [];
-	let headBytes = 0;
-	let headIdx = 0;
-	for (; headIdx < lines.length; headIdx += 1) {
-		const cost = Buffer.byteLength(lines[headIdx], 'utf8') + 1;
-		if (head.length > 0 && headBytes + cost > headBudget) break;
-		head.push(lines[headIdx]);
-		headBytes += cost;
-	}
-
-	const tail = [];
-	let tailBytes = 0;
-	let tailIdx = lines.length - 1;
-	for (; tailIdx >= headIdx; tailIdx -= 1) {
-		const cost = Buffer.byteLength(lines[tailIdx], 'utf8') + 1;
-		if (tail.length > 0 && tailBytes + cost > tailBudget) break;
-		tail.push(lines[tailIdx]);
-		tailBytes += cost;
-	}
-	tail.reverse();
-
-	const omitted = Math.max(0, tailIdx - headIdx + 1);
-	if (omitted > 0) {
-		const assembled = [
-		...head,
-		`[... ${omitted} middle failure lines omitted (head 28% / tail 72%) ...]`,
-		...tail,
-		].join('\n');
-		if (Buffer.byteLength(assembled, 'utf8') <= maxBytes) return assembled;
-	}
-	const marker = '\n[... failure output truncated to byte budget (head 28% / tail 72%) ...]\n';
-	const usable = Math.max(64, maxBytes - Buffer.byteLength(marker, 'utf8'));
-	const hBytes = Math.floor(usable * 0.28);
-	const tBytes = Math.max(32, usable - hBytes);
-	return `${sliceUtf8Head(text, hBytes)}${marker}${sliceUtf8Tail(text, tBytes)}`;
-}
-
-/**
  * Filter shell/check output while preserving host-pruned markers and errors.
  */
-export function filterShellOutput(text, { isError = false, exitCode = null, maxBytes = 12_000 } = {}) {
+export function filterShellOutput(text, { isError = false, exitCode = null, alerts: wantAlerts = true } = {}) {
 	if (typeof text !== 'string' || text.length === 0) return text;
 	if (text.includes(HOST_PRUNED)) return text;
 
-	let out = stripAnsiAndSpinners(text);
-	out = filterJsonInfoLogs(out);
-
+	const clean = stripAnsiAndSpinners(text);
 	if (isError) {
-		out = headTailFailure(out, maxBytes);
 		const fatal = decodeFatalExitCode(exitCode);
-		if (fatal && !out.includes(fatal)) {
-			out = `${out}\n[${fatal}]`;
-		}
-		return out;
+		return fatal && !clean.includes(fatal) ? `${clean}\n[${fatal}]` : clean;
 	}
 
+	let out = filterJsonInfoLogs(clean);
 	out = foldSuccessOutput(out);
-	const alerts = detectExitZeroAlerts(out);
+	const alerts = wantAlerts ? detectExitZeroAlerts(clean) : [];
 	if (alerts.length > 0) {
 		out = `${alerts.join(' | ')}\n${out}`;
 	}

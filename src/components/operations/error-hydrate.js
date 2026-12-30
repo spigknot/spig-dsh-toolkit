@@ -19,7 +19,13 @@ export function isSensitivePath(filePath) {
 	return SENSITIVE_FILE_RE.test(base);
 }
 
-export function resolveInsideCwd(cwd, rawPath) {
+export function resolveInsideCwd(cwd, rawPath, { maxBytes = MAX_FILE_BYTES } = {}) {
+	const found = locateInsideCwd(cwd, rawPath);
+	return found && found.size <= maxBytes ? { realFile: found.realFile, rel: found.rel } : null;
+}
+
+/** Like `resolveInsideCwd` without the size limit. Null stays silent about why. */
+export function locateInsideCwd(cwd, rawPath) {
 	if (typeof cwd !== 'string' || !cwd || typeof rawPath !== 'string' || !rawPath) return null;
 	if (rawPath.includes('\0') || rawPath.startsWith('node:') || rawPath.startsWith('internal/')) return null;
 	const cleaned = rawPath.replace(/^file:\/\/\/?/iu, '').replace(/^\/([A-Za-z]:[\\/])/u, '$1');
@@ -32,8 +38,8 @@ export function resolveInsideCwd(cwd, rawPath) {
 		const rel = relative(realRoot, realFile);
 		if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null;
 		const st = statSync(realFile);
-		if (!st.isFile() || st.size > MAX_FILE_BYTES) return null;
-		return { realFile, rel: rel.replace(/\\/g, '/') };
+		if (!st.isFile()) return null;
+		return { realFile, rel: rel.replace(/\\/g, '/'), size: st.size };
 	} catch {
 		return null;
 	}
