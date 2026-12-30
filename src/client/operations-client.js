@@ -362,6 +362,32 @@ function createOperationsClient(require) {
           confirmed("forget", "forgetConfirm", () => act("forget-legacy")))));
   }
 
+  // Colours the title of a report notice in the chat, and no other notice. DSH
+  // marks a notice with its producer but has no colour for it, and CSS cannot
+  // match text, so an empty animation tells when such a row enters the page.
+  // Unlike an observer, it costs nothing while a reply is being written.
+  const NOTICE_MARK = "data-spig-ops-report-notice";
+  const NOTICE_ANIMATION = "spig-ops-notice-enter";
+  const NOTICE_CSS = `@keyframes ${NOTICE_ANIMATION}{from{outline-color:transparent}to{outline-color:transparent}}
+[data-context-source]{animation:${NOTICE_ANIMATION} 1ms}
+[${NOTICE_MARK}]{color:var(--dsw-alias-state-warn-primary,#d99a00)}`;
+  function highlightReportNotices(doc) {
+    const onEnter = (event) => {
+      if (event.animationName !== NOTICE_ANIMATION || event.target.textContent !== "spig-ops") return;
+      const summary = event.target.parentElement?.querySelector("[data-context-summary]");
+      if (summary?.textContent.startsWith("Subagent report:")) summary.setAttribute(NOTICE_MARK, "");
+    };
+    const style = doc.createElement("style");
+    style.textContent = NOTICE_CSS;
+    doc.addEventListener("animationstart", onEnter);
+    doc.head.appendChild(style);
+    return () => {
+      doc.removeEventListener("animationstart", onEnter);
+      style.remove();
+      for (const node of doc.querySelectorAll(`[${NOTICE_MARK}]`)) node.removeAttribute(NOTICE_MARK);
+    };
+  }
+
   return {
     name: "spig-dsh-toolkit:client:operations",
     inject: ["slots", "connection", "locale"],
@@ -369,6 +395,7 @@ function createOperationsClient(require) {
       ctx.effect(() => ctx.locale.register(NS, LOCALES), "spig-dsh-toolkit:operations locales");
       const t = ctx.locale.bind(NS);
       const connection = ctx.get("connection");
+      if (typeof document !== "undefined") ctx.effect(() => highlightReportNotices(document), "spig-dsh-toolkit:operations report notice colour");
       if (host?.registerSettingsTab) ctx.effect(() => host.registerSettingsTab({
         id: "operations", order: 55, label: "Spig Ops", component: OperationsSettingsPage, inject: () => ({ connection, t }),
       }), "spig-dsh-toolkit:operations settings tab");

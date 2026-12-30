@@ -213,3 +213,23 @@ test('Android host hides Windows and Antigravity Fast Mode, adapts tool controls
   const syncedFast = await page({ ...androidStatus, fast: { enabled: true, problem: null, effect: null } });
   assert.ok(syncedFast.text().includes('fastTitle'));
 });
+
+test('only the notice about a subagent report is coloured, until the component is turned off', () => {
+  const node = (text) => ({ textContent: text, marks: new Set(), setAttribute(n) { this.marks.add(n); }, removeAttribute(n) { this.marks.delete(n); } });
+  const row = (source, title) => { const summary = title === null ? null : node(title); const label = node(source); label.parentElement = { querySelector: () => summary }; return { label, summary }; };
+  const listeners = new Set(), cleanups = [], styles = [];
+  const rows = [row('spig-ops', 'Subagent report: 1 claim without evidence'), row('spig-ops', 'Context window at 80%'), row('tool-jobs', 'Subagent report: x'), row('spig-ops', null)];
+  const doc = { head: { appendChild: (s) => styles.push(s) }, createElement: () => ({ remove() { styles.length = 0; } }),
+    addEventListener: (_n, f) => listeners.add(f), removeEventListener: (_n, f) => listeners.delete(f), querySelectorAll: () => rows.flatMap((r) => (r.summary?.marks.size ? [r.summary] : [])) };
+  const plugin = new Function('document', `${source}\nreturn createOperationsClient;`)(doc)(() => ({ createElement() {} }));
+  plugin.apply({ effect: (fn) => cleanups.push(fn()), get: () => ({}), locale: { register: () => () => {}, bind: () => (k) => k } }, null);
+  const [enter] = listeners;
+  for (const { label } of rows) { enter({ animationName: 'other', target: label }); }
+  assert.equal(rows.filter((r) => r.summary?.marks.size).length, 0);
+  const animationName = /@keyframes ([\w-]+)/.exec(styles[0].textContent)[1];
+  for (const { label } of rows) enter({ animationName, target: label });
+  assert.deepEqual(rows.map((r) => Boolean(r.summary?.marks.size)), [true, false, false, false]);
+  assert.match(styles[0].textContent, /--dsw-alias-state-warn-primary/);
+  for (const stop of cleanups) stop?.();
+  assert.deepEqual([listeners.size, styles.length, rows.some((r) => r.summary?.marks.size)], [0, 0, false]);
+});
