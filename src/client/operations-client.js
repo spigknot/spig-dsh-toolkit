@@ -35,6 +35,7 @@ function createOperationsClient(require) {
       reportsPrivacy: "Sends to the decision provider: those sentences, the subagent's commands, their results in one line and the names of changed files. No file contents. What looks like a credential is removed first.",
       reportsUses: "First provider:", reportsNone: "Nothing is checked now: Subscriptions is off or has no decision provider ready. Everything else works as usual.",
       reportsSetup: "The provider and fallback order come from Subscriptions → Decisions.",
+      reportsChecked: "Reports checked since DSH started:", reportsFlagged: "with a notice:", reportsUnanswered: "without an answer, so not checked:",
       reportsInvalid: "The setting is damaged, so the check is off. Choose again to fix it.",
       reportsNewer: "The setting is unavailable or from a newer version. It cannot be changed here.",
       psTitle: "PowerShell 7 · Windows", psGuard: "Require PowerShell 7 or later", psOn: "On", psOff: "Off",
@@ -99,6 +100,7 @@ function createOperationsClient(require) {
       reportsPrivacy: "Envia ao provedor de decisão: essas frases, os comandos do subagente, o resultado de cada um em uma linha e os nomes dos arquivos alterados. Nenhum conteúdo de arquivo. O que parece credencial é removido antes.",
       reportsUses: "Primeiro provedor:", reportsNone: "Nada é conferido agora: Subscriptions está desligado ou sem provedor de decisão pronto. Todo o resto funciona normalmente.",
       reportsSetup: "O provedor e a ordem de fallback vêm de Subscriptions → Decisions.",
+      reportsChecked: "Relatos conferidos desde que o DSH abriu:", reportsFlagged: "com aviso:", reportsUnanswered: "sem resposta, portanto não conferidos:",
       reportsInvalid: "A preferência está danificada, então a conferência está desligada. Escolha de novo para corrigir.",
       reportsNewer: "Preferência indisponível ou de uma versão mais nova. Não é possível alterá-la aqui.",
       psTitle: "PowerShell 7 · Windows", psGuard: "Exigir PowerShell 7 ou superior", psOn: "Ligado", psOff: "Desligado",
@@ -327,6 +329,8 @@ function createOperationsClient(require) {
         h("p", { style: muted }, t("reportsAbout")),
         h("p", { style: muted }, t("reportsPrivacy")),
         state.reports.problem && h("p", { role: "alert", style: alert }, t(reportsReadOnly ? "reportsNewer" : "reportsInvalid")),
+        state.reports.enabled && Number.isInteger(state.reports.checked) && h("p", { style: muted },
+          `${t("reportsChecked")} ${state.reports.checked} · ${t("reportsFlagged")} ${state.reports.flagged} · ${t("reportsUnanswered")} ${state.reports.unanswered}`),
         state.reports.provider
           ? h("p", { style: muted }, `${t("reportsUses")} ${DECISION_NAMES[state.reports.provider] ?? state.reports.provider} · ${state.reports.model}. ${t("reportsSetup")}`)
           : h("p", { role: "status", style: state.reports.enabled ? { ...muted, color: "inherit" } : muted }, t("reportsNone"))),

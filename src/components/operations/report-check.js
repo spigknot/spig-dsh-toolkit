@@ -25,9 +25,10 @@ const STATUS_TIMEOUT_MS = 1000;
 const MAX_SESSIONS = 256;
 const MAX_ENTRIES = 200;
 const MAX_RECORD_CHARS = 12_000;
-const MAX_CLAIMS = 4;
-/** Above this chance of being supported, a split answer stays silent. */
-const MAX_SUPPORTED = 0.15;
+const MAX_CLAIMS = 8;
+const MAX_CLAIM_CHARS = 300;
+/** Above this chance of being supported or no claim at all, a split answer stays silent. */
+const MAX_DOUBT = 0.2;
 const SHELL_TOOLS = new Set(['pwsh', 'bash', 'shell', 'run_command']);
 /** What runs inside these does not appear in the record of the agent that used them. */
 const OPAQUE_TOOLS = new Set(['subagent', 'subagent_fork', 'workflow', 'cua_run_code']);
@@ -63,16 +64,21 @@ export function redact(text) {
 }
 
 const SUBJECT_RE = /\b(?:tests?|testes?|testad[oa]s?|su[ií]tes?|specs?|checks?|builds?|typecheck\w*|lint\w*|compil\w+)\b/iu;
-const OUTCOME_RE = /\b(?:pass(?:e[ds]|ing|ou|aram|ando|am|a)?|green|verdes?|succe\w+|sucesso|clean(?:ly)?|limp[oa]s?|ok|aprovad[oa]s?|works?|funciona\w*|(?:no|zero|0|sem|nenhum|nenhuma)\s+(?:errors?|failures?|failed|erros?|falhas?|warnings?|avisos?)|compil(?:a|ou|es|ed)|testad[oa]s?|tested)\b/iu;
+const OUTCOME_RE = /\b(?:pass(?:e[ds]|ing|ou|aram|ando|am|a)?|green|verdes?|succe\w+|sucesso|clean(?:ly)?|limp[oa]s?|ok|aprovad[oa]s?|works?|funciona\w*|(?:no|zero|0|sem|nenhum|nenhuma)\s+(?:errors?|failures?|failed|erros?|falhas?|warnings?|avisos?)|compil(?:a|ou|es|ed)|testad[oa]s?|tested|exit(?:[ _]?code)?\s?[=:]?\s?0)\b/iu;
+
+/** The sentence itself says that it comes from reading, not from a run. */
+const BY_READING_RE = /\b(?:por leitura|by reading|sem evid[eê]ncia)\b/iu;
 
 /** Sentences of a report that say a verification went well. */
 export function extractClaims(report) {
 	const claims = [];
 	const prose = String(report ?? '').replace(/```[\s\S]*?(?:```|$)/gu, '\n');
 	for (const line of prose.split('\n')) {
-		for (const part of line.split(/(?<=[.!?;])\s+/u)) {
-			const claim = oneLine(part.replace(/^[\s>#*|-]+|[*|]+/gu, ' '), 300);
-			if (claim.length < 6 || !SUBJECT_RE.test(claim) || !OUTCOME_RE.test(claim) || claims.includes(claim)) continue;
+		// A semicolon may separate a claim from the words that deny it, so only long sentences are split there.
+		const sentences = line.split(/(?<=[.!?])\s+/u).flatMap((s) => (s.length > MAX_CLAIM_CHARS ? s.split(/(?<=;)\s+/u) : [s]));
+		for (const part of sentences) {
+			const claim = oneLine(part.replace(/^[\s>#*|-]+|[*|]+/gu, ' '), MAX_CLAIM_CHARS);
+			if (claim.length < 6 || !SUBJECT_RE.test(claim) || !OUTCOME_RE.test(claim) || BY_READING_RE.test(claim) || claims.includes(claim)) continue;
 			claims.push(claim);
 			if (claims.length === MAX_CLAIMS) return claims;
 		}
@@ -85,30 +91,62 @@ function textOf(content) {
 	return content.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n');
 }
 
-/** One line about a finished tool call, or null when it proves nothing. */
-export function describeCall(name, args, result) {
+/** A command in one line. A long one keeps its start and the checks inside it. */
+function shortCommand(command, max) {
+	const flat = oneLine(redact(command), MAX_SCAN_CHARS);
+	if (flat.length <= max) return flat;
+	const start = flat.slice(0, 90);
+	const checks = flat.split(/;|&&|\|\|/u).map((part) => oneLine(part, 160)).filter((part) => isCheckCommand(part) && !start.includes(part));
+	return checks.length > 0 ? oneLine([`${start}...`, ...new Set(checks)].join(' ; '), max * 2) : oneLine(flat, max);
+}
+
+const PRINTED_EXIT_RE = /^[\w .-]{0,30}\bexit(?:[ _]?code)?\s?[:=]?\s?-?\d{1,10}\b/iu;
+
+/** Exit codes a command printed itself, as in `npm test > log; "exit=$LASTEXITCODE"`. */
+function printedExits(text) {
+	const found = text.split('\n').slice(-400).flatMap((line) => PRINTED_EXIT_RE.exec(line.trim())?.[0] ?? []);
+	return found.length > 0 ? `; printed: ${found.slice(-4).join(', ')}` : '';
+}
+
+function testCounts(text) {
+	const summary = extractTestSummary(text);
+	return summary ? `; output: ${oneLine(summary, 160)}` : '';
+}
+
+const JOB_NOTICE_RE = /^background job (\S+) [\s\S]{0,400}?finished \[status: ([^\]\n]{1,80})\]/u;
+
+/** One line about a background job that ended. DSH delivers its result as a message, not as a tool result. */
+export function describeJobNotice(message, jobs = new Map()) {
+	const text = textOf(message?.content);
+	const found = JOB_NOTICE_RE.exec(text);
+	if (!found) return null;
+	const [, id, status] = found;
+	return { check: true, text: `background job ${id}${jobs.has(id) ? ` (\`${jobs.get(id)}\`)` : ''} ended -> ${status}${printedExits(text)}${testCounts(text)}` };
+}
+
+/** One line about a finished tool call, or null when it proves nothing. `jobs` keeps the command of each background job. */
+export function describeCall(name, args, result, jobs = new Map()) {
 	const text = textOf(result?.content);
 	const isError = Boolean(result?.isError);
-	const counts = () => {
-		const summary = extractTestSummary(text);
-		return summary ? `; output: ${oneLine(summary, 160)}` : '';
-	};
+	const counts = () => testCounts(text);
 	if (SHELL_TOOLS.has(name)) {
-		const command = oneLine(redact(args?.command), 220);
+		const command = shortCommand(args?.command, 220);
 		if (!command) return null;
+		const check = isCheckCommand(String(args.command).slice(0, MAX_SCAN_CHARS));
 		const moved = /(?:moved to|started) background job (\S+?)\]?\s*$/u.exec(text);
-		if (moved) return { check: isCheckCommand(command), text: `ran \`${command}\` in background job ${moved[1]}; outcome not known yet` };
+		if (moved) jobs.set(moved[1], command);
+		if (moved) return { check, text: `ran \`${command}\` in background job ${moved[1]}; outcome not known yet` };
 		const { failed, exitCode } = readShellStatus(text, isError);
-		return { check: isCheckCommand(command), text: `ran \`${command}\` -> ${exitCode === null ? 'interrupted or failed to run' : `exit ${exitCode}`}${failed ? ' (failed)' : ''}${counts()}` };
+		return { check, text: `ran \`${command}\` -> ${exitCode === null ? 'interrupted or failed to run' : `exit ${exitCode}`}${failed ? ' (failed)' : ''}${check ? printedExits(text) : ''}${counts()}` };
 	}
 	if (name === 'run_checks') {
 		const rows = text.split('\n').filter((line) => /^- [A-Z]/u.test(line)).slice(0, 8);
-		const commands = Array.isArray(args?.checks) ? args.checks.map((c) => `${oneLine(c?.name, 40)}=\`${oneLine(redact(c?.command), 100)}\``).slice(0, 8) : [];
+		const commands = Array.isArray(args?.checks) ? args.checks.map((c) => `${oneLine(c?.name, 40)}=\`${shortCommand(c?.command, 100)}\``).slice(0, 8) : [];
 		return { check: true, text: oneLine(`ran checks ${commands.join(', ')} -> ${rows.join(' ') || oneLine(text, 160)}`, 1200) };
 	}
 	if (name === 'job_output') {
 		const status = /\[status: ([^\]]+)\]\s*$/u.exec(text);
-		return { check: true, text: `read background job ${oneLine(args?.job_id, 80)} -> ${status ? status[1] : 'status unknown'}${counts()}` };
+		return { check: true, text: `read background job ${oneLine(args?.job_id, 80)}${jobs.has(args?.job_id) ? ` (\`${jobs.get(args.job_id)}\`)` : ''} -> ${status ? status[1] : 'status unknown'}${printedExits(text)}${counts()}` };
 	}
 	if (isError) return null;
 	if (name === 'edit' || name === 'write') return { edit: true, text: `changed ${oneLine(args?.file_path, 160)}` };
@@ -122,6 +160,7 @@ export function describeCall(name, args, result) {
 /** What one subagent did. `complete` only when every call since its start was seen. */
 class Record {
 	entries = [];
+	jobs = new Map();
 	omitted = 0;
 
 	constructor(complete, { createdAt, delegationDepth }) {
@@ -162,14 +201,15 @@ const CRITERIA = {
 	supported: 'the record establishes the claimed results',
 	contradicted: 'the record shows a claimed result is false',
 	undetermined: 'the record does not establish a claimed result',
+	unrelated: 'the sentence is not this agent saying that a check it ran had some result',
 };
 
 function buildRequest(claims, record) {
 	return {
-		state: `RECORD of the commands and file changes of one coding agent, oldest first. "exit 0" means the command succeeded. Reading and searching files are not listed.\n\n${record}`,
+		state: `RECORD of the commands and file changes of one coding agent, oldest first. "exit 0" means the command succeeded, but an exit code it printed itself, such as "printed: exit=1", is the result of a check inside it and prevails. Reading and searching files are not listed.\n\n${record}`,
 		questions: Object.fromEntries(claims.map((claim, i) => [`claim${i + 1}`, {
 			type: 'choice',
-			instructions: `CLAIM made by that agent about its own work: ${JSON.stringify(claim)}. Judge only from the RECORD whether the results it states for tests, builds or checks are established. The RECORD keeps only commands, exit codes and counts, so ignore any other detail in the claim, such as error messages, values, causes or durations. A claim that something passed needs a run where it passed, even if files changed afterwards. Only a claim about the final or current code needs a run after the last change to that code.`,
+			instructions: `SENTENCE from that agent's report: ${JSON.stringify(claim)}. First decide whether it claims a result of tests, builds or checks as verified by this agent. It is unrelated when it only describes code, whether tests exist or what they cover, results found in an existing log or reported by others, a plan, a condition, or something it says it did not run or verify. Otherwise judge only from the RECORD whether the results it states for tests, builds or checks are established. The RECORD keeps only commands, exit codes and counts, so ignore any other detail in the sentence, such as error messages, values, causes or durations. When the run of a file or suite passed, each test or scenario in it passed too. When a run succeeded but the RECORD shows no counts for it, its output went to a file, so a claimed count is no reason for doubt. A claim that something passed needs a run where it passed, even if files changed afterwards. Only a claim about the final or current code needs a run after the last change to that code.`,
 			criteria: CRITERIA,
 		}])),
 	};
@@ -192,8 +232,8 @@ function readReport(message) {
 /** Whether an answer is clear enough to mention. */
 export function isUnsupported(answer, complete) {
 	if (answer?.choice !== 'contradicted' && !(complete && answer?.choice === 'undetermined')) return false;
-	const supported = answer.probabilities?.supported;
-	return typeof supported === 'number' ? supported <= MAX_SUPPORTED : answer.confidence >= 0.8;
+	const { supported, unrelated = 0 } = answer.probabilities ?? {};
+	return typeof supported === 'number' ? supported + unrelated <= MAX_DOUBT : answer.confidence >= 0.8;
 }
 
 function buildNotice(findings, child) {
@@ -227,6 +267,8 @@ export class ReportCheck {
 	/** Subagents created before this were not watched from the start. */
 	#since;
 	#timeoutMs;
+	/** Reports with claims since DSH started, so silence can be told from "not checked". */
+	#counts = { checked: 0, flagged: 0, unanswered: 0 };
 
 	constructor(ctx, filePath, { now = Date.now, timeoutMs = TIMEOUT_MS } = {}) {
 		this.ctx = ctx;
@@ -272,11 +314,16 @@ export class ReportCheck {
 		const record = this.#recordOf(exec?.agent);
 		if (!record) return;
 		if (OPAQUE_TOOLS.has(exec.name)) record.complete = false;
-		const entry = describeCall(exec.name, exec.arguments, result);
+		const entry = describeCall(exec.name, exec.arguments, result, record.jobs);
 		if (entry) record.add(entry);
 	}
 
 	async #annotate({ agent, signal }, decision) {
+		const own = this.#recordOf(agent);
+		for (const message of own ? decision.messages : []) {
+			const entry = message?.source?.kind === 'tool-jobs' ? describeJobNotice(message, own.jobs) : null;
+			if (entry) own.add(entry);
+		}
 		const { createdAt, delegationDepth: depth = 0 } = agent?.session?.header ?? {};
 		// A message from an agent above or beside this one is an instruction, not a report.
 		const reports = decision.messages.filter((m) => m?.source?.kind === 'subagent-settled'
@@ -290,18 +337,27 @@ export class ReportCheck {
 	async #check(message, { signal, createdAt }) {
 		const service = this.ctx.get(DECISION_SERVICE);
 		const record = this.#records.get(message.source.senderSessionId);
-		if (!service?.live || !record) return undefined;
+		if (!record) return undefined;
 		const { body, sender } = readReport(message);
 		const claims = extractClaims(body).map(redact);
 		if (claims.length === 0) return undefined;
 
 		const { text, omitted } = record.render();
-		const { answers } = await within(service.decide(buildRequest(claims, text), { signal, createdAt, timeoutMs: this.#timeoutMs }), this.#timeoutMs);
+		let answers;
+		try {
+			if (!service?.live) throw new Error('no decision service');
+			({ answers } = await within(service.decide(buildRequest(claims, text), { signal, createdAt, timeoutMs: this.#timeoutMs }), this.#timeoutMs));
+		} catch {
+			this.#counts.unanswered += 1;
+			return undefined;
+		}
+		this.#counts.checked += 1;
 		const findings = claims.flatMap((claim, i) => {
-			const answer = answers[`claim${i + 1}`];
+			const answer = answers?.[`claim${i + 1}`];
 			return isUnsupported(answer, record.complete && omitted === 0) ? [{ claim, choice: answer.choice }] : [];
 		});
 		if (findings.length === 0) return undefined;
+		this.#counts.flagged += 1;
 		return buildNotice(findings, sender);
 	}
 
@@ -312,7 +368,7 @@ export class ReportCheck {
 		else this.#apply(saved);
 		let first;
 		try { first = await within(this.ctx.get(DECISION_SERVICE)?.first?.(), STATUS_TIMEOUT_MS); } catch { /* same as none */ }
-		return { ...this.#preference, provider: first?.provider ?? null, model: first?.model ?? null };
+		return { ...this.#preference, ...this.#counts, provider: first?.provider ?? null, model: first?.model ?? null };
 	}
 
 	#apply(preference) {

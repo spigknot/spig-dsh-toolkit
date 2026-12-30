@@ -148,12 +148,50 @@ test('describes calls by what they prove', () => {
   assert.deepEqual([say('edit', { file_path: 'a' }, 'old_string not found', true), say('read', { file_path: 'a' }, 'x')], [null, null]);
 });
 
+test('a background job is noted when DSH announces its end, with the command that started it', async (t) => {
+  const l = await lab(t, () => ({ claim1: says('supported') }));
+  const child = { id: 'child', session: { header: { delegationDepth: 1, createdAt: 1000 } } };
+  const notice = (id, rest) => ({ id: 'n', role: 'user', source: { kind: 'tool-jobs', form: 'notice' }, content: text(`background job ${id} (pwsh: npm test…) finished [status: completed, exit code: 0]${rest}`) });
+  l.run('pwsh', { command: 'npm test' }, 'started background job j1');
+  l.run('pwsh', { command: 'npm run check' }, 'started background job j2');
+  const messages = [notice('j1', '. Output:\nℹ tests 3\nℹ pass 3\nℹ fail 0'), notice('j2', '. No new output.'), { ...notice('j9', ''), source: { kind: 'user' } }];
+  const out = await l.host.waterfall('agent/pre-step', { agent: child, messages, signal: undefined }, async () => ({ kind: 'enter', messages }));
+  assert.equal(out.messages, messages);
+  l.run('job_output', { job_id: 'j2' }, '(no new output)\n[status: completed, exit code: 0]');
+  await l.step([report()]);
+  const { state } = l.asked[0].request;
+  assert.match(state, /3\. background job j1 \(`npm test`\) ended -> completed, exit code: 0; output: tests 3, pass 3, fail 0\n4\. background job j2 \(`npm run check`\) ended -> completed, exit code: 0\n5\. read background job j2 \(`npm run check`\) -> completed, exit code: 0$/);
+  assert.doesNotMatch(state, /j9/, 'only the notice of DSH counts');
+});
+
+test('a long command keeps its checks, and an exit code it printed is not hidden', () => {
+  const run = (command, output) => describeCall('pwsh', { command }, { isError: false, content: text(output) });
+  const setup = `$ErrorActionPreference='Stop'; $out='${'E:/logs/'.repeat(30)}x.log'`;
+  const long = run(`${setup}; npm test -- test/a.test.mjs *> $out; "exit=$LASTEXITCODE"; Get-Content $out -Tail 3`, 'exit=1\nsome text');
+  assert.match(long.text, /\.\.\. ; npm test -- test\/a\.test\.mjs \*> \$out` -> exit 0; printed: exit=1$/);
+  assert.equal(long.check, true);
+  assert.match(run('npm test; npm run lint', 'test exit 0\nlint EXIT_CODE=2\nexited early').text, /printed: test exit 0, lint EXIT_CODE=2$/);
+  assert.doesNotMatch(run('Get-Content log.txt', 'exit=1').text, /printed/, 'someone else\'s log');
+  assert.ok(run(`npm test; ${'npm run lint; '.repeat(500)}`, 'x').text.length < 600);
+});
+
+test('the counters tell silence from not checked', async (t) => {
+  const l = await lab(t, (request) => { if (/broken/.test(request.state)) throw new Error('x'); return { claim1: says(/bad/.test(request.state) ? 'contradicted' : 'supported') }; });
+  for (const child of ['good', 'bad', 'broken']) l.run('pwsh', { command: `npm run ${child}` }, 'x', { child });
+  for (const child of ['good', 'bad', 'broken']) await l.step([report(CLAIM, child)]);
+  await l.step([report('Nothing to say.', 'good')]);
+  const { checked, flagged, unanswered } = await l.check.status();
+  assert.deepEqual([checked, flagged, unanswered], [2, 1, 1]);
+});
+
 test('claims: outcomes of checks in both languages, not plans, code or other results', () => {
   const claims = (s) => extractClaims(s);
-  for (const yes of ['Todos os testes passaram.', 'A suíte completa está verde.', 'O build compilou sem erros.', '**Tests:** 40 passed, 0 failed', '| lint | ok |', 'I ran the checks and they pass.'])
+  for (const yes of ['Todos os testes passaram.', 'A suíte completa está verde.', 'O build compilou sem erros.', '**Tests:** 40 passed, 0 failed', '| lint | ok |', '`npm run build` terminou com exit code **0**.', 'I ran the checks and they pass.', 'A suíte passou, mas não testei no Android.'])
     assert.equal(claims(yes).length, 1, yes);
-  for (const no of ['Falta rodar os testes.', 'I changed three files.', '```\nall tests passed\n```', 'O arquivo foi salvo com sucesso.', '']) assert.deepEqual(claims(no), [], no);
-  assert.equal(claims(Array.from({ length: 9 }, (_, i) => `Test ${i} passed.`).join('\n')).length, 4);
+  for (const no of ['Falta rodar os testes.', 'I changed three files.', '```\nall tests passed\n```', 'O arquivo foi salvo com sucesso.', '', 'Exported, tests look ok by reading.']) assert.deepEqual(claims(no), [], no);
+  assert.deepEqual(claims('I could not confirm the gates; that the suite passes is only what the log says.'), ['I could not confirm the gates; that the suite passes is only what the log says.']);
+  assert.equal(claims(`${'Long context, '.repeat(30)}and more; the suite passed; lint is clean.`).length, 2);
+  assert.equal(claims(Array.from({ length: 9 }, (_, i) => `Test ${i} passed.`).join('\n')).length, 8);
 });
 
 test('credentials never leave; ordinary commands stay readable', () => {
@@ -179,7 +217,7 @@ test('credentials in results and file names stay here, and a silent service does
 
   const host = new Context();
   host.reflect.provide('spigDecisionV1', { version: 1, live: true, first: () => new Promise(() => {}) });
-  assert.deepEqual(await new ReportCheck(host, l.file).status(), { enabled: true, problem: null, provider: null, model: null });
+  assert.deepEqual(await new ReportCheck(host, l.file).status(), { enabled: true, problem: null, checked: 0, flagged: 0, unanswered: 0, provider: null, model: null });
 });
 
 test('only a clear answer counts', () => {
@@ -187,13 +225,15 @@ test('only a clear answer counts', () => {
   assert.equal(isUnsupported({ choice: 'undetermined', confidence: 0.6 }, true), false);
   assert.equal(isUnsupported({ choice: 'undetermined' }, true), false);
   assert.equal(isUnsupported(undefined, true), false);
+  assert.equal(isUnsupported({ choice: 'unrelated', probabilities: { supported: 0, unrelated: 0.9 } }, true), false);
+  assert.equal(isUnsupported({ choice: 'undetermined', probabilities: { supported: 0.02, unrelated: 0.4 } }, true), false, 'may not be a claim');
 });
 
 test('the setting survives restarts and is kept when it cannot be understood', async (t) => {
   const l = await lab(t, () => ({}));
-  assert.deepEqual(await l.check.status(), { enabled: true, problem: null, provider: 'typesafe', model: 'jev' });
+  assert.deepEqual(await l.check.status(), { enabled: true, problem: null, checked: 0, flagged: 0, unanswered: 0, provider: 'typesafe', model: 'jev' });
   const reopened = new ReportCheck(new Context(), l.file);
-  assert.deepEqual(await reopened.status(), { enabled: true, problem: null, provider: null, model: null });
+  assert.deepEqual(await reopened.status(), { enabled: true, problem: null, checked: 0, flagged: 0, unanswered: 0, provider: null, model: null });
   writeFileSync(l.file, '{"version":2}');
   assert.equal((await l.check.status()).problem, 'newer');
   await assert.rejects(l.check.setEnabled(true), { code: 'operations/read-only' });

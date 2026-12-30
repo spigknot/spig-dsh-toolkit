@@ -113,7 +113,7 @@ test('routes exist only with the web services and only for the owner', async t =
   for (const bad of [{}, { enabled: 'yes' }, { enabled: true, provider: 'codex' }]) assert.equal((await (await call('fast', bad)).json()).result.error.code, 'operations/bad-request');
   assert.equal((await (await call('fast', { enabled: true })).json()).result.value.fast.enabled, true);
   assert.equal(host.get(EFFICIENCY_SERVICE).fastEnabled(), true, 'it applies to the next chain at once');
-  assert.deepEqual(status.reports, { enabled: false, problem: null, provider: null, model: null }, 'off, and no decision provider without Subscriptions');
+  assert.deepEqual(status.reports, { enabled: false, problem: null, checked: 0, flagged: 0, unanswered: 0, provider: null, model: null }, 'off, and no decision provider without Subscriptions');
   for (const bad of [{}, { enabled: 'yes' }, { enabled: true, provider: 'liquid' }]) assert.equal((await (await call('reports', bad)).json()).result.error.code, 'operations/bad-request');
   assert.equal((await (await call('reports', { enabled: true })).json()).result.value.reports.enabled, true);
   await ops.dispose();
