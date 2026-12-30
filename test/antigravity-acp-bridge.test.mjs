@@ -293,6 +293,18 @@ test('with the bridge off ACP streams text as before and sends no header', async
 	assert.equal(chunks.at(-1).reason.kind, 'stop');
 });
 
+test('a raw line break inside an argument runs at once, without a corrective retry', async (t) => {
+	const events = [];
+	const f = await fixture(t, { onBudget: event => events.push(event) });
+	f.setReply((prompt) => { const tag = tagOf(prompt); return `<${tag}>{"name":"read","arguments":{"file_path":"a\nb"}}</${tag}>`; });
+	const chunks = await collect(f.transport.stream(f.options([ask('read it')])));
+	assert.equal(f.prompts.length, 1);
+	assert.deepEqual(events.map(({ reasonCode }) => reasonCode), ['fits']);
+	const call = chunks.find((chunk) => chunk.type === 'block-end' && chunk.block.type === 'tool-call');
+	assert.equal(call.block.arguments, '{"file_path":"a\\nb"}');
+	assert.equal(chunks.at(-1).reason.kind, 'tool-calls');
+});
+
 test('all-invalid bridge blocks trigger one corrective retry on the same ACP session', async (t) => {
 	const events = [];
 	const f = await fixture(t, { onBudget: event => events.push(event) });

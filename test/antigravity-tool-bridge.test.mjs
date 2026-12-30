@@ -228,6 +228,72 @@ test('non-brace trailing content or a second glued object is still rejected', ()
 	assert.equal(junk.invalid.length, 1);
 });
 
+test('raw control characters inside JSON strings are read as themselves', () => {
+	const tag = bridgeTag('ctl1');
+	const wrap = (body) => `<${tag}>${body}</${tag}>`;
+	const parse = (raw) => parseToolBridgeOutput(raw, tag, allowed);
+	// Seen live (30/12/2026): a 24 kB apply_patch, escaped throughout except for
+	// one real line break between two patch lines.
+	const patch = '*** Begin Patch\n \t\t\t}, id);\n-\t\t\t})]\n+\t\t\t}), active === "decisions" && x\n*** End Patch';
+	const escaped = JSON.stringify({ name: 'pwsh', arguments: { command: patch } });
+	const broken = escaped.replace(')]\\n+', ')]\n+');
+	assert.notEqual(broken, escaped);
+	assert.throws(() => JSON.parse(broken), /control character/u);
+	const live = parse(wrap(broken));
+	assert.deepEqual(live.invalid, []);
+	assert.deepEqual(JSON.parse(live.calls[0].arguments), { command: patch });
+
+	// Every control character JSON forbids raw, next to escapes and quotes.
+	const all = Array.from({ length: 32 }, (_, code) => String.fromCharCode(code)).join('');
+	const every = parse(wrap(`{"name":"pwsh","arguments":{"command":"\\"q\\" C:\\\\${all}\\n"}}`));
+	assert.deepEqual(JSON.parse(every.calls[0].arguments), { command: `"q" C:\\${all}\n` });
+
+	// Together with the other tolerated slips: stray brace, string arguments, missing close tag.
+	assert.deepEqual(JSON.parse(parse(wrap('{"name":"pwsh","arguments":{"command":"a\r\nb"}}}')).calls[0].arguments), { command: 'a\r\nb' });
+	assert.deepEqual(JSON.parse(parse(wrap('{"name":"pwsh","arguments":"{\\"command\\":\\"a\\nb\\"}"}')).calls[0].arguments), { command: 'a\nb' });
+	const open = `<${tag}>{"name":"pwsh","arguments":{"command":"a\nb"}}`;
+	assert.deepEqual(parse(`${open}\n${open}`).calls.map((call) => JSON.parse(call.arguments).command), ['a\nb', 'a\nb']);
+});
+
+test('raw control characters never make an ambiguous or truncated call run', () => {
+	const tag = bridgeTag('ctl2');
+	const cases = {
+		'backslash before a real line break': '{"name":"pwsh","arguments":{"command":"a\\\nb"}}',
+		'unescaped quote': '{"name":"pwsh","arguments":{"command":"a\nsay "hi" now"}}',
+		'truncated string': '{"name":"pwsh","arguments":{"command":"a\nb',
+		'control character outside a string': '{"name":"pwsh",\u0001"arguments":{"command":"a"}}',
+		'second glued object': '{"name":"read","arguments":{"file_path":"a\nb"}}{"name":"read","arguments":{"file_path":"c"}}'
+	};
+	for (const [label, body] of Object.entries(cases)) {
+		const parsed = parseToolBridgeOutput(`<${tag}>${body}</${tag}>`, tag, allowed);
+		assert.deepEqual(parsed.calls, [], label);
+		assert.equal(parsed.invalid.length, 1, label);
+	}
+	// The reported error is the one that still blocks the call.
+	const quote = parseToolBridgeOutput(`<${tag}>${cases['unescaped quote']}</${tag}>`, tag, allowed);
+	assert.doesNotMatch(quote.invalid[0].reason, /control character/u);
+});
+
+test('the correction names the JSON rules only when the JSON was malformed', () => {
+	const tag = bridgeTag('ctl3');
+	const feedbackFor = (...bodies) => invalidCallFeedback(tag, parseToolBridgeOutput(bodies.map((body) => `<${tag}>${body}</${tag}>`).join('\n'), tag, allowed).invalid);
+	const malformed = '{"name":"pwsh","arguments":{"command":"say "PRIVATE" now"}}';
+	const unknown = '{"name":"PRIVATE","arguments":{}}';
+	const syntax = feedbackFor(malformed);
+	assert.match(syntax, /\\"/u);
+	assert.match(syntax, /\\n/u);
+	assert.match(syntax, /unchanged/u);
+	assert.doesNotMatch(syntax, /Check the tool name/u);
+	assert.match(feedbackFor('{"name":"pwsh","arguments":"{oops"}'), /unchanged/u);
+	const wrongTool = feedbackFor(unknown);
+	assert.match(wrongTool, /Check the tool name/u);
+	assert.doesNotMatch(wrongTool, /unchanged/u);
+	const both = feedbackFor(malformed, unknown);
+	assert.match(both, /unchanged/u);
+	assert.match(both, /Check the tool name/u);
+	for (const feedback of [syntax, wrongTool, both]) assert.doesNotMatch(feedback, /PRIVATE/u);
+});
+
 test('invalidCallFeedback excludes positional snippets and omits a correction that cannot fit', () => {
 	const tag = bridgeTag('p9');
 	const pad = 'a'.repeat(500);

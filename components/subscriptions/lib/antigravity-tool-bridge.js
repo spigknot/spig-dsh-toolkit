@@ -204,23 +204,52 @@ function findBalancedObjectEnd(text) {
 }
 
 /**
- * Parse a JSON block, tolerating stray trailing `}` characters only when the
- * prefix up to the first balanced `{...}` is valid JSON and everything after
- * it is whitespace or `}`.
+ * Escape the control characters a model left raw inside JSON strings, usually
+ * one real line break in a long patch. JSON forbids them there, so each has a
+ * single reading: itself. One right after a backslash is an unfinished escape
+ * with no clear reading, and stays invalid. Text outside strings is untouched.
+ */
+function escapeRawControls(text) {
+	let out = '';
+	let copied = 0;
+	let inString = false;
+	for (let i = 0; i < text.length; i += 1) {
+		const ch = text[i];
+		if (ch === '"') inString = !inString;
+		else if (inString && ch === '\\') i += 1;
+		else if (inString && ch < ' ') {
+			out += text.slice(copied, i) + JSON.stringify(ch).slice(1, -1);
+			copied = i + 1;
+		}
+	}
+	return out + text.slice(copied);
+}
+
+/**
+ * Parse a JSON block, tolerating raw control characters inside strings, and
+ * stray trailing `}` characters only when the prefix up to the first balanced
+ * `{...}` is valid JSON and everything after it is whitespace or `}`. A failure
+ * returns the text its error position refers to.
  */
 function parseJsonBlock(trimmed) {
 	try {
 		return { parsed: JSON.parse(trimmed) };
+	} catch {
+		// Fall through to the tolerated slips.
+	}
+	const text = escapeRawControls(trimmed);
+	try {
+		return { parsed: JSON.parse(text) };
 	} catch (firstError) {
-		const end = findBalancedObjectEnd(trimmed);
-		if (end > 0 && end < trimmed.length && /^[\s}]+$/u.test(trimmed.slice(end))) {
+		const end = findBalancedObjectEnd(text);
+		if (end > 0 && end < text.length && /^[\s}]+$/u.test(text.slice(end))) {
 			try {
-				return { parsed: JSON.parse(trimmed.slice(0, end)) };
+				return { parsed: JSON.parse(text.slice(0, end)) };
 			} catch {
 				// Fall through and report the original parse error.
 			}
 		}
-		return { error: firstError };
+		return { error: firstError, text };
 	}
 }
 
@@ -252,10 +281,10 @@ const callId = () => randomUUID().replace(/-/gu, '').slice(0, 12);
 
 function parseBlock(body, allowedTools, fast, remaining) {
 	const trimmed = unfence(body.trim());
-	const { parsed, error } = parseJsonBlock(trimmed);
+	const { parsed, error, text } = parseJsonBlock(trimmed);
 	if (error !== undefined) {
-		const snippet = extractPositionSnippet(trimmed, error.message);
-		return { reason: `invalid JSON: ${error.message}`, ...(snippet ? { snippet } : {}) };
+		const snippet = extractPositionSnippet(text, error.message);
+		return { reason: `invalid JSON: ${error.message}`, malformed: true, ...(snippet ? { snippet } : {}) };
 	}
 	if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return { reason: 'the block is not a JSON object' };
 	if (typeof parsed.name !== 'string' || parsed.name.length === 0) return { reason: 'missing "name"' };
@@ -264,9 +293,9 @@ function parseBlock(body, allowedTools, fast, remaining) {
 	let args = parsed.arguments ?? {};
 	if (typeof args === 'string') {
 		try {
-			args = JSON.parse(args);
+			args = JSON.parse(escapeRawControls(args));
 		} catch {
-			return { reason: '"arguments" is a string that is not JSON' };
+			return { reason: '"arguments" is a string that is not JSON', malformed: true };
 		}
 	}
 	if (args === null || typeof args !== 'object' || Array.isArray(args)) return { reason: '"arguments" must be a JSON object' };
@@ -286,7 +315,8 @@ function parseBlock(body, allowedTools, fast, remaining) {
  * kept (an explanation the model gives before calling); text after the last
  * block is dropped when a valid call exists, because it can only be an
  * invented result; with no valid call the whole answer stays text. Invalid
- * blocks are reported in `invalid` and never emitted.
+ * blocks are reported in `invalid` (`malformed` when the JSON itself is broken)
+ * and never emitted.
  */
 export function parseToolBridgeOutput(raw, tag, allowedTools, fast) {
 	let remaining = FAST_ITEMS;
@@ -335,12 +365,12 @@ export function parseToolBridgeOutput(raw, tag, allowedTools, fast) {
 		cursor = nextCursor;
 		if (body.trim().length === 0) continue;
 		blocks += 1;
-		const { call, expanded, reason, snippet } = parseBlock(body, allowed, fast, remaining);
+		const { call, expanded, reason, snippet, malformed } = parseBlock(body, allowed, fast, remaining);
 		if (expanded) {
 			calls.push(...expanded);
 			remaining -= expanded.length;
 		} else if (call !== undefined) calls.push(call);
-		else invalid.push({ reason, body: body.trim().slice(0, 300), ...(snippet ? { snippet } : {}) });
+		else invalid.push({ reason, body: body.trim().slice(0, 300), ...(malformed ? { malformed } : {}), ...(snippet ? { snippet } : {}) });
 	}
 	if (blocks === 0) return { text, calls, invalid, droppedTrailing: 0, hallucinatedTurn: false };
 	if (calls.length === 0) {
@@ -418,8 +448,13 @@ export function invalidCallFeedback(tag, invalid, limitBytes = 2048) {
 	const minimal = `No block was valid. ${protocol}`;
 	if (Buffer.byteLength(minimal, 'utf8') > limitBytes) return undefined;
 	// Reasons can contain model-supplied tool names or excerpts from JSON.parse.
-	// Do not quote that data back to the model in a new user message.
-	const detailed = `Your previous reply tried to call a tool, but no block was valid (${invalid.length} rejected). Check the tool name and supply arguments as a JSON object. ${protocol}`;
+	// Do not quote that data back to the model in a new user message: name the
+	// kind of mistake in fixed words, or it resends the same broken text.
+	const hints = [
+		invalid.some((entry) => entry.malformed) && 'The JSON was malformed: inside strings, write every double quote as \\", every backslash as \\\\ and every line break as \\n. Do not resend the block unchanged.',
+		invalid.some((entry) => !entry.malformed) && 'Check the tool name and supply arguments as a JSON object.'
+	].filter(Boolean).join(' ');
+	const detailed = `Your previous reply tried to call a tool, but no block was valid (${invalid.length} rejected). ${hints} ${protocol}`;
 	return Buffer.byteLength(detailed, 'utf8') <= Math.min(2048, limitBytes) ? detailed : minimal;
 }
 
