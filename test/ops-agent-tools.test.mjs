@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -197,6 +198,48 @@ test('batch-search: globs and include filters', (t) => {
 	}
 	assert.deepEqual(ask({ type: 'glob', pattern: '*.py' }), ['(no matching files)']);
 	assert.deepEqual(ask({ type: 'glob', pattern: 'DEEP/b' }), ['src/deep/b.js'], 'without wildcards it is a substring');
+});
+
+test('batch-search: a pattern with many stars stays fast', (t) => {
+	const dir = makeTempDir(t);
+	writeFileSync(join(dir, `${'a'.repeat(120)}.txt`), 'x', 'utf8');
+	const started = performance.now();
+	for (const pattern of [`${'*'.repeat(30)}Z`, `${'*a'.repeat(30)}Z`, `${'**/'.repeat(30)}Z`, `${'{a,b}'.repeat(12)}*Z`]) {
+		const out = executeBatchSearch({ queries: [{ type: 'glob', pattern }, { type: 'text', pattern: 'x', include: pattern }] }, dir);
+		assert.match(out, /\(no matching files\)[\s\S]*\(no matches\)/);
+	}
+	assert.ok(performance.now() - started < 2000);
+	assert.match(executeBatchSearch({ queries: [{ type: 'glob', pattern: `${'*a'.repeat(30)}*.txt` }] }, dir), /aaa\.txt/);
+});
+
+test('batch-search: git queries never print restricted files', (t) => {
+	const dir = makeTempDir(t);
+	const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: dir, env: { ...process.env, GIT_CONFIG_COUNT: '0' }, stdio: 'pipe' });
+	git('init', '-q');
+	const commit = (value) => {
+		writeFileSync(join(dir, '.env'), `TOKEN=${value}\n`, 'utf8');
+		writeFileSync(join(dir, 'app.js'), `const v = '${value}-public';\n`, 'utf8');
+		git('add', '-A', '-f'); git('commit', '-q', '-m', `set ${value}`);
+	};
+	commit('one'); commit('two');
+	writeFileSync(join(dir, '.env'), 'TOKEN=three\n', 'utf8');
+	const ask = (pattern) => executeBatchSearch({ queries: [{ type: 'git', pattern }] }, dir);
+	for (const pattern of ['show HEAD:.env', 'show HEAD:./.env']) assert.match(ask(pattern), /\[rejected: restricted file\]/);
+	for (const pattern of ['log -p', 'log -p --graph', 'show HEAD', 'diff', 'diff HEAD~1 HEAD', 'diff --no-prefix HEAD~1 HEAD']) {
+		const out = ask(pattern);
+		assert.doesNotMatch(out, /TOKEN=/, pattern);
+		assert.match(out, /\[patch of a restricted file omitted\]/, pattern);
+	}
+	const log = ask('log -p');
+	assert.ok(['set one', 'set two', 'one-public', 'two-public'].every((text) => log.includes(text)), 'the rest of the history stays');
+	assert.match(ask('show HEAD:app.js'), /two-public/);
+
+	git('config', 'diff.external', 'node -e "console.log(12345)"');
+	git('config', 'diff.x.textconv', 'node -e "console.log(12345)"');
+	writeFileSync(join(dir, '.gitattributes'), '*.js diff=x\n', 'utf8');
+	writeFileSync(join(dir, 'app.js'), 'changed\n', 'utf8');
+	for (const pattern of ['diff', 'log -p', 'show HEAD', 'diff --stat']) assert.doesNotMatch(ask(pattern), /12345|git error/, `${pattern} runs no configured program`);
+	for (const pattern of ['status --short', 'branch', 'rev-parse HEAD', 'ls-files']) assert.doesNotMatch(ask(pattern), /git error/);
 });
 
 test('batch-search: definitions found late still come first, and skipped files are named', (t) => {

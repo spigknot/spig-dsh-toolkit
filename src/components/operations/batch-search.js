@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { isSensitivePath, resolveInsideCwd } from './error-hydrate.js';
+import { globMatcher } from './glob.js';
 import { getFileOutline } from './outliners.js';
 import { computeWaterFillBudgets } from './output-filter.js';
 
@@ -21,6 +22,9 @@ const MAX_MATCHES_PER_QUERY = 40;
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', '.next', '.nuxt', 'target', '__pycache__', '.venv', 'venv', 'coverage', '.cache']);
 const SKIP_FILES = new Set(['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'Cargo.lock', 'poetry.lock', 'Gemfile.lock', 'composer.lock']);
 const GIT_READONLY_SUBCOMMANDS = new Set(['status', 'log', 'diff', 'branch', 'show', 'rev-parse', 'ls-files']);
+const PATCH_SUBCOMMANDS = new Set(['diff', 'log', 'show']);
+/** An empty `diff.external` would make every diff fail instead. */
+const NO_EXTERNAL_DIFF = ['--no-ext-diff', '--no-textconv'];
 const GIT_FORBIDDEN_LONG_FLAG_RE = /^--(?:output|exec|ext-diff|textconv|no-index|git-dir|work-tree|namespace|super-prefix|config|config-env|upload-pack|receive-pack|edit|editor|write|prune|gc|repack|fsck|force|delete|move|copy|set-upstream-to|unset-upstream|edit-description|track|no-track|create-reflog)(?:=|$)/iu;
 const GIT_FORBIDDEN_SHORT_FLAG_RE = /^-(?:[oO]|c|x)(?:$|=|.+)/u;
 const GIT_BRANCH_ALLOWED_FLAGS = new Set([
@@ -56,18 +60,19 @@ function walkFiles(rootDir, subPath = '') {
 		const st = statSync(realStart);
 		if (st.isFile()) {
 			if (isSensitivePath(start) || isSensitivePath(realStart)) return null;
-			return { files: [relStart || basename(realStart)], base: '', named: true, partial: false };
+			return { files: [relStart || basename(realStart)], base: '', named: true, partial: false, unreadable: 0 };
 		}
 	} catch { return null; }
 
 	const files = [];
 	const stack = [relStart];
 	let partial = false;
+	let unreadable = 0;
 	while (stack.length > 0 && !partial) {
 		const relDir = stack.pop();
 		const absDir = relDir ? join(rootDir, relDir) : rootDir;
 		let entries;
-		try { entries = readdirSync(absDir, { withFileTypes: true }); } catch { continue; }
+		try { entries = readdirSync(absDir, { withFileTypes: true }); } catch { unreadable += 1; continue; }
 		for (const entry of entries) {
 			if (entry.isDirectory()) {
 				if (!SKIP_DIRS.has(entry.name)) stack.push(relDir ? `${relDir}/${entry.name}` : entry.name);
@@ -77,14 +82,15 @@ function walkFiles(rootDir, subPath = '') {
 			}
 		}
 	}
-	return { files, base: relStart, named: false, partial };
+	return { files, base: relStart, named: false, partial, unreadable };
 }
 
 const pathProblem = (q) => `[path not found, outside workspace, or restricted: ${q.path}]`;
 
 /** What a search did not look at, so an empty answer is not read as "none exist". */
-function coverageNote({ partial = false, large = [] }) {
+function coverageNote({ partial = false, unreadable = 0, large = [] }) {
 	const notes = [];
+	if (unreadable > 0) notes.push(`${unreadable} file(s) or folder(s) could not be read`);
 	if (partial) notes.push(`stopped after ${MAX_FILES_WALK} files; narrow "path"`);
 	if (large.length > 0) {
 		const names = large.slice(0, 3).join(', ') + (large.length > 3 ? ', ...' : '');
@@ -93,30 +99,11 @@ function coverageNote({ partial = false, large = [] }) {
 	return notes.length > 0 ? `[partial coverage: ${notes.join('; ')}]` : '';
 }
 
-/** One pass over the glob, so generated syntax is never read as a wildcard again. */
-function globToRegex(glob) {
-	let out = '';
-	let group = false;
-	for (let i = 0; i < glob.length; i += 1) {
-		const ch = glob[i];
-		if (ch === '*' && glob[i + 1] === '*') {
-			if (glob[i + 2] === '/') { out += '(?:.+/)?'; i += 2; } else { out += '.*'; i += 1; }
-		} else if (ch === '*') out += '[^/]*';
-		else if (ch === '?') out += '[^/]';
-		else if (ch === '{' && !group && glob.indexOf('}', i) > i) { out += '(?:'; group = true; }
-		else if (ch === '}' && group) { out += ')'; group = false; }
-		else if (ch === ',' && group) out += '|';
-		else out += ch.replace(/[.+^${}()|[\]\\]/u, '\\$&');
-	}
-	return new RegExp(`^${out}$`, 'iu');
-}
-
 /** Matches from the workspace root or from the queried directory. */
-function globMatcher(glob, base) {
-	const pattern = glob.replace(/\\/g, '/').replace(/^\.\//u, '');
-	const re = globToRegex(pattern.includes('/') ? pattern : `**/${pattern}`);
+function pathMatcher(glob, base) {
+	const match = globMatcher(glob);
 	const prefix = base ? `${base}/` : '';
-	return (rel) => re.test(rel) || (prefix !== '' && rel.startsWith(prefix) && re.test(rel.slice(prefix.length)));
+	return (rel) => match(rel) || (prefix !== '' && rel.startsWith(prefix) && match(rel.slice(prefix.length)));
 }
 
 function enclosingLabel(absPath, lineNum) {
@@ -165,9 +152,10 @@ function runTextOrSymbolQuery(rootDir, q, isSymbol) {
 
 	const walk = walkFiles(rootDir, q.path ?? '');
 	if (!walk) return pathProblem(q);
-	const included = typeof q.include === 'string' && q.include.trim() ? globMatcher(q.include.trim(), walk.base) : () => true;
+	const included = typeof q.include === 'string' && q.include.trim() ? pathMatcher(q.include.trim(), walk.base) : () => true;
 	const maxFileBytes = walk.named ? MAX_NAMED_FILE_BYTES : MAX_FILE_BYTES;
 	const large = [];
+	let { unreadable } = walk;
 	// Kept per rank, so a definition found late still enters the answer.
 	const ranked = [[], [], [], [], []];
 	const counts = new Map();
@@ -176,10 +164,10 @@ function runTextOrSymbolQuery(rootDir, q, isSymbol) {
 		if (!included(rel)) continue;
 		const abs = join(rootDir, rel);
 		let st;
-		try { st = statSync(abs); } catch { continue; }
+		try { st = statSync(abs); } catch { unreadable += 1; continue; }
 		if (st.size > maxFileBytes) { large.push(rel); continue; }
 		let raw;
-		try { raw = readFileSync(abs, 'utf8'); } catch { continue; }
+		try { raw = readFileSync(abs, 'utf8'); } catch { unreadable += 1; continue; }
 		if (raw.includes('\0')) continue;
 		const lines = raw.split(/\r?\n/u);
 		let fileCount = 0;
@@ -197,7 +185,7 @@ function runTextOrSymbolQuery(rootDir, q, isSymbol) {
 	}
 
 	// First, because the query budget cuts from the end.
-	const note = coverageNote({ partial: walk.partial, large });
+	const note = coverageNote({ partial: walk.partial, unreadable, large });
 	const answer = (rows) => (note ? [note, ...rows] : rows).join('\n');
 	if (counts.size === 0) return answer([note ? '(no matches in the files searched)' : '(no matches)']);
 	if (outputMode !== 'content') {
@@ -229,7 +217,7 @@ function runGlobOrFuzzyQuery(rootDir, q, isFuzzy) {
 		});
 	} else {
 		const literal = pattern.replace(/\\/g, '/').toLowerCase();
-		matched = files.filter(/[*?{]/u.test(pattern) ? globMatcher(pattern, walk.base) : (f) => f.toLowerCase().includes(literal));
+		matched = files.filter(/[*?{]/u.test(pattern) ? pathMatcher(pattern, walk.base) : (f) => f.toLowerCase().includes(literal));
 	}
 	if (q.sortBy === 'mtime') {
 		matched = matched.map((f) => {
@@ -238,7 +226,7 @@ function runGlobOrFuzzyQuery(rootDir, q, isFuzzy) {
 			return { f, mtime };
 		}).sort((a, b) => b.mtime - a.mtime).map((x) => x.f);
 	}
-	const note = coverageNote({ partial: walk.partial });
+	const note = coverageNote(walk);
 	if (matched.length === 0) return note ? `${note}\n(no matching files in the part walked)` : '(no matching files)';
 	const shown = matched.slice(0, MAX_MATCHES_PER_QUERY);
 	if (matched.length > shown.length) shown.push(`[... ${matched.length - shown.length} more files]`);
@@ -274,12 +262,30 @@ function runRelatedQuery(rootDir, q) {
 	}
 
 	const lines = [`Related to ${resolved.rel}:`];
-	const note = coverageNote({ partial: walk?.partial });
+	const note = coverageNote(walk ?? {});
 	if (note) lines.push(`  ${note}`);
 	lines.push(`  imports: ${imports.size ? [...imports].slice(0, 12).join(', ') : '(none)'}`);
 	lines.push(`  importers: ${importers.length ? importers.join(', ') : '(none)'}`);
 	lines.push(`  tests: ${tests.length ? tests.join(', ') : '(none)'}`);
 	return lines.join('\n');
+}
+
+const PATCH_HEADER_RE = /^[\s|\\/*]*diff --(?:git|cc|combined) (.*)$/u;
+
+/** Removes the patches of restricted files, as the other queries never read them. */
+function hideRestrictedPatches(output) {
+	if (!output.includes('diff --')) return output;
+	const kept = [];
+	let hidden = false;
+	for (const line of output.split('\n')) {
+		const header = PATCH_HEADER_RE.exec(line);
+		if (header) {
+			hidden = header[1].split(/\s+/u).some((path) => isSensitivePath(path.replace(/^"|"$/gu, '')));
+			if (hidden) kept.push('[patch of a restricted file omitted]');
+		} else if (hidden && /^[\s|\\/*]*(?:commit|tag) [0-9a-f]{7,}/u.test(line)) hidden = false;
+		if (!hidden) kept.push(line);
+	}
+	return kept.join('\n');
 }
 
 function runGitQuery(rootDir, q) {
@@ -295,6 +301,8 @@ function runGitQuery(rootDir, q) {
 		if (GIT_FORBIDDEN_LONG_FLAG_RE.test(tok) || GIT_FORBIDDEN_SHORT_FLAG_RE.test(tok)) {
 			return '[rejected: forbidden git flag]';
 		}
+		// "show HEAD:.env" prints the file itself.
+		if (tok.includes(':') && isSensitivePath(tok.slice(tok.indexOf(':') + 1))) return '[rejected: restricted file]';
 	}
 	if (sub === 'branch') {
 		let hasListTrigger = false;
@@ -318,10 +326,10 @@ function runGitQuery(rootDir, q) {
 	try {
 		const out = execFileSync(
 			'git',
-			['-c', 'core.fsmonitor=false', '-c', 'diff.external=', '-c', 'diff.textconv=', '-c', 'gpg.program=false', ...tokens],
+			['-c', 'core.fsmonitor=false', '-c', 'gpg.program=false', sub, ...(PATCH_SUBCOMMANDS.has(sub) ? NO_EXTERNAL_DIFF : []), ...args],
 			{ cwd: rootDir, encoding: 'utf8', timeout: 5000, maxBuffer: 512 * 1024, env: { ...process.env, GIT_CONFIG_COUNT: '0', GIT_OPTIONAL_LOCKS: '0' } },
 		);
-		return out.trim() || '(clean / empty output)';
+		return hideRestrictedPatches(out).trim() || '(clean / empty output)';
 	} catch (err) {
 		return `[git error: ${err.message?.split('\n')[0] ?? 'failed'}]`;
 	}

@@ -78,7 +78,7 @@ if (executable) {
       policies.session = policies.fallback;
       const refused = await call({ checks: [{ name: 'unit', command: 'node --version' }] });
       t.diagnostic(refused.split('\n').slice(0, 2).join(' '));
-      assert.doesNotMatch(refused, /FAIL/u);
+      assert.match(refused, /0\/1 passed, 1 not run/u);
       await sandbox.dispose();
       const legacy = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
       if (existsSync(legacy)) {

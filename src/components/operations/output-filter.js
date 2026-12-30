@@ -11,6 +11,11 @@ export const HOST_PRUNED = '[... tool result middle pruned ...]';
 // CSI, OSC, and 2-byte ESC sequences.
 const ANSI_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/gu;
 
+/** Text without escape codes and with plain line endings, and nothing else removed. */
+export function stripAnsi(text) {
+	return typeof text === 'string' ? text.replace(ANSI_RE, '').replaceAll('\r\n', '\n') : '';
+}
+
 /**
  * Strip ANSI escape codes and collapse carriage-return spinner/progress overwrites.
  */
@@ -107,13 +112,13 @@ const PINO_INFO_RE = /^\s*\{[^\n]*"level"\s*:\s*(?:10|20|30|"(?:trace|debug|info
 
 const CHECK_COMMAND_RE = /\b(?:tests?|pytest|vitest|jest|mocha|ava|ctest|nextest|rspec|phpunit|playwright|unittest|lint|eslint|ruff|biome|tsc|typecheck|check|build|gradlew?|mvn|msbuild|make|cargo|npm t)\b/iu;
 
-/** Whether a shell command is a verification, so its output may carry test alerts. */
+/** Whether a shell command is a verification, so its output may carry test alerts. Quoted text is data. */
 export function isCheckCommand(command) {
-	return typeof command === 'string' && CHECK_COMMAND_RE.test(command);
+	return typeof command === 'string' && CHECK_COMMAND_RE.test(command.replace(/"[^"]*"|'[^']*'/gu, ' '));
 }
 
-const ZERO_TESTS_RE = /^\W*(?:tests\s+0\s*$|collected\s+0\s+items\b|ran\s+0\s+tests\b|0\s+passing\b|no\s+tests?\s+(?:files?\s+)?(?:found|ran)\b|0\s+tests?\s+(?:ran|passed|executed)\b)/imu;
-const SOME_TESTS_RE = /(?:^|[^\d.])[1-9]\d*\s+(?:tests?\s+)?(?:passed|passing|pass)\b|^\W*(?:tests|pass)\s+[1-9]\d*\s*$|\b[1-9]\d*\s+tests?\b/imu;
+const ZERO_TESTS_RE = /^[^\w\r\n]*(?:tests\s+0\s*$|collected\s+0\s+items\b|ran\s+0\s+tests\b|0\s+passing\b|no\s+tests?\s+(?:files?\s+)?(?:found|ran)\b|0\s+tests?\s+(?:ran|passed|executed)\b)/imu;
+const SOME_TESTS_RE = /(?:^|[^\d.])[1-9]\d*\s+(?:tests?\s+)?(?:passed|passing|pass)\b|^[^\w\r\n]*(?:tests|pass)\s+[1-9]\d*\s*$|\b[1-9]\d*\s+tests?\b/imu;
 
 /**
  * Detect exit-0 silent traps (0 tests ran, skipped tests, warnings) so they
@@ -213,12 +218,14 @@ export function filterShellOutput(text, { isError = false, exitCode = null, aler
 	if (typeof text !== 'string' || text.length === 0) return text;
 	if (text.includes(HOST_PRUNED)) return text;
 
-	const clean = stripAnsiAndSpinners(text);
 	if (isError) {
+		// A line overwritten on screen may be the only trace of the cause.
+		const clean = stripAnsi(text);
 		const fatal = decodeFatalExitCode(exitCode);
 		return fatal && !clean.includes(fatal) ? `${clean}\n[${fatal}]` : clean;
 	}
 
+	const clean = stripAnsiAndSpinners(text);
 	let out = filterJsonInfoLogs(clean);
 	out = foldSuccessOutput(out);
 	const alerts = wantAlerts ? detectExitZeroAlerts(clean) : [];

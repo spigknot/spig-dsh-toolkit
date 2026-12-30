@@ -47,6 +47,15 @@ function resolveSandbox(ctx, shell, exec) {
 	return { sandboxPolicy: service.resolve(session ? { session } : {}) };
 }
 
+const NO_RESULT = {
+	ABORTED: 'Aborted.',
+	ERROR: 'The command did not finish, so its result is unknown.',
+	'NOT RUN': 'The command did not run, so this says nothing about the code.',
+};
+
+/** The sandbox reports that it could not start only when the result is read. */
+const ranAtAll = (started, error) => started && !String(error?.code ?? '').startsWith('SANDBOX_');
+
 /** One stream with the notice that names the saved full copy, when there is one. */
 function streamText(stream) {
 	if (!stream?.text && !stream?.truncated) return '';
@@ -133,14 +142,11 @@ export async function executeRunChecks(args, { shell, cwd, signal, powershell = 
 			results[idx] = { name, status, exitCode, durationMs, detail, hasAlerts, tests };
 		} catch (err) {
 			const durationMs = Math.round(performance.now() - t0);
+			// Read before failFast cancels the others.
+			const status = controller.signal.aborted ? 'ABORTED' : ranAtAll(started, err) ? 'ERROR' : 'NOT RUN';
 			failedAlready = true;
 			if (failFast) controller.abort();
-			const aborted = controller.signal.aborted;
-			results[idx] = {
-				name, durationMs, exitCode: null,
-				status: aborted ? 'ABORTED' : started ? 'ERROR' : 'NOT RUN',
-				detail: `${aborted ? 'Aborted.' : started ? 'The command did not finish, so its result is unknown.' : 'The command did not run, so this says nothing about the code.'}\n${err?.message ?? 'Execution error.'}`,
-			};
+			results[idx] = { name, durationMs, exitCode: null, status, detail: `${NO_RESULT[status]}\n${err?.message ?? 'Execution error.'}` };
 		}
 	};
 

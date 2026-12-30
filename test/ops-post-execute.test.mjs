@@ -63,6 +63,14 @@ test('zero-test alert and test summary read the runner, not any text that mentio
 	]) assert.equal(extractTestSummary(text), expected);
 });
 
+test('output scans stay fast on large odd output', () => {
+	const started = performance.now();
+	for (const text of ['\n'.repeat(200_000), '- \n'.repeat(100_000), '1'.repeat(200_000), 'tests '.repeat(50_000), '[exit code: 1]\n'.repeat(20_000), '\r'.repeat(200_000)]) {
+		detectExitZeroAlerts(text); extractTestSummary(text); readShellStatus(text); filterShellOutput(text, { isError: true }); filterShellOutput(text);
+	}
+	assert.ok(performance.now() - started < 3000);
+});
+
 test('shell status comes from the last line only', () => {
 	for (const [text, isError, failed, exitCode] of [
 		['done', false, false, 0],
@@ -85,6 +93,8 @@ test('post-execute never drops shell output and raises test alerts only for chec
 	const echoed = `history: [exit code: 1]\n${log}`;
 	assert.equal(run('node report.js', echoed), echoed, 'a success that prints a marker stays a success');
 	assert.equal(run('Get-Content notes.md', 'collected 0 items'), 'collected 0 items');
+	assert.equal(run('git commit -m "fix build and tests"', 'collected 0 items'), 'collected 0 items');
+	assert.match(run('node migrate.js', 'error: first cause\rretrying\r\n[exit code: 1]'), /first cause/, 'an overwritten line may be the cause');
 	assert.match(run('python -m pytest', 'collected 0 items'), /^WARNING: 0 tests ran!/);
 });
 

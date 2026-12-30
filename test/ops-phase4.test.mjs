@@ -97,23 +97,27 @@ test('run_checks: reports what was verified and never turns a command that did n
 		resolve: (spec) => spec,
 		execute: async ({ command }) => {
 			if (command === 'refused') throw new Error('no sandbox backend is usable');
-			return { result: async () => { if (command === 'lost') throw new Error('pipe closed'); return results[command]; } };
+			return { result: async () => {
+				if (command === 'lost') throw new Error('pipe closed');
+				if (command === 'unprepared') throw Object.assign(new Error('no sandbox backend is usable'), { code: 'SANDBOX_UNAVAILABLE' });
+				return results[command];
+			} };
 		},
 	};
-	const run = async (command, name = 'job') => executeRunChecks({ checks: [{ name, command }] }, { shell, cwd: makeTempDir(t) });
+	const run = async (command, name = 'job', failFast = false) => executeRunChecks({ checks: [{ name, command }], failFast }, { shell, cwd: makeTempDir(t) });
 	assert.equal((await run('silent', 'lint')).split('\n')[1].replace(/\d+ ms/, 'N ms'), '- PASS    lint (N ms, exit 0)');
 	assert.match(await run('silent', 'unit'), /exit 0\) — test count unknown/);
 	assert.match(await run('counted'), /exit 0\) — tests 6, pass 6, fail 0/);
 	assert.match(await run('empty'), /— collected 0 items[\s\S]*WARNING: 0 tests ran!/);
 	assert.match(await run('cut'), /tail of the log\n\[output truncated; full output: C:\/tmp\/full\.log\]\n\[stderr\]\nboom/);
 	assert.match(await run('long'), /line 0 of[\s\S]*line 450 of[\s\S]*line 899 of/);
-	for (const command of ['refused', 'runner']) {
-		const out = await run(command);
+	for (const [command, failFast] of [['refused'], ['refused', true], ['unprepared'], ['unprepared', true], ['runner']]) {
+		const out = await run(command, 'job', failFast);
 		assert.match(out, /run_checks \(0\/1 passed, 1 not run\):\n- NOT RUN job \(/);
 		assert.doesNotMatch(out, /FAIL/);
 	}
 	assert.match(await run('refused'), /says nothing about the code\.\nno sandbox backend/);
-	assert.match(await run('lost'), /- ERROR {3}job \(\d+ ms\)[\s\S]*result is unknown/);
+	assert.match(await run('lost', 'job', true), /- ERROR {3}job \(\d+ ms\)[\s\S]*result is unknown/);
 	assert.match(await run('signal'), /- FAIL {4}job \(\d+ ms\)[\s\S]*ended by signal SIGKILL/);
 });
 

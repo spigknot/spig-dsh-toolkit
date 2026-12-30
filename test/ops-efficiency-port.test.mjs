@@ -128,7 +128,7 @@ test('no model, session event or sibling code; only the Windows module may touch
   const files = ['../operations.js', ...readdirSync(dir)];
   assert.deepEqual(files.sort(), [
     '../operations.js', 'agent-tools.js', 'agy-fast.js', 'batch-search.js', 'capabilities.js', 'edit-hints.js',
-    'error-hydrate.js', 'fast-mode.js', 'lock.js', 'outliners.js', 'output-filter.js',
+    'error-hydrate.js', 'fast-mode.js', 'glob.js', 'lock.js', 'outliners.js', 'output-filter.js',
     'path-suggest.js', 'post-execute.js', 'powershell.js', 'read-slices.js', 'rpc.js',
     'run-checks.js', 'samples.js', 'series.js', 'service.js', 'session-snapshot.js',
   ]);
