@@ -39,7 +39,9 @@ function fakeCtx(failRoutes = new Set(), options = {}) {
   const injections = [];
   const cleanups = [];
   const handlesByRoute = new Map();
+  const provided = new Map();
   const ctx = {
+    reflect: { provide: (name, value) => { provided.set(name, value); } },
     logger: {
       warn: (message) => warnings.push(String(message)),
       info() {},
@@ -98,7 +100,7 @@ function fakeCtx(failRoutes = new Set(), options = {}) {
       } catch {}
     }
   };
-  return { ctx, warnings, registered, routeCalls, injections, handlesByRoute, dispose };
+  return { ctx, provided, warnings, registered, routeCalls, injections, handlesByRoute, dispose };
 }
 
 async function applyWith(t, providers, failRoutes, options) {
@@ -228,6 +230,16 @@ test('healthy providers register exactly as before (behavior preserved)', async 
   const fake = await applyWith(t, ['codex', 'claude'], new Set());
   assert.deepEqual(fake.registered.sort(), ['claude', 'codex']);
   assert.ok(!fake.warnings.some((w) => w.includes('failed to initialize')), 'no spurious warnings');
+});
+
+test('the decision service exists only with a decision provider and dies with Subscriptions', async (t) => {
+  assert.equal((await applyWith(t, ['codex', 'claude'], new Set())).provided.size, 0);
+  const fake = await applyWith(t, ['typesafe', 'aistudio', 'liquid'], new Set());
+  const service = fake.provided.get('spigDecisionV1');
+  assert.deepEqual([service.version, service.live, await service.first()], [1, true, undefined], 'no key in this home');
+  await assert.rejects(service.decide({ state: 's', questions: { ok: { type: 'noul', instructions: '?' } } }), /no TypeSafe Jev, Google AI Studio, or Liquid AI account configured/);
+  await fake.dispose();
+  assert.equal(service.live, false);
 });
 
 // ---------------------------------------------------------------------------

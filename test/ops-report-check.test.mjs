@@ -1,0 +1,181 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { Context } from '@deepseek-ai/cordis';
+
+import { describeCall, extractClaims, isUnsupported, redact, ReportCheck } from '../src/components/operations/report-check.js';
+
+const text = (value) => [{ type: 'text', text: value }];
+const says = (choice, supported = choice === 'supported' ? 0.97 : 0.02) => ({ type: 'choice', choice, probabilities: { supported } });
+const CLAIM = 'All 12 tests passed.';
+const report = (body = CLAIM, child = 'child') => ({
+  id: 'm', role: 'user', source: { kind: 'subagent-settled', senderSessionId: child },
+  content: [...text('Background subagent worker finished and will do no further work unless you send it more.'), ...text('Its closing message:'), ...text(body)],
+});
+
+/** The real check on a real Context; `answer` stands for Subscriptions, or null for none. */
+async function lab(t, answer, { enabled = true, timeoutMs = 200 } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'spig-ops-report-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const host = new Context();
+  const asked = [];
+  let clock = 1000;
+  if (answer) host.reflect.provide('spigDecisionV1', { version: 1, live: true, first: async () => ({ provider: 'typesafe', model: 'jev' }),
+    decide: async (request, options) => { asked.push({ request, options }); return { answers: await answer(request, options) }; } });
+  let check;
+  const owner = host.plugin({ name: 'ops', inject: [], apply(ctx) { check = new ReportCheck(ctx, join(dir, 'report.json'), { now: () => clock, timeoutMs }); } });
+  await owner.await();
+  if (enabled) await check.setEnabled(true);
+  const run = (name, args, output = '', { child = 'child', header, isError = false } = {}) => host.emit('tools/result',
+    { name, arguments: args, agent: { id: child, session: { header: { delegationDepth: 1, createdAt: 1000, ...header } } } }, { isError, content: text(output) });
+  const step = (messages, signal = new AbortController().signal) => host.waterfall('agent/pre-step',
+    { agent: { session: { header: { createdAt: 7 } } }, messages, signal }, async () => ({ kind: 'enter', messages }));
+  return { check, owner, host, asked, run, step, file: join(dir, 'report.json'), tick: (to) => { clock = to; } };
+}
+
+test('a claim the record does not support gets a notice right after the report', async (t) => {
+  const l = await lab(t, () => ({ claim1: says('undetermined'), claim2: says('supported'), claim3: says('contradicted') }));
+  l.run('edit', { file_path: 'src/a.js' }, 'ok');
+  l.run('pwsh', { command: 'npm test -- test/a.test.mjs' }, 'ℹ tests 3\nℹ pass 3\nℹ fail 0');
+  l.run('pwsh', { command: 'npm run lint' }, '4 problems\n[exit code: 1]');
+  const user = { id: 'u', role: 'user', source: { kind: 'user' }, content: text('hi') };
+  const body = 'Done.\n- The full suite passed.\n- The 3 tests of a.js passed.\n- Lint is clean.\nI renamed a function.';
+  const first = report(body);
+  const { kind, messages } = await l.step([first, user]);
+  assert.equal(kind, 'enter');
+  assert.deepEqual([messages.length, messages[0], messages[2]], [3, first, user]);
+  const notice = messages[1];
+  assert.deepEqual([notice.role, notice.source.kind, notice.source.form, typeof notice.id], ['user', 'spig-ops', 'notice', 'string']);
+  assert.match(notice.content[0].text, /report of worker[\s\S]*"The full suite passed\." \(no recorded command shows this\)\n- "Lint is clean\." \(its recorded commands point to the opposite\)\n/);
+  assert.doesNotMatch(notice.content[0].text, /a\.js passed/);
+  const { request, options } = l.asked[0];
+  assert.match(request.state, /1\. changed src\/a\.js\n2\. ran `npm test -- test\/a\.test\.mjs` -> exit 0; output: tests 3, pass 3, fail 0\n3\. ran `npm run lint` -> exit 1 \(failed\)$/);
+  assert.equal(Object.keys(request.questions).length, 3);
+  assert.deepEqual([options.createdAt, options.timeoutMs], [7, 200]);
+});
+
+test('without Subscriptions, a key, an answer or a clear answer the step is untouched', async (t) => {
+  const failures = {
+    'no service': null,
+    'unusable service': () => { throw new Error('no key'); },
+    'a service that never answers': () => new Promise(() => {}),
+    'a missing answer': () => ({}),
+    'everything supported': () => ({ claim1: says('supported') }),
+    'a split answer': () => ({ claim1: says('undetermined', 0.48) }),
+  };
+  for (const [name, answer] of Object.entries(failures)) {
+    const l = await lab(t, answer, { timeoutMs: 30 });
+    l.run('pwsh', { command: 'ls' }, 'x');
+    const messages = [report()];
+    const alive = setInterval(() => {}, 5);
+    assert.deepEqual((await l.step(messages)).messages, messages, name);
+    clearInterval(alive);
+  }
+});
+
+test('nothing is noted or sent while off, for ordinary sessions, or when there is no claim', async (t) => {
+  const never = () => assert.fail('must not ask');
+  const off = await lab(t, never, { enabled: false });
+  off.run('pwsh', { command: 'ls' }, 'x');
+  assert.equal((await off.step([report()])).messages.length, 1);
+
+  const l = await lab(t, never);
+  l.run('pwsh', { command: 'ls' }, 'x', { child: 'root', header: { delegationDepth: 0 } });
+  await l.step([report(CLAIM, 'root')]);
+  l.run('pwsh', { command: 'ls' }, 'x');
+  await l.step([report('I read the module and found two callers.')]);
+  await l.step([{ ...report(), content: text('Background subagent worker finished.') }]);
+  await l.step([{ id: 'u', role: 'user', source: { kind: 'user' }, content: text(CLAIM) }]);
+  await l.step([report(CLAIM, 'never seen')]);
+  await l.check.setEnabled(false);
+  await l.step([report()]);
+  await l.check.setEnabled(true);
+  await l.step([report()]);
+  assert.equal(l.asked.length, 0, 'turning it off forgets what was noted');
+  const rejected = { kind: 'reject' };
+  assert.equal(await l.host.waterfall('agent/pre-step', { agent: {}, messages: [report()] }, async () => rejected), rejected);
+});
+
+test('a record that may be missing calls only supports a contradiction', async (t) => {
+  for (const [name, header] of [['started before the check was on', { createdAt: 999 }], ['forked with earlier work', { isSeeded: true }]]) {
+    for (const [choice, expected] of [['undetermined', 1], ['contradicted', 2]]) {
+      const l = await lab(t, () => ({ claim1: says(choice) }));
+      l.run('pwsh', { command: 'ls' }, 'x', { header });
+      assert.equal((await l.step([report()])).messages.length, expected, `${name}: ${choice}`);
+    }
+  }
+  const l = await lab(t, () => ({ claim1: says('undetermined') }));
+  for (let i = 0; i < 300; i += 1) l.run('pwsh', { command: `node step-${i}.js ${'x'.repeat(100)}` }, 'x');
+  l.run('pwsh', { command: 'npm test' }, 'x');
+  assert.equal((await l.step([report()])).messages.length, 1);
+  const { state } = l.asked[0].request;
+  assert.ok(state.length < 13_000 && /\(\d+ other entries not shown\)/.test(state) && state.includes('npm test'));
+});
+
+test('describes calls by what they prove', () => {
+  const say = (name, args, output, isError = false) => describeCall(name, args, { isError, content: text(output) })?.text ?? null;
+  assert.equal(say('pwsh', { command: 'npm  test' }, 'started background job j1'), 'ran `npm test` in background job j1; outcome not known yet');
+  assert.equal(say('pwsh', { command: 'npm test' }, 'x\n[still running after 5ms; moved to background job j2]'), 'ran `npm test` in background job j2; outcome not known yet');
+  assert.equal(say('job_output', { job_id: 'j1' }, '===== 4 passed in 1s =====\n[status: completed, exit code: 0]'), 'read background job j1 -> completed, exit code: 0; output: 4 passed in 1s');
+  assert.equal(say('pwsh', { command: 'x' }, 'boom', true), 'ran `x` -> interrupted or failed to run (failed)');
+  assert.match(say('run_checks', { checks: [{ name: 'unit', command: 'npm test' }] }, 'run_checks (1/1 passed):\n- PASS    unit (5 ms, exit 0) — tests 2, pass 2'), /unit=`npm test` -> - PASS unit \(5 ms, exit 0\) — tests 2, pass 2/);
+  assert.equal(say('apply_patch', { input: '*** Begin Patch\n*** Update File: a.js\n@@\n*** Add File: b.js\n+x\n*** End Patch' }, 'ok'), 'changed a.js, b.js');
+  assert.deepEqual([say('edit', { file_path: 'a' }, 'old_string not found', true), say('read', { file_path: 'a' }, 'x')], [null, null]);
+});
+
+test('claims: outcomes of checks in both languages, not plans, code or other results', () => {
+  const claims = (s) => extractClaims(s);
+  for (const yes of ['Todos os testes passaram.', 'A suíte completa está verde.', 'O build compilou sem erros.', '**Tests:** 40 passed, 0 failed', '| lint | ok |', 'I ran the checks and they pass.'])
+    assert.equal(claims(yes).length, 1, yes);
+  for (const no of ['Falta rodar os testes.', 'I changed three files.', '```\nall tests passed\n```', 'O arquivo foi salvo com sucesso.', '']) assert.deepEqual(claims(no), [], no);
+  assert.equal(claims(Array.from({ length: 9 }, (_, i) => `Test ${i} passed.`).join('\n')).length, 4);
+});
+
+test('credentials never leave; ordinary commands stay readable', () => {
+  for (const secret of ['curl -H "Authorization: Bearer abc123def456"', 'GITHUB_TOKEN=ghp_abcdefghij1234567890 gh pr list', 'login --password hunter22 --user me', 'git clone https://me:pa55word@host/x.git',
+    '$env:OPENAI_API_KEY="sk-proj-abcdef123456"', 'x AIzaSyA1234567890abcdefghijklmno', `echo ${'a1B2'.repeat(12)}`]) {
+    const clean = redact(secret);
+    assert.match(clean, /\[redacted\]/, secret);
+    assert.doesNotMatch(clean, /abc123def456|ghp_abc|hunter22|pa55word|sk-proj|AIzaSy|a1B2a1B2/, secret);
+  }
+  const started = performance.now();
+  for (const text of ['a', 'token', 'a-', '--key', '//a', 'x ', '1a', 'password=']) redact(text.repeat(100_000));
+  assert.ok(performance.now() - started < 1000, 'any command is scanned quickly');
+  for (const plain of ['npm test -- test/token-count.test.mjs', 'password reset tests passed', 'node components/subscriptions/lib/providers/common2.js --check', 'All 12 tokenizer tests passed.']) assert.equal(redact(plain), plain);
+});
+
+test('credentials in results and file names stay here, and a silent service does not hold the settings page', async (t) => {
+  const l = await lab(t, () => ({ claim1: says('supported') }));
+  l.run('pwsh', { command: 'npm test' }, '4 passed in 0.2s (password=supersecret123)');
+  l.run('write', { file_path: 'x/api_key=supersecret123.txt' }, 'ok');
+  await l.step([report()]);
+  assert.doesNotMatch(l.asked[0].request.state, /supersecret/);
+  assert.match(l.asked[0].request.state, /4 passed in 0\.2s \(password=\[redacted\]/);
+
+  const host = new Context();
+  host.reflect.provide('spigDecisionV1', { version: 1, live: true, first: () => new Promise(() => {}) });
+  assert.deepEqual(await new ReportCheck(host, l.file).status(), { enabled: true, problem: null, provider: null, model: null });
+});
+
+test('only a clear answer counts', () => {
+  assert.equal(isUnsupported({ choice: 'undetermined', confidence: 0.9 }, true), true);
+  assert.equal(isUnsupported({ choice: 'undetermined', confidence: 0.6 }, true), false);
+  assert.equal(isUnsupported({ choice: 'undetermined' }, true), false);
+  assert.equal(isUnsupported(undefined, true), false);
+});
+
+test('the setting survives restarts and is kept when it cannot be understood', async (t) => {
+  const l = await lab(t, () => ({}));
+  assert.deepEqual(await l.check.status(), { enabled: true, problem: null, provider: 'typesafe', model: 'jev' });
+  const reopened = new ReportCheck(new Context(), l.file);
+  assert.deepEqual(await reopened.status(), { enabled: true, problem: null, provider: null, model: null });
+  writeFileSync(l.file, '{"version":2}');
+  assert.equal((await l.check.status()).problem, 'newer');
+  await assert.rejects(l.check.setEnabled(true), { code: 'operations/read-only' });
+  writeFileSync(l.file, '{broken');
+  assert.deepEqual([(await l.check.status()).enabled, (await l.check.status()).problem], [false, 'invalid']);
+  await l.check.setEnabled(true);
+  assert.equal((await l.check.status()).enabled, true);
+});

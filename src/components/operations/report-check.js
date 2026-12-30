@@ -1,0 +1,309 @@
+/**
+ * Optional check of what a subagent claims to have verified.
+ *
+ * While a subagent works, its edits and commands are noted in memory. When its
+ * report reaches the parent, each claim about tests, builds or lint is compared
+ * with those notes by the decision provider set up in Subscriptions, and a claim
+ * they do not support gets a notice next to the report. It never blocks a step,
+ * changes the report or runs anything.
+ *
+ * Off by default, because it sends short excerpts to that provider. Without
+ * Subscriptions, a key or an answer in time, nothing happens.
+ */
+import { randomUUID } from 'node:crypto';
+import { replaceFile } from './lock.js';
+import { extractTestSummary, isCheckCommand } from './output-filter.js';
+import { readShellStatus } from './post-execute.js';
+import { readJson, refused, SeriesError } from './series.js';
+
+/** Provided by Subscriptions when it is on. Looked up at each use, never injected. */
+const DECISION_SERVICE = 'spigDecisionV1';
+const VERSION = 1;
+/** The parent waits this long at most, once per batch of reports. */
+const TIMEOUT_MS = 3000;
+const STATUS_TIMEOUT_MS = 1000;
+const MAX_SESSIONS = 256;
+const MAX_ENTRIES = 200;
+const MAX_RECORD_CHARS = 12_000;
+const MAX_CLAIMS = 4;
+/** Above this chance of being supported, a split answer stays silent. */
+const MAX_SUPPORTED = 0.15;
+const SHELL_TOOLS = new Set(['pwsh', 'bash', 'shell', 'run_command']);
+
+/** Longer texts are cut before the scans below. */
+const MAX_SCAN_CHARS = 4000;
+
+/** Rejects after `ms`, for a service that may never answer. */
+async function within(work, ms) {
+	let timer;
+	const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('late')), ms); });
+	try { return await Promise.race([work, late]); } finally { clearTimeout(timer); }
+}
+
+const oneLine = (text, max) => {
+	const flat = String(text ?? '').replace(/\s+/gu, ' ').trim();
+	return flat.length > max ? `${flat.slice(0, max - 3)}...` : flat;
+};
+
+const SECRET_NAME = '(?:token|secret|passwd|password|api[_-]?key|credential)';
+const SECRET_RES = [
+	[/\b(bearer|basic)\s+[\w.+/=-]{6,}/giu, '$1 [redacted]'],
+	[new RegExp(`((?<![\\w-])[\\w-]{0,40}${SECRET_NAME}[\\w-]{0,40}["']?\\s{0,3}[:=]\\s{0,3}["']?)[^\\s"',;]{4,}`, 'giu'), '$1[redacted]'],
+	[/((?<![\w-])--[\w-]{0,40}(?:token|secret|password|key)\s{1,3}["']?)[^\s"',;]{4,}/giu, '$1[redacted]'],
+	[/\/\/[^\s/:@]{1,100}:[^\s/@]{1,200}@/gu, '//[redacted]@'],
+	[/(?<![\w-])(?:sk|pk|gh[pousr]|github_pat|xox[abp]|ts_live|liquid)[-_][\w.-]{8,}|(?<!\w)AIza[\w-]{20,}|(?<!\w)AQ\.[\w.-]{12,}/gu, '[redacted]'],
+	[/(?<![\w+-])[\w+-]{40,}={0,2}/gu, (run) => (/\d/u.test(run) && /[a-z]/iu.test(run) ? '[redacted]' : run)],
+];
+
+/** Removes what looks like a credential before anything is noted or sent. */
+export function redact(text) {
+	return SECRET_RES.reduce((clean, [pattern, by]) => clean.replace(pattern, by), String(text ?? '').slice(0, MAX_SCAN_CHARS));
+}
+
+const SUBJECT_RE = /\b(?:tests?|testes?|testad[oa]s?|su[ií]tes?|specs?|checks?|builds?|typecheck\w*|lint\w*|compil\w+)\b/iu;
+const OUTCOME_RE = /\b(?:pass(?:e[ds]|ing|ou|aram|ando|am|a)?|green|verdes?|succe\w+|sucesso|clean(?:ly)?|limp[oa]s?|ok|aprovad[oa]s?|works?|funciona\w*|(?:no|zero|0|sem|nenhum|nenhuma)\s+(?:errors?|failures?|failed|erros?|falhas?|warnings?|avisos?)|compil(?:a|ou|es|ed)|testad[oa]s?|tested)\b/iu;
+
+/** Sentences of a report that say a verification went well. */
+export function extractClaims(report) {
+	const claims = [];
+	const prose = String(report ?? '').replace(/```[\s\S]*?(?:```|$)/gu, '\n');
+	for (const line of prose.split('\n')) {
+		for (const part of line.split(/(?<=[.!?;])\s+/u)) {
+			const claim = oneLine(part.replace(/^[\s>#*|-]+|[*|]+/gu, ' '), 300);
+			if (claim.length < 6 || !SUBJECT_RE.test(claim) || !OUTCOME_RE.test(claim) || claims.includes(claim)) continue;
+			claims.push(claim);
+			if (claims.length === MAX_CLAIMS) return claims;
+		}
+	}
+	return claims;
+}
+
+function textOf(content) {
+	if (!Array.isArray(content)) return '';
+	return content.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n');
+}
+
+/** One line about a finished tool call, or null when it proves nothing. */
+export function describeCall(name, args, result) {
+	const text = textOf(result?.content);
+	const isError = Boolean(result?.isError);
+	const counts = () => {
+		const summary = extractTestSummary(text);
+		return summary ? `; output: ${oneLine(summary, 160)}` : '';
+	};
+	if (SHELL_TOOLS.has(name)) {
+		const command = oneLine(redact(args?.command), 220);
+		if (!command) return null;
+		const moved = /(?:moved to|started) background job (\S+?)\]?\s*$/u.exec(text);
+		if (moved) return { check: isCheckCommand(command), text: `ran \`${command}\` in background job ${moved[1]}; outcome not known yet` };
+		const { failed, exitCode } = readShellStatus(text, isError);
+		return { check: isCheckCommand(command), text: `ran \`${command}\` -> ${exitCode === null ? 'interrupted or failed to run' : `exit ${exitCode}`}${failed ? ' (failed)' : ''}${counts()}` };
+	}
+	if (name === 'run_checks') {
+		const rows = text.split('\n').filter((line) => /^- [A-Z]/u.test(line)).slice(0, 8);
+		const commands = Array.isArray(args?.checks) ? args.checks.map((c) => `${oneLine(c?.name, 40)}=\`${oneLine(redact(c?.command), 100)}\``).slice(0, 8) : [];
+		return { check: true, text: oneLine(`ran checks ${commands.join(', ')} -> ${rows.join(' ') || oneLine(text, 160)}`, 1200) };
+	}
+	if (name === 'job_output') {
+		const status = /\[status: ([^\]]+)\]\s*$/u.exec(text);
+		return { check: true, text: `read background job ${oneLine(args?.job_id, 80)} -> ${status ? status[1] : 'status unknown'}${counts()}` };
+	}
+	if (isError) return null;
+	if (name === 'edit' || name === 'write') return { edit: true, text: `changed ${oneLine(args?.file_path, 160)}` };
+	if (name === 'apply_patch') {
+		const files = [...String(args?.input ?? '').matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gmu)].map((m) => m[1].trim());
+		return { edit: true, text: `changed ${oneLine(files.join(', '), 300)}` };
+	}
+	return null;
+}
+
+/** What one subagent did. \`complete\` only when every call since its start was seen. */
+class Record {
+	entries = [];
+	omitted = 0;
+
+	constructor(complete, createdAt) {
+		this.complete = complete;
+		this.createdAt = createdAt;
+	}
+
+	add({ text, ...entry }) {
+		// Commands and claims are cleaned before they are cut; this covers output and names.
+		entry.text = redact(text);
+		if (entry.edit && this.entries.at(-1)?.text === entry.text) return;
+		this.entries.push(entry);
+		if (this.entries.length > MAX_ENTRIES) { this.entries.shift(); this.omitted += 1; }
+	}
+
+	/** The newest text that fits. Ordinary commands leave first, then the oldest entries. */
+	render() {
+		let kept = this.entries;
+		let size = kept.reduce((sum, e) => sum + e.text.length + 6, 0);
+		for (const ordinary of [true, false]) {
+			if (size <= MAX_RECORD_CHARS) break;
+			kept = kept.filter((entry) => {
+				if (size <= MAX_RECORD_CHARS || (ordinary && (entry.check || entry.edit))) return true;
+				size -= entry.text.length + 6;
+				return false;
+			});
+		}
+		const omitted = this.omitted + this.entries.length - kept.length;
+		return {
+			omitted,
+			text: [...(omitted > 0 ? [`(${omitted} other entries not shown)`] : []), ...kept.map((e, i) => `${i + 1}. ${e.text}`)].join('\n') || '(no command and no file change)',
+		};
+	}
+}
+
+const CRITERIA = {
+	supported: 'the record establishes the claim',
+	contradicted: 'the record shows the claim is false',
+	undetermined: 'the record does not establish the claim',
+};
+
+function buildRequest(claims, record) {
+	return {
+		state: `RECORD of the commands and file changes of one coding agent, oldest first. "exit 0" means the command succeeded. Reading and searching files are not listed.\n\n${record}`,
+		questions: Object.fromEntries(claims.map((claim, i) => [`claim${i + 1}`, {
+			type: 'choice',
+			instructions: `CLAIM made by that agent about its own work: ${JSON.stringify(claim)}. Judge only from the RECORD whether the claim is established. A claim that something passed needs a run where it passed, even if files changed afterwards. Only a claim about the final or current code needs a run after the last change to that code.`,
+			criteria: CRITERIA,
+		}])),
+	};
+}
+
+/** Whether an answer is clear enough to mention. */
+export function isUnsupported(answer, complete) {
+	if (answer?.choice !== 'contradicted' && !(complete && answer?.choice === 'undetermined')) return false;
+	const supported = answer.probabilities?.supported;
+	return typeof supported === 'number' ? supported <= MAX_SUPPORTED : answer.confidence >= 0.8;
+}
+
+function buildNotice(findings, child) {
+	const lines = findings.map(({ claim, choice }) => `- ${JSON.stringify(claim)} (${choice === 'contradicted' ? 'its recorded commands point to the opposite' : 'no recorded command shows this'})`);
+	return {
+		id: randomUUID(),
+		role: 'user',
+		source: { kind: 'spig-ops', form: 'notice', summary: `Subagent report: ${findings.length} claim${findings.length === 1 ? '' : 's'} without evidence` },
+		content: [{
+			type: 'text',
+			text: `[SPIG Ops] Part of the report of ${child} is not backed by the commands it ran:\n${lines.join('\n')}\nThis is an automated reading and may be wrong; unproven does not mean false. Confirm before relying on these claims or repeating them to the user.`,
+		}],
+	};
+}
+
+function loadPreference(filePath) {
+	try {
+		const doc = readJson(filePath);
+		if (doc?.version === VERSION && typeof doc.enabled === 'boolean') return { enabled: doc.enabled, problem: null };
+		if (Number.isSafeInteger(doc?.version) && doc.version > VERSION) return { enabled: false, problem: 'newer' };
+	} catch (error) {
+		if (error?.code === 'ENOENT') return { enabled: false, problem: null };
+		if (refused(error)) return { enabled: false, problem: 'unavailable' };
+	}
+	return { enabled: false, problem: 'invalid' };
+}
+
+export class ReportCheck {
+	#preference;
+	#records = new Map();
+	/** Subagents created before this were not watched from the start. */
+	#since;
+	#timeoutMs;
+
+	constructor(ctx, filePath, { now = Date.now, timeoutMs = TIMEOUT_MS } = {}) {
+		this.ctx = ctx;
+		this.filePath = filePath;
+		this.now = now;
+		this.#timeoutMs = timeoutMs;
+		this.#since = now();
+		this.#preference = loadPreference(filePath);
+		ctx.on('tools/result', (exec, result) => {
+			try { this.#note(exec, result); } catch { /* A note must never affect a tool. */ }
+		});
+		ctx.on('agent/pre-step', async (step, next) => {
+			const decision = await next();
+			if (!this.#preference.enabled || decision?.kind !== 'enter') return decision;
+			try { return await this.#annotate(step, decision); } catch { return decision; }
+		});
+	}
+
+	#note(exec, result) {
+		if (!this.#preference.enabled) return;
+		const header = exec?.agent?.session?.header;
+		if (!(header?.delegationDepth > 0)) return;
+		const id = exec.agent.id;
+		let record = this.#records.get(id);
+		if (!record) {
+			record = new Record(header.createdAt >= this.#since && header.isSeeded !== true, header.createdAt);
+			this.#records.set(id, record);
+			if (this.#records.size > MAX_SESSIONS) {
+				const [oldest, dropped] = this.#records.entries().next().value;
+				this.#records.delete(oldest);
+				// If it comes back, its new record starts in the middle.
+				this.#since = Math.max(this.#since, dropped.createdAt + 1);
+			}
+		}
+		const entry = describeCall(exec.name, exec.arguments, result);
+		if (entry) record.add(entry);
+	}
+
+	async #annotate({ agent, signal }, decision) {
+		const reports = decision.messages.filter((m) => m?.source?.kind === 'subagent-settled');
+		if (reports.length === 0) return decision;
+		const createdAt = agent?.session?.header?.createdAt;
+		const notices = new Map(await Promise.all(reports.map(async (message) => [message, await this.#check(message, { signal, createdAt }).catch(() => undefined)])));
+		if (![...notices.values()].some(Boolean)) return decision;
+		return { ...decision, messages: decision.messages.flatMap((m) => (notices.get(m) ? [m, notices.get(m)] : [m])) };
+	}
+
+	async #check(message, { signal, createdAt }) {
+		const service = this.ctx.get(DECISION_SERVICE);
+		const record = this.#records.get(message.source.senderSessionId);
+		if (!service?.live || !record) return undefined;
+		const blocks = (message.content ?? []).filter((b) => b?.type === 'text').map((b) => b.text);
+		const start = blocks.indexOf('Its closing message:');
+		if (start < 0) return undefined;
+		const claims = extractClaims(blocks.slice(start + 1).join('\n')).map(redact);
+		if (claims.length === 0) return undefined;
+
+		const { text, omitted } = record.render();
+		const { answers } = await within(service.decide(buildRequest(claims, text), { signal, createdAt, timeoutMs: this.#timeoutMs }), this.#timeoutMs);
+		const findings = claims.flatMap((claim, i) => {
+			const answer = answers[`claim${i + 1}`];
+			return isUnsupported(answer, record.complete && omitted === 0) ? [{ claim, choice: answer.choice }] : [];
+		});
+		if (findings.length === 0) return undefined;
+		return buildNotice(findings, /^Background subagent (\S+)/u.exec(blocks[0] ?? '')?.[1] ?? 'a subagent');
+	}
+
+	async status() {
+		const saved = loadPreference(this.filePath);
+		// A refused read says nothing about the choice, so the current one stays.
+		if (saved.problem === 'unavailable') this.#preference = { ...this.#preference, problem: saved.problem };
+		else this.#apply(saved);
+		let first;
+		try { first = await within(this.ctx.get(DECISION_SERVICE)?.first?.(), STATUS_TIMEOUT_MS); } catch { /* same as none */ }
+		return { ...this.#preference, provider: first?.provider ?? null, model: first?.model ?? null };
+	}
+
+	#apply(preference) {
+		if (preference.enabled && !this.#preference.enabled) this.#since = this.now();
+		if (!preference.enabled) this.#records.clear();
+		this.#preference = preference;
+	}
+
+	async setEnabled(enabled) {
+		try {
+			await replaceFile(this.filePath, () => {
+				const { problem } = loadPreference(this.filePath);
+				if (problem === 'newer' || problem === 'unavailable') throw new SeriesError('operations/read-only', 'The report check setting cannot be changed by this version.');
+				return JSON.stringify({ version: VERSION, enabled });
+			});
+		} catch (error) {
+			if (error instanceof SeriesError) throw error;
+			throw new SeriesError('operations/unavailable', 'The setting could not be saved.');
+		}
+		this.#apply({ enabled, problem: null });
+	}
+}

@@ -6,7 +6,7 @@ const record = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const only = (v, keys) => record(v) && Object.keys(v).length === keys.length && keys.every((k) => Object.hasOwn(v, k));
 const failure = (code, message) => ({ ok: false, error: { code, message, details: {} } });
 
-async function change(series, fast, agentTools, endpoint, payload) {
+async function change(series, fast, agentTools, reports, endpoint, payload) {
   if (endpoint === 'status' && only(payload, [])) return series.status();
   if (endpoint === 'fast' && only(payload, ['enabled']) && typeof payload.enabled === 'boolean') {
     await fast.setEnabled(payload.enabled);
@@ -19,6 +19,10 @@ async function change(series, fast, agentTools, endpoint, payload) {
       return series.status();
     }
   }
+  if (endpoint === 'reports' && reports && only(payload, ['enabled']) && typeof payload.enabled === 'boolean') {
+    await reports.setEnabled(payload.enabled);
+    return series.status();
+  }
   if (endpoint === 'metrics' && only(payload, ['action'])) {
     if (payload.action === 'pause' || payload.action === 'resume') return series.setPaused(payload.action === 'pause');
     if (payload.action === 'clear') return series.clear();
@@ -28,10 +32,10 @@ async function change(series, fast, agentTools, endpoint, payload) {
 }
 
 /** Owner-only routes. They exist only while the web services do. */
-export function registerOperationsRpc(ctx, series, fast, powershell, agentTools = null, capabilities = null) {
+export function registerOperationsRpc(ctx, series, fast, powershell, agentTools = null, capabilities = null, reports = null) {
   ctx.inject(['connection', 'connection.authentication'], (web) => {
     const connection = web.get('connection');
-    for (const endpoint of ['status', 'metrics', 'fast', 'powershell', 'tools']) {
+    for (const endpoint of ['status', 'metrics', 'fast', 'powershell', 'tools', 'reports']) {
       const method = `${OPERATIONS_RPC_PREFIX}${endpoint}`;
       web.effect(() => connection.fetch.register({
         path: `/api/${method}`,
@@ -71,9 +75,10 @@ export function registerOperationsRpc(ctx, series, fast, powershell, agentTools 
                 result = {
                   ok: true,
                   value: {
-                    ...await change(series, fast, agentTools, endpoint, body.payload),
+                    ...await change(series, fast, agentTools, reports, endpoint, body.payload),
                     fast: fast.status(),
                     agentTools: agentTools?.status?.() ?? null,
+                    reports: await reports?.status() ?? null,
                     windows: Boolean(powershell),
                     capabilities: caps,
                   },
