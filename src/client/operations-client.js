@@ -30,6 +30,10 @@ function createOperationsClient(require) {
       toolsSnapshotUnavailable: "No project workspace detected for this host directory; the static snapshot stays inactive until DSH runs inside a project workspace.",
       toolsInvalid: "The tools setting is damaged, so native tools are off. Choose again to fix it.",
       toolsNewer: "The tools setting was written by a newer version. This one will not change it.",
+      answersTitle: "Check the main agent's answers (Beta)",
+      answersAbout: "Before an answer ends, a decision model compares what it says about tests, builds or lint with the commands of the whole session. If nothing supports it, the agent gets a notice and one more step to show the evidence or correct itself, at most once per answer. That step uses tokens of your model.",
+      answersPrivacy: "Sends to the decision provider: those sentences with their section titles, the commands of the session, their results in one line, the names of changed files and what subagents said about tests. No file contents. What looks like a credential is removed first.",
+      answersChecked: "Answers checked since DSH started:",
       reportsTitle: "Check subagent reports (Beta)",
       reportsAbout: "When a subagent says tests, builds or lint passed, a decision model compares that with the commands it ran. If nothing supports it, the main agent gets a notice.",
       reportsPrivacy: "Sends to the decision provider: those sentences with their section titles, the subagent's commands, their results in one line and the names of changed files. No file contents. What looks like a credential is removed first.",
@@ -38,9 +42,9 @@ function createOperationsClient(require) {
       decisionsRestart: "Restart DSH to finish the update and see these features.",
       decisionsUses: "First provider:", decisionsNone: "Nothing is checked now: Subscriptions is off or has no decision provider ready. Everything else works as usual.",
       decisionsSetup: "The provider and fallback order come from Subscriptions → Decisions.",
-      reportsChecked: "Reports checked since DSH started:", reportsFlagged: "with a notice:", reportsUnanswered: "without an answer, so not checked:",
-      reportsInvalid: "The setting is damaged, so the check is off. Choose again to fix it.",
-      reportsNewer: "The setting is unavailable or from a newer version. It cannot be changed here.",
+      reportsChecked: "Reports checked since DSH started:", checkFlagged: "with a notice:", checkUnanswered: "without a reply from the provider, so not checked:",
+      checkInvalid: "The setting is damaged, so the check is off. Choose again to fix it.",
+      checkNewer: "The setting is unavailable or from a newer version. It cannot be changed here.",
       psTitle: "PowerShell 7 · Windows", psGuard: "Require PowerShell 7 or later", psOn: "On", psOff: "Off",
       psAbout: "Block pwsh commands if DSH uses an older version or cannot verify it. Switching this off does not uninstall PowerShell.",
       psUsing: "DSH uses PowerShell", psUnknown: "Could not verify which PowerShell DSH uses.",
@@ -98,6 +102,10 @@ function createOperationsClient(require) {
       toolsSnapshotUnavailable: "Nenhum workspace de projeto detectado para o diretório atual do host; o snapshot estático fica inativo até o DSH rodar em uma pasta de projeto.",
       toolsInvalid: "A preferência de ferramentas está danificada e foi desligada. Escolha de novo para corrigir.",
       toolsNewer: "A preferência de ferramentas é de uma versão mais nova. Esta não vai alterá-la.",
+      answersTitle: "Conferir respostas do agente principal (Beta)",
+      answersAbout: "Antes de uma resposta terminar, um modelo de decisão compara o que ela diz sobre testes, build ou lint com os comandos da sessão inteira. Se nada sustentar a afirmação, o agente recebe um aviso e um passo a mais para mostrar a prova ou se corrigir, no máximo uma vez por resposta. Esse passo gasta tokens do seu modelo.",
+      answersPrivacy: "Envia ao provedor de decisão: essas frases com o título da seção, os comandos da sessão, o resultado de cada um em uma linha, os nomes dos arquivos alterados e o que subagentes disseram sobre testes. Nenhum conteúdo de arquivo. O que parece credencial é removido antes.",
+      answersChecked: "Respostas conferidas desde que o DSH abriu:",
       reportsTitle: "Conferir relatos de subagentes (Beta)",
       reportsAbout: "Quando um subagente diz que testes, build ou lint passaram, um modelo de decisão compara isso com os comandos que ele executou. Se nada sustentar a afirmação, o agente principal recebe um aviso.",
       reportsPrivacy: "Envia ao provedor de decisão: essas frases com o título da seção, os comandos do subagente, o resultado de cada um em uma linha e os nomes dos arquivos alterados. Nenhum conteúdo de arquivo. O que parece credencial é removido antes.",
@@ -106,9 +114,9 @@ function createOperationsClient(require) {
       decisionsRestart: "Reinicie o DSH para concluir a atualização e ver estes recursos.",
       decisionsUses: "Primeiro provedor:", decisionsNone: "Nada é conferido agora: Subscriptions está desligado ou sem provedor de decisão pronto. Todo o resto funciona normalmente.",
       decisionsSetup: "O provedor e a ordem de fallback vêm de Subscriptions → Decisions.",
-      reportsChecked: "Relatos conferidos desde que o DSH abriu:", reportsFlagged: "com aviso:", reportsUnanswered: "sem resposta, portanto não conferidos:",
-      reportsInvalid: "A preferência está danificada, então a conferência está desligada. Escolha de novo para corrigir.",
-      reportsNewer: "Preferência indisponível ou de uma versão mais nova. Não é possível alterá-la aqui.",
+      reportsChecked: "Relatos conferidos desde que o DSH abriu:", checkFlagged: "com aviso:", checkUnanswered: "sem retorno do provedor, portanto não conferidos:",
+      checkInvalid: "A preferência está danificada, então a conferência está desligada. Escolha de novo para corrigir.",
+      checkNewer: "Preferência indisponível ou de uma versão mais nova. Não é possível alterá-la aqui.",
       psTitle: "PowerShell 7 · Windows", psGuard: "Exigir PowerShell 7 ou superior", psOn: "Ligado", psOff: "Desligado",
       psAbout: "Bloqueia comandos pwsh se o DSH usar uma versão anterior ou não conseguir verificá-la. Desligar não desinstala o PowerShell.",
       psUsing: "O DSH usa o PowerShell", psUnknown: "Não foi possível verificar qual PowerShell o DSH usa.",
@@ -176,6 +184,8 @@ function createOperationsClient(require) {
   }
 
   const card = { display: "flex", flexDirection: "column", gap: "10px", padding: "14px 16px", border: ".5px solid var(--dsw-alias-border-l2)", borderRadius: "10px", minWidth: 0 };
+  /** Fields of the status and endpoints at the same time. */
+  const DECISION_CHECKS = ["answers", "reports"];
   const DECISION_NAMES = { typesafe: "TypeSafe Jev", aistudio: "Google AI Studio", liquid: "Liquid AI" };
   const EFFECTS = { full: "fastFull", partial: "fastPartial", results: "fastResults", none: "fastNone" };
 
@@ -290,7 +300,7 @@ function createOperationsClient(require) {
     const days = (state?.days ?? []).filter((d) => d.provider === provider && d.date >= since && (!agy || transport === "all" || d.transport === transport));
     const cell = (tag, key, text, right) => h(tag, { key, scope: tag === "th" ? "row" : undefined, style: { padding: "3px 4px", fontWeight: 400, textAlign: right ? "right" : "left" } }, text);
     const showFastCard = Boolean(state) && (caps.antigravity || state.fast?.enabled);
-    const reportsReadOnly = state?.reports?.problem === "newer" || state?.reports?.problem === "unavailable";
+    const anyCheckOn = DECISION_CHECKS.some((id) => state?.[id]?.enabled);
     const snapshotDisabled = busy || state?.agentTools?.problem === "newer" || (!caps.snapshot && !state?.agentTools?.snapshot);
 
     const tabBar = h("div", { role: "tablist", "aria-label": t("tabs"), style: { display: "flex", flexWrap: "wrap", gap: "4px", borderBottom: ".5px solid var(--dsw-alias-border-l2)" } },
@@ -346,25 +356,31 @@ function createOperationsClient(require) {
         state.agentTools.problem && h("p", { role: "alert", style: alert }, t(state.agentTools.problem === "newer" ? "toolsNewer" : "toolsInvalid"))),
       psCard,
     ];
+    /** One optional check: its switch, what it does, what leaves this computer and what happened so far. */
+    const decisionCard = (id, check) => {
+      if (!check) return null;
+      const readOnly = check.problem === "newer" || check.problem === "unavailable";
+      return h("section", { key: id, style: card, "aria-label": t(`${id}Title`) },
+        h("div", { style: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "8px" } },
+          h("h3", { style: { margin: 0, fontSize: "14px", fontWeight: 600 } }, t(`${id}Title`)),
+          h("button", {
+            type: "button", role: "switch", "aria-checked": check.enabled, "aria-label": t(`${id}Title`),
+            disabled: busy || readOnly, onClick: () => call(id, { enabled: !check.enabled }),
+            style: buttonStyle(check.enabled, false, readOnly),
+          }, t(check.enabled ? "fastOn" : "fastOff"))),
+        h("p", { style: muted }, t(`${id}About`)),
+        h("p", { style: muted }, t(`${id}Privacy`)),
+        check.problem && h("p", { role: "alert", style: alert }, t(readOnly ? "checkNewer" : "checkInvalid")),
+        check.enabled && Number.isInteger(check.checked) && h("p", { style: muted },
+          `${t(`${id}Checked`)} ${check.checked} · ${t("checkFlagged")} ${check.flagged} · ${t("checkUnanswered")} ${check.unanswered}`));
+    };
     const decisions = () => [
       h("p", { style: muted }, t("decisionsAbout")),
       state && !state.reports && h("p", { role: "status", style: muted }, t("decisionsRestart")),
       state?.reports && (state.reports.provider
         ? h("p", { style: muted }, `${t("decisionsUses")} ${DECISION_NAMES[state.reports.provider] ?? state.reports.provider} · ${state.reports.model}. ${t("decisionsSetup")}`)
-        : h("p", { role: "status", style: state.reports.enabled ? { ...muted, color: "inherit" } : muted }, t("decisionsNone"))),
-      state?.reports && h("section", { style: card, "aria-label": t("reportsTitle") },
-        h("div", { style: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "8px" } },
-          h("h3", { style: { margin: 0, fontSize: "14px", fontWeight: 600 } }, t("reportsTitle")),
-          h("button", {
-            type: "button", role: "switch", "aria-checked": state.reports.enabled, "aria-label": t("reportsTitle"),
-            disabled: busy || reportsReadOnly, onClick: () => call("reports", { enabled: !state.reports.enabled }),
-            style: buttonStyle(state.reports.enabled, false, reportsReadOnly),
-          }, t(state.reports.enabled ? "fastOn" : "fastOff"))),
-        h("p", { style: muted }, t("reportsAbout")),
-        h("p", { style: muted }, t("reportsPrivacy")),
-        state.reports.problem && h("p", { role: "alert", style: alert }, t(reportsReadOnly ? "reportsNewer" : "reportsInvalid")),
-        state.reports.enabled && Number.isInteger(state.reports.checked) && h("p", { style: muted },
-          `${t("reportsChecked")} ${state.reports.checked} · ${t("reportsFlagged")} ${state.reports.flagged} · ${t("reportsUnanswered")} ${state.reports.unanswered}`)),
+        : h("p", { role: "status", style: anyCheckOn ? { ...muted, color: "inherit" } : muted }, t("decisionsNone"))),
+      ...DECISION_CHECKS.map((id) => decisionCard(id, state?.[id])),
     ];
     const metrics = () => [
       state && h("section", { style: card },

@@ -141,23 +141,31 @@ export function detectExitZeroAlerts(text) {
 	return alerts;
 }
 
-const TAP_COUNT_RE = /^\W*(tests|pass|fail|skipped)\s+(\d+)\s*$/iu;
+const TAP_COUNT_RE = /(?<!\w)(tests|pass|fail|cancelled|skipped)\s+(\d+)\s*$/iu;
+/** Before a count: nothing but symbols, or the file and line a search tool puts there. */
+const TAP_PREFIX_RE = /(?:^|\d[:|])\W*$/u;
 const SUMMARY_LINE_RE = /\b\d+\s+(?:tests?\s+)?(?:passed|passing|failed|failing)\b|\bcollected\s+0\s+items\b|\bran\s+\d+\s+tests?\b/iu;
 
 /**
  * The counts a test runner printed, in its own words, or null when it printed
- * none. Null means unknown, never zero.
+ * none. Null means unknown, never zero. A test may print the summary of a run
+ * it started itself, so the largest one is the run asked for.
  */
 export function extractTestSummary(text, maxChars = 160) {
-	const lines = stripAnsiAndSpinners(text).split('\n').slice(-400);
-	const tap = new Map();
+	const lines = stripAnsiAndSpinners(text).split('\n').slice(-4000);
+	let tap = new Map(), largest = tap;
 	let last = null;
 	for (const line of lines) {
 		const count = TAP_COUNT_RE.exec(line);
-		if (count) tap.set(count[1].toLowerCase(), count[2]);
+		if (count && TAP_PREFIX_RE.test(line.slice(0, count.index))) {
+			const name = count[1].toLowerCase();
+			if (name === 'tests') tap = new Map();
+			if (name !== 'cancelled' || count[2] !== '0') tap.set(name, count[2]);
+			if (Number(tap.get('tests')) >= Number(largest.get('tests') ?? 0)) largest = tap;
+		}
 		else if (SUMMARY_LINE_RE.test(line)) last = line.trim().replace(/^[=\s]+|[=\s]+$/gu, '');
 	}
-	const summary = tap.has('tests') ? [...tap].map(([name, n]) => `${name} ${n}`).join(', ') : last;
+	const summary = largest.has('tests') ? [...largest].map(([name, n]) => `${name} ${n}`).join(', ') : last;
 	return summary ? summary.slice(0, maxChars) : null;
 }
 

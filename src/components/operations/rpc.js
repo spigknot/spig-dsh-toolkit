@@ -6,7 +6,7 @@ const record = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const only = (v, keys) => record(v) && Object.keys(v).length === keys.length && keys.every((k) => Object.hasOwn(v, k));
 const failure = (code, message) => ({ ok: false, error: { code, message, details: {} } });
 
-async function change(series, fast, agentTools, reports, endpoint, payload) {
+async function change(series, fast, agentTools, checks, endpoint, payload) {
   if (endpoint === 'status' && only(payload, [])) return series.status();
   if (endpoint === 'fast' && only(payload, ['enabled']) && typeof payload.enabled === 'boolean') {
     await fast.setEnabled(payload.enabled);
@@ -19,8 +19,8 @@ async function change(series, fast, agentTools, reports, endpoint, payload) {
       return series.status();
     }
   }
-  if (endpoint === 'reports' && reports && only(payload, ['enabled']) && typeof payload.enabled === 'boolean') {
-    await reports.setEnabled(payload.enabled);
+  if (Object.hasOwn(checks, endpoint) && only(payload, ['enabled']) && typeof payload.enabled === 'boolean') {
+    await checks[endpoint].setEnabled(payload.enabled);
     return series.status();
   }
   if (endpoint === 'metrics' && only(payload, ['action'])) {
@@ -31,11 +31,11 @@ async function change(series, fast, agentTools, reports, endpoint, payload) {
   throw Object.assign(new Error('invalid request'), { code: 'operations/bad-request' });
 }
 
-/** Owner-only routes. They exist only while the web services do. */
-export function registerOperationsRpc(ctx, series, fast, powershell, agentTools = null, capabilities = null, reports = null) {
+/** Owner-only routes. `checks` are the ones answered by a decision model, by endpoint. They exist only while the web services do. */
+export function registerOperationsRpc(ctx, series, fast, powershell, agentTools = null, capabilities = null, checks = {}) {
   ctx.inject(['connection', 'connection.authentication'], (web) => {
     const connection = web.get('connection');
-    for (const endpoint of ['status', 'metrics', 'fast', 'powershell', 'tools', 'reports']) {
+    for (const endpoint of ['status', 'metrics', 'fast', 'powershell', 'tools', ...Object.keys(checks)]) {
       const method = `${OPERATIONS_RPC_PREFIX}${endpoint}`;
       web.effect(() => connection.fetch.register({
         path: `/api/${method}`,
@@ -75,10 +75,10 @@ export function registerOperationsRpc(ctx, series, fast, powershell, agentTools 
                 result = {
                   ok: true,
                   value: {
-                    ...await change(series, fast, agentTools, reports, endpoint, body.payload),
+                    ...await change(series, fast, agentTools, checks, endpoint, body.payload),
                     fast: fast.status(),
                     agentTools: agentTools?.status?.() ?? null,
-                    reports: await reports?.status() ?? null,
+                    ...Object.fromEntries(await Promise.all(Object.entries(checks).map(async ([id, check]) => [id, await check.status()]))),
                     windows: Boolean(powershell),
                     capabilities: caps,
                   },

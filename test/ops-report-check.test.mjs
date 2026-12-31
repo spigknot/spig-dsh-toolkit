@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { Context } from '@deepseek-ai/cordis';
 
-import { describeCall, extractClaims, isUnsupported, redact, ReportCheck } from '../src/components/operations/report-check.js';
+import { describeCall, extractClaims, isUnsupported, redact } from '../src/components/operations/evidence.js';
+import { ReportCheck } from '../src/components/operations/report-check.js';
 
 const text = (value) => [{ type: 'text', text: value }];
 const says = (choice, supported = choice === 'supported' ? 0.97 : 0.02) => ({ type: 'choice', choice, probabilities: { supported } });
@@ -48,7 +49,7 @@ test('a claim the record does not support gets a notice right after the report',
   assert.deepEqual([messages.length, messages[0], messages[2]], [3, first, user]);
   const notice = messages[1];
   assert.deepEqual([notice.role, notice.source.kind, notice.source.form, typeof notice.id], ['user', 'spig-ops', 'notice', 'string']);
-  assert.match(notice.content[0].text, /report of worker[\s\S]*"The full suite passed\." \(no recorded command shows this\)\n- "Lint is clean\." \(its recorded commands point to the opposite\)\n/);
+  assert.match(notice.content[0].text, /report of worker[\s\S]*"The full suite passed\." \(no recorded command shows this\)\n- "Lint is clean\." \(the recorded commands point to the opposite\)\n/);
   assert.doesNotMatch(notice.content[0].text, /a\.js passed/);
   const { request, options } = l.asked[0];
   assert.match(request.state, /1\. changed src\/a\.js\n2\. ran `npm test -- test\/a\.test\.mjs` -> exit 0; output: tests 3, pass 3, fail 0\n3\. ran `npm run lint` -> exit 1 \(failed\)$/);
@@ -134,17 +135,17 @@ test('a record that may be missing calls only supports a contradiction', async (
   l.run('pwsh', { command: 'npm test' }, 'x');
   assert.equal((await l.step([report()])).messages.length, 1);
   const { state } = l.asked[0].request;
-  assert.ok(state.length < 13_000 && /\(\d+ other entries not shown\)/.test(state) && state.includes('npm test'));
+  assert.ok(state.length < 25_000 && /\(\d+ older or less relevant entries not shown\)/.test(state) && state.includes('npm test'));
 });
 
 test('describes calls by what they prove', () => {
-  const say = (name, args, output, isError = false) => describeCall(name, args, { isError, content: text(output) })?.text ?? null;
+  const say = (name, args, output, isError = false) => { const said = describeCall(name, args, { isError, content: text(output) }); return said?.text ?? said?.files ?? null; };
   assert.equal(say('pwsh', { command: 'npm  test' }, 'started background job j1'), 'ran `npm test` in background job j1; outcome not known yet');
   assert.equal(say('pwsh', { command: 'npm test' }, 'x\n[still running after 5ms; moved to background job j2]'), 'ran `npm test` in background job j2; outcome not known yet');
   assert.equal(say('job_output', { job_id: 'j1' }, '===== 4 passed in 1s =====\n[status: completed, exit code: 0]'), 'read background job j1 -> completed, exit code: 0; output: 4 passed in 1s');
   assert.equal(say('pwsh', { command: 'x' }, 'boom', true), 'ran `x` -> interrupted or failed to run (failed)');
   assert.match(say('run_checks', { checks: [{ name: 'unit', command: 'npm test' }] }, 'run_checks (1/1 passed):\n- PASS    unit (5 ms, exit 0) — tests 2, pass 2'), /unit=`npm test` -> - PASS unit \(5 ms, exit 0\) — tests 2, pass 2/);
-  assert.equal(say('apply_patch', { input: '*** Begin Patch\n*** Update File: a.js\n@@\n*** Add File: b.js\n+x\n*** End Patch' }, 'ok'), 'changed a.js, b.js');
+  assert.deepEqual(say('apply_patch', { input: '*** Begin Patch\n*** Update File: a.js\n@@\n*** Add File: b.js\n+x\n*** End Patch' }, 'ok'), ['a.js', 'b.js']);
   assert.deepEqual([say('edit', { file_path: 'a' }, 'old_string not found', true), say('read', { file_path: 'a' }, 'x')], [null, null]);
 });
 
@@ -173,6 +174,22 @@ test('a long command keeps its checks, and an exit code it printed is not hidden
   assert.match(run('npm test; npm run lint', 'test exit 0\nlint EXIT_CODE=2\nexited early').text, /printed: test exit 0, lint EXIT_CODE=2$/);
   assert.doesNotMatch(run('Get-Content log.txt', 'exit=1').text, /printed/, 'someone else\'s log');
   assert.ok(run(`npm test; ${'npm run lint; '.repeat(500)}`, 'x').text.length < 600);
+});
+
+test('what really happened is read from shortened output, other shells, logs and joined commands', () => {
+  const call = (name, args, output, jobs) => describeCall(name, args, { isError: false, content: text(output) }, jobs);
+  const run = (command, output) => call('pwsh', { command }, output);
+  assert.match(run('npm run check && npm test', 'ℹ tests 1951\nℹ pass 1950\nℹ fail 1\nnested:\nℹ tests 4\nℹ pass 4\nℹ fail 0\n[exit code: 1]\n\n(Omitted 13342 bytes. Full formatted result stored at: C:\\x\\y.txt. Use read with offset/limit.)').text,
+    /-> exit 1 \(failed\); output: tests 1951, pass 1950, fail 1$/);
+  assert.match(call('ops_bash', { command: 'npm test' }, 'ℹ tests 5\nℹ pass 5\nℹ fail 0\nℹ cancelled 0\n[exit code: 0]').text, /^ran `npm test` -> exit 0; output: tests 5, pass 5, fail 0$/);
+  assert.deepEqual(call('ops_edit_file', { path: 'a.js' }, 'ok').files, ['a.js']);
+  assert.equal(call('grep', { path: 'E:/x/mobile.log', pattern: 'x' }, 'E:/x/mobile.log\nLine 237: ℹ tests 136\nLine 239: ℹ pass 135\nLine 240: ℹ fail 0\nLine 242: ℹ skipped 1').text, 'read `E:/x/mobile.log`; output: tests 136, pass 135, fail 0, skipped 1');
+  assert.equal(call('read', { file_path: 'test/a.test.mjs' }, '12: ℹ tests 3\n13: ℹ pass 3'), null, 'source code that mentions counts proves nothing');
+  const two = 'npm run check *> c.log; $c=$LASTEXITCODE; npm test *> t.log; exit ($c -or $LASTEXITCODE)';
+  assert.deepEqual([run(two, '[exit code: 1]').unclear, run(two, 'check=0\ntests=1\n[exit code: 1]').unclear, run('npm test', '[exit code: 1]').unclear, run(two, '').unclear], [true, false, false, false]);
+  assert.match(run(two, 'check=0\ntests=1\n[exit code: 1]').text, /printed: check=0, tests=1$/);
+  const jobs = new Map([['j1', two]]);
+  assert.equal(call('job_output', { job_id: 'j1' }, 'x\n[status: completed, exit code: 1]', jobs).unclear, true);
 });
 
 test('the counters tell silence from not checked', async (t) => {

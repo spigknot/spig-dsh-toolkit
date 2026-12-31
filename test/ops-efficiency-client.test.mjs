@@ -166,32 +166,36 @@ test('the Fast Mode switch saves, says what it can do here and what it needs', a
   assert.ok(damaged.text().includes('fastInvalid') && !damaged.nodes().find(n => n.props.role === 'switch').props.disabled);
 });
 
-test('the report check says what it sends, who answers and that nothing breaks without a provider', async () => {
-  const reports = extra => status({ reports: { enabled: false, problem: null, provider: 'typesafe', model: 'jev-1.16.0', ...extra } });
+test('each decision check says what it sends, has its own switch and nothing breaks without a provider', async () => {
   const older = (await page(status(), { tab: 'decisions' })).text();
   assert.ok(!older.includes('reportsTitle') && older.includes('decisionsRestart'), 'an older Host has no such card');
-  const p = await page(reports(), { tab: 'decisions' });
-  const toggle = q => q.nodes().find(n => n.props.role === 'switch' && n.props['aria-label'] === 'reportsTitle');
-  assert.equal(toggle(p).props['aria-checked'], false);
-  assert.ok(p.text().includes('reportsPrivacy') && p.text().includes('decisionsUses TypeSafe Jev · jev-1.16.0. decisionsSetup'));
-  assert.ok(!p.text().includes('reportsChecked'), 'nothing to count while off');
-  p.set(reports({ enabled: true, provider: null, model: null, checked: 5, flagged: 2, unanswered: 1 }));
-  toggle(p).props.onClick(); await new Promise(setImmediate);
-  assert.deepEqual(p.calls.at(-1), ['spig-operations.reports', { enabled: true }]);
-  assert.equal(toggle(p).props['aria-checked'], true);
-  assert.ok(p.text().includes('reportsChecked 5 · reportsFlagged 2 · reportsUnanswered 1'));
-  assert.ok(p.text().includes('decisionsNone') && !p.text().includes('decisionsUses'));
-  for (const [problem, text, disabled] of [['invalid', 'reportsInvalid', false], ['newer', 'reportsNewer', true], ['unavailable', 'reportsNewer', true]]) {
-    const q = await page(reports({ problem }), { tab: 'decisions' });
-    assert.deepEqual([q.text().includes(text), toggle(q).props.disabled], [true, disabled]);
+  const off = { enabled: false, problem: null, provider: 'typesafe', model: 'jev-1.16.0' };
+  const toggle = (q, id) => q.nodes().find(n => n.props.role === 'switch' && n.props['aria-label'] === `${id}Title`);
+  for (const [id, other] of [['reports', 'answers'], ['answers', 'reports']]) {
+    const both = extra => status({ reports: off, answers: off, [id]: { ...off, ...extra } });
+    const p = await page(both(), { tab: 'decisions' });
+    assert.equal(toggle(p, id).props['aria-checked'], false);
+    assert.ok(p.text().includes(`${id}Privacy`) && p.text().includes('decisionsUses TypeSafe Jev · jev-1.16.0. decisionsSetup'));
+    assert.ok(!p.text().includes('Checked'), 'nothing to count while off');
+    p.set(both({ enabled: true, checked: 5, flagged: 2, unanswered: 1 }));
+    toggle(p, id).props.onClick(); await new Promise(setImmediate);
+    assert.deepEqual(p.calls.at(-1), [`spig-operations.${id}`, { enabled: true }]);
+    assert.deepEqual([toggle(p, id).props['aria-checked'], toggle(p, other).props['aria-checked']], [true, false]);
+    assert.ok(p.text().includes(`${id}Checked 5 · checkFlagged 2 · checkUnanswered 1`));
+    for (const [problem, text, disabled] of [['invalid', 'checkInvalid', false], ['newer', 'checkNewer', true], ['unavailable', 'checkNewer', true]]) {
+      const q = await page(both({ problem }), { tab: 'decisions' });
+      assert.deepEqual([q.text().includes(text), toggle(q, id).props.disabled, toggle(q, other).props.disabled], [true, disabled, false]);
+    }
   }
+  const alone = await page(status({ reports: { ...off, provider: null, model: null } }), { tab: 'decisions' });
+  assert.ok(alone.text().includes('decisionsNone') && !alone.text().includes('decisionsUses'));
 });
 
 test('both languages have every text and promise no savings', async () => {
   const everything = status({ paused: true, storageError: true, legacyCopy: true, days: ['antigravity', 'codex', 'claude', 'muse'].map(p => row(p)) });
   for (const language of ['en', 'pt-BR']) {
     for (const effect of [null, 'full', 'partial', 'results', 'none']) for (const problem of [null, 'invalid', 'newer']) assert.doesNotMatch((await page({ ...everything, fast: { enabled: true, problem, effect } }, { language })).everyText(), /MISSING/u);
-    for (const problem of [null, 'invalid', 'newer']) for (const provider of [null, 'liquid']) assert.doesNotMatch((await page({ ...everything, reports: { enabled: true, checked: 1, flagged: 1, unanswered: 1, problem, provider, model: provider && 'd1' } }, { language })).everyText(), /MISSING/u);
+    for (const problem of [null, 'invalid', 'newer']) for (const provider of [null, 'liquid']) assert.doesNotMatch((await page({ ...everything, ...Object.fromEntries(['reports', 'answers'].map(id => [id, { enabled: true, checked: 1, flagged: 1, unanswered: 1, problem, provider, model: provider && 'd1' }])) }, { language })).everyText(), /MISSING/u);
     const p = await page(everything, { language, tab: 'metrics' });
     for (const name of ['Antigravity', 'Codex', 'Claude', 'Muse']) { await p.click(name); assert.doesNotMatch(p.text(), /MISSING/u); }
   }
