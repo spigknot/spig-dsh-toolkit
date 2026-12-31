@@ -17,10 +17,12 @@ const NOON = Date.UTC(2026, 11, 24, 12);
 const HTTP = { provider: 'codex', transport: 'http', inputTokens: 10, outputTokens: 5 };
 async function lab(t) {
   const dir = await mkdtemp(join(tmpdir(), 'spig-ops-series-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const opened = [];
+  // A sample may still be on its way to the file when a test ends.
+  t.after(async () => { await Promise.all(opened.map(s => s.close())); await rm(dir, { recursive: true, force: true }); });
   const filePath = join(dir, 'plugins', 'series.json'), legacyPath = join(dir, 'agy-metrics.json');
   const clock = { now: NOON };
-  const open = () => new EfficiencySeries({ filePath, legacyPath, now: () => clock.now });
+  const open = () => { const s = new EfficiencySeries({ filePath, legacyPath, now: () => clock.now }); opened.push(s); return s; };
   const collecting = async () => { const s = open(); await s.setPaused(false); return s; };
   return { dir, filePath, legacyPath, clock, open, collecting, disk: () => JSON.parse(readFileSync(filePath, 'utf8')) };
 }
