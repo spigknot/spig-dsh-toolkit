@@ -80,6 +80,10 @@ export function textOf(content) {
 	return content.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n');
 }
 
+/** Text a command carries, such as a script it writes to a file. It is data: what it says was not run. */
+const EMBEDDED_RE = /@'[^\n]*\n[\s\S]*?(?:\n'@|$)|@"[^\n]*\n[\s\S]*?(?:\n"@|$)|<<-?\s*(['"]?)(\w{1,40})\1[^\n]*\n[\s\S]*?(?:\n\s*\2(?!\w)|$)/gu;
+const withoutEmbedded = (command) => String(command ?? '').replace(EMBEDDED_RE, '<text>');
+
 /** A command in one line. A long one keeps its start and the checks inside it. */
 function shortCommand(command, max) {
 	const flat = oneLine(redact(command), MAX_SCAN_CHARS);
@@ -137,15 +141,16 @@ export function describeCall(name, args, result, jobs = new Map()) {
 	const counts = () => testCounts(text);
 	// Other plugins bring their own shells; they all take a command.
 	if (SHELL_TOOLS.has(name) || typeof args?.command === 'string') {
-		const command = shortCommand(args?.command, 220);
+		const script = withoutEmbedded(args?.command).slice(0, MAX_SCAN_CHARS);
+		const command = shortCommand(script, 220);
 		if (!command) return null;
-		const check = isEvidenceCommand(String(args.command).slice(0, MAX_SCAN_CHARS)) || counts() !== '';
+		const check = isEvidenceCommand(script) || counts() !== '';
 		const moved = /(?:moved to|started) background job (\S+?)\]?\s*$/u.exec(text);
 		if (moved) jobs.set(moved[1], command);
 		if (moved) return { check, text: `ran \`${command}\` in background job ${moved[1]}; outcome not known yet` };
 		const { failed, exitCode } = readShellStatus(text, isError);
 		const printed = check ? printedExits(text) : '';
-		const unclear = failed && !printed && counts() === '' && isUnclear(String(args.command).slice(0, MAX_SCAN_CHARS));
+		const unclear = failed && !printed && counts() === '' && isUnclear(script);
 		return { check, unclear, text: `ran \`${command}\` -> ${exitCode === null ? 'interrupted or failed to run' : `exit ${exitCode}`}${failed ? ' (failed)' : ''}${printed}${counts()}` };
 	}
 	if (name === 'run_checks') {

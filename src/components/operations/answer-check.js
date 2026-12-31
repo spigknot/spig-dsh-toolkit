@@ -20,18 +20,18 @@ import { buildRequest, describeCall, describeJobNotice, describeReport, Evidence
 const TAIL_EVENTS = 60;
 /** Events read between two pauses, so a long history does not hold the Host. */
 const BATCH_EVENTS = 400;
-/** Code that runs commands without leaving them in the history. */
-const OPAQUE_TOOLS = new Set(['cua_run_code', 'run_code']);
+/** Programs that can run commands without leaving them in the history, when their code does so. */
+const CODE_TOOLS = new Set(['cua_run_code', 'run_code']);
+const RUNS_COMMANDS_RE = /child_process|\b(?:spawn|exec|execFile|execa)(?:Sync)?\s*\(/u;
 const DELEGATING_TOOLS = new Set(['subagent', 'subagent_fork', 'workflow']);
 const REPORT_SOURCES = new Set(['subagent-settled', 'agent-message']);
 
 const parse = (json) => { try { return JSON.parse(json || '{}'); } catch { return {}; } };
 
-/** The evidence in the history of a session. `complete` is false when some of it cannot be known. */
+/** The evidence in the history of a session, oldest first. */
 export async function readEvidence(events) {
 	const record = new EvidenceRecord(Infinity);
 	const calls = new Map();
-	let complete = true;
 	const add = (entry) => { if (entry) record.add(entry); };
 	for (const [i, { type, data }] of events.entries()) {
 		if (i % BATCH_EVENTS === BATCH_EVENTS - 1) await new Promise(setImmediate);
@@ -41,8 +41,10 @@ export async function readEvidence(events) {
 			const call = calls.get(data.message?.toolCallId);
 			calls.delete(data.message?.toolCallId);
 			if (!call) continue;
-			if (OPAQUE_TOOLS.has(call.name)) complete = false;
-			else if (DELEGATING_TOOLS.has(call.name)) add(describeReport(`a ${call.name}`, textOf(data.message.content)));
+			if (CODE_TOOLS.has(call.name)) {
+				// What it ran cannot be known, which only matters for recent work.
+				if (RUNS_COMMANDS_RE.test(call.arguments)) add({ check: true, unclear: true, text: 'ran a program that may have run other commands; their results are not known' });
+			} else if (DELEGATING_TOOLS.has(call.name)) add(describeReport(`a ${call.name}`, textOf(data.message.content)));
 			else add(describeCall(call.name, parse(call.arguments), data.message, record.jobs));
 		} else if (type === 'user/message') {
 			const kind = data.source?.kind;
@@ -50,7 +52,7 @@ export async function readEvidence(events) {
 			else if (kind === 'tool-jobs') add(/^background job workflow-/u.test(textOf(data.content)) ? describeReport('a workflow', textOf(data.content)) : describeJobNotice(data, record.jobs));
 		}
 	}
-	return { record, complete };
+	return record;
 }
 
 function buildNotice(findings) {
@@ -89,9 +91,8 @@ export class AnswerCheck extends DecisionCheck {
 		if (claims.length === 0) return;
 		this.#checked.set(session, turn);
 
-		const { record, complete } = await readEvidence(await session.readEvents(0, end));
-		const { text, gaps } = record.render();
-		const findings = await this.ask(buildRequest(claims, text, { answer: true }), { signal, createdAt }, (answers) => findUnsupported(claims, answers, complete && !gaps));
+		const { text, gaps } = (await readEvidence(await session.readEvents(0, end))).render();
+		const findings = await this.ask(buildRequest(claims, text, { answer: true }), { signal, createdAt }, (answers) => findUnsupported(claims, answers, !gaps));
 		if (findings.length > 0 && !signal?.aborted && this.enabled) agent.steer(buildNotice(findings));
 	}
 }

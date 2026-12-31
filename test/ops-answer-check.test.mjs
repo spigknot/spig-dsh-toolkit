@@ -81,7 +81,7 @@ test('work of earlier turns, background jobs, subagents and workflows counts as 
 test('without complete evidence only a contradiction is mentioned', async (t) => {
   for (const [choice, notices] of [['undetermined', 0], ['contradicted', 1]]) {
     const l = await lab(t, () => ({ claim1: says(choice) }));
-    await l.stop(history().run('cua_run_code', { code: 'x' }, 'x').say('Os testes passaram.'));
+    await l.stop(history().run('cua_run_code', { code: 'execSync("npm test")' }, 'x').say('Os testes passaram.'));
     const long = history();
     long.log('turn/start', { turn: 1 });
     for (let i = 0; i < 700; i++) long.run('pwsh', { command: `npm test -- test/file-${i}.test.mjs --some-long-option` }, 'ℹ tests 1\nℹ pass 1\nℹ fail 0');
@@ -95,6 +95,22 @@ test('without complete evidence only a contradiction is mentioned', async (t) =>
   await l.stop(edits.say('O lint está limpo.'));
   assert.equal(l.steered.length, 1, 'old changes and ordinary commands prove nothing, so leaving them out is not a gap');
   assert.match(l.asked[0].request.state, /ran `npm test`/);
+});
+
+test('old programs, screen captures and scripts carried by a command do not silence the check', async (t) => {
+  const script = (body, rest) => `@'\n${body}\n'@ | Set-Content x.mjs; node x.mjs${rest}`;
+  const l = await lab(t, () => ({ claim1: says('undetermined') }));
+  await l.stop(history().run('cua_run_code', { code: 'inspect(await cua.listApps())' }, '[]')
+    .run('pwsh', { command: script('npm test;\nnpm run lint;\nconst a = "npm run check"', '') }, 'x\n[exit code: 1]').say('Rodei cargo test e os 412 testes passaram.'));
+  assert.equal(l.steered.length, 1);
+  assert.match(l.asked[0].request.state, /\n\n1\. ran `<text> \| Set-Content x\.mjs; node x\.mjs` -> exit 1 \(failed\)$/);
+  const old = history().run('cua_run_code', { code: 'execSync("npm test")' }, 'x');
+  for (let i = 0; i < 60; i++) old.run('pwsh', { command: `node step-${i}.js` }, 'x');
+  old.next(); old.log('turn/start', { turn: 2 });
+  await l.stop(old.say('Rodei cargo test e os 412 testes passaram.'));
+  assert.equal(l.steered.length, 2);
+  await l.stop(history().run('pwsh', { command: script('x'.repeat(9000), '; node --test a.test.mjs') }, 'ℹ tests 2\nℹ pass 2\nℹ fail 0').say('Os testes passaram.'));
+  assert.match(l.asked[2].request.state, /node --test a\.test\.mjs` -> exit 0; output: tests 2, pass 2, fail 0$/, 'what follows a long script is still seen');
 });
 
 test('silent: off, subagents, answers without claims, no provider, late, failed or cancelled', async (t) => {
