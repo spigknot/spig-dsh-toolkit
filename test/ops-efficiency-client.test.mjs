@@ -8,7 +8,7 @@ const row = (provider, extra) => ({ date: today, provider, fast: false, transpor
 const status = extra => ({ paused: false, clearedAt: null, days: [], storageError: false, problem: null, legacyCopy: false, fast: { enabled: false, problem: null, effect: null }, ...extra });
 
 /** Mounts the real page with a tiny hook runtime; `t` returns the key or a language. */
-async function page(first, { language, powershell } = {}) {
+async function page(first, { language, powershell, tab: open } = {}) {
   const states = [], calls = []; let i, effects, locales, tab, reply = first, ps = powershell;
   const React = { Fragment: 'fragment', createElement: (tag, props, ...children) => ({ tag, props: props ?? {}, children: children.flat(9).filter(c => c || c === 0) }),
     useState(init) { const n = i++; if (!(n in states)) states[n] = init; return [states[n], v => { states[n] = v; }]; }, useEffect(fn) { if (effects) effects.push(fn); } };
@@ -24,14 +24,16 @@ async function page(first, { language, powershell } = {}) {
   effects = []; draw(); const mount = effects; effects = undefined; mount[0](); await new Promise(setImmediate);
   const nodes = (n = draw()) => (typeof n === 'object' ? [n, ...n.children.flatMap(c => nodes(c))] : []);
   const text = n => (typeof n === 'object' ? n.children.map(text).join('') : String(n));
+  const show = id => nodes().find(n => n.props.id === `spig-ops-tab-${id}`).props.onClick();
+  if (open) show(open);
   const button = label => nodes().find(n => n.tag === 'button' && text(n) === label);
-  return { calls, locales, tab, nodes, text: () => text(draw()), button, set: r => { reply = r; }, setPS: r => { ps = r; },
+  return { calls, locales, tab, nodes, show, everyText: () => ['performance', 'decisions', 'metrics'].map(id => { show(id); return text(draw()); }).join('\n'), text: () => text(draw()), button, set: r => { reply = r; }, setPS: r => { ps = r; },
     click: async label => { button(label).props.onClick(); await new Promise(setImmediate); },
     rows: () => Object.fromEntries(nodes().filter(n => n.tag === 'tr').map(n => n.children.map(text)).map(([k, ...v]) => [k, v])) };
 }
 
 test('the tab loads once and shows each provider apart from the others', async () => {
-  const p = await page(status({ days: [row('antigravity', { promptBytes: 500 }), row('antigravity', { fast: true, transport: 'cli', savedBytes: 77, newSavedBytes: 7, newSavedMeasured: 2 }), row('claude', { cacheWriteTokens: 1234, cacheWriteMeasured: 2, cacheLostPause: 3, cacheLostPauseTokens: 7654 }), row('codex')] }));
+  const p = await page(status({ days: [row('antigravity', { promptBytes: 500 }), row('antigravity', { fast: true, transport: 'cli', savedBytes: 77, newSavedBytes: 7, newSavedMeasured: 2 }), row('claude', { cacheWriteTokens: 1234, cacheWriteMeasured: 2, cacheLostPause: 3, cacheLostPauseTokens: 7654 }), row('codex')] }), { tab: 'metrics' });
   assert.deepEqual([p.tab.id, p.tab.label, p.calls], ['operations', 'Spig Ops', [['spig-operations.status', {}]]]);
   assert.deepEqual(p.rows().savedBytes, ['0', '77'], 'Fast Mode off and on side by side');
   assert.deepEqual(p.rows().newSavedBytes, ['—', '7'], 'older samples did not measure it');
@@ -103,8 +105,27 @@ test('unknown is not an old version: offer diagnosis, not reinstall advice, in P
   }
 });
 
+test('three tabs share the page: each card in one of them, reachable by keyboard and remembered', async () => {
+  const all = status({ windows: true, agentTools: { profile: 'off', snapshot: false, problem: null }, reports: { enabled: false, problem: null, provider: null, model: null } });
+  const p = await page(all, { powershell: { version: '7.6.0', compatible: true, enabled: true, available: true, guarding: true } });
+  const tabs = () => p.nodes().filter(n => n.props.role === 'tab');
+  const cards = { performance: ['fastTitle', 'toolsTitle', 'psTitle'], decisions: ['reportsTitle'], metrics: ['title'] };
+  const titles = () => p.nodes().filter(n => n.tag === 'h3').map(n => n.children[0]);
+  assert.deepEqual([tabs().map(n => n.children[0]), titles()], [['tabPerformance', 'tabDecisions', 'tabMetrics'], cards.performance]);
+  let focused; const press = (from, key) => tabs()[from].props.onKeyDown({ key, preventDefault() {}, currentTarget: { parentElement: { children: [0, 1, 2].map(i => ({ focus() { focused = i; } })) } } });
+  for (const [from, key, to, id] of [[0, 'ArrowRight', 1, 'decisions'], [1, 'End', 2, 'metrics'], [2, 'ArrowRight', 0, 'performance'], [0, 'ArrowLeft', 2, 'metrics'], [2, 'Home', 0, 'performance'], [0, 'ArrowRight', 1, 'decisions']]) {
+    press(from, key);
+    assert.deepEqual([focused, tabs().map(n => n.props['aria-selected']), tabs().map(n => n.props.tabIndex), titles()], [to, [0, 1, 2].map(i => i === to), [0, 1, 2].map(i => (i === to ? 0 : -1)), cards[id]]);
+    const panel = p.nodes().find(n => n.props.role === 'tabpanel');
+    assert.deepEqual([panel.props.id, panel.props['aria-labelledby']], [tabs()[to].props['aria-controls'], tabs()[to].props.id]);
+  }
+  p.show('metrics'); await p.click('clear'); p.show('performance'); p.show('metrics');
+  assert.equal(p.button('confirm'), undefined, 'a pending confirmation does not survive leaving the tab');
+  assert.equal(p.calls.length, 2, 'switching tabs does not ask the Host again');
+});
+
 test('destructive actions ask first and can be cancelled', async () => {
-  const p = await page(status({ legacyCopy: true }));
+  const p = await page(status({ legacyCopy: true }), { tab: 'metrics' });
   for (const [open, confirm, action] of [['clear', 'confirm', 'clear'], ['forget', 'forgetConfirm', 'forget-legacy']]) {
     await p.click(open); assert.equal(p.calls.at(-1)[0], 'spig-operations.status');
     await p.click('cancel'); assert.equal(p.button(confirm), undefined);
@@ -119,10 +140,10 @@ test('destructive actions ask first and can be cancelled', async () => {
 });
 
 test('problems are explained and block what cannot work', async () => {
-  const damaged = await page(status({ paused: true, problem: 'invalid' }));
+  const damaged = await page(status({ paused: true, problem: 'invalid' }), { tab: 'metrics' });
   assert.ok(damaged.text().includes('invalid'));
   assert.deepEqual([damaged.button('resume').props.disabled, damaged.button('clear').props.disabled], [true, false]);
-  assert.equal((await page(status({ paused: true, problem: 'newer' }))).button('clear').props.disabled, true);
+  assert.equal((await page(status({ paused: true, problem: 'newer' }), { tab: 'metrics' })).button('clear').props.disabled, true);
   const offline = await page(new Error('x'));
   assert.ok(offline.text().includes('error'));
 });
@@ -147,20 +168,21 @@ test('the Fast Mode switch saves, says what it can do here and what it needs', a
 
 test('the report check says what it sends, who answers and that nothing breaks without a provider', async () => {
   const reports = extra => status({ reports: { enabled: false, problem: null, provider: 'typesafe', model: 'jev-1.16.0', ...extra } });
-  assert.ok(!(await page(status())).text().includes('reportsTitle'), 'an older Host has no such card');
-  const p = await page(reports());
+  const older = (await page(status(), { tab: 'decisions' })).text();
+  assert.ok(!older.includes('reportsTitle') && older.includes('decisionsRestart'), 'an older Host has no such card');
+  const p = await page(reports(), { tab: 'decisions' });
   const toggle = q => q.nodes().find(n => n.props.role === 'switch' && n.props['aria-label'] === 'reportsTitle');
   assert.equal(toggle(p).props['aria-checked'], false);
-  assert.ok(p.text().includes('reportsPrivacy') && p.text().includes('reportsUses TypeSafe Jev · jev-1.16.0. reportsSetup'));
+  assert.ok(p.text().includes('reportsPrivacy') && p.text().includes('decisionsUses TypeSafe Jev · jev-1.16.0. decisionsSetup'));
   assert.ok(!p.text().includes('reportsChecked'), 'nothing to count while off');
   p.set(reports({ enabled: true, provider: null, model: null, checked: 5, flagged: 2, unanswered: 1 }));
   toggle(p).props.onClick(); await new Promise(setImmediate);
   assert.deepEqual(p.calls.at(-1), ['spig-operations.reports', { enabled: true }]);
   assert.equal(toggle(p).props['aria-checked'], true);
   assert.ok(p.text().includes('reportsChecked 5 · reportsFlagged 2 · reportsUnanswered 1'));
-  assert.ok(p.text().includes('reportsNone') && !p.text().includes('reportsUses'));
+  assert.ok(p.text().includes('decisionsNone') && !p.text().includes('decisionsUses'));
   for (const [problem, text, disabled] of [['invalid', 'reportsInvalid', false], ['newer', 'reportsNewer', true], ['unavailable', 'reportsNewer', true]]) {
-    const q = await page(reports({ problem }));
+    const q = await page(reports({ problem }), { tab: 'decisions' });
     assert.deepEqual([q.text().includes(text), toggle(q).props.disabled], [true, disabled]);
   }
 });
@@ -168,9 +190,9 @@ test('the report check says what it sends, who answers and that nothing breaks w
 test('both languages have every text and promise no savings', async () => {
   const everything = status({ paused: true, storageError: true, legacyCopy: true, days: ['antigravity', 'codex', 'claude', 'muse'].map(p => row(p)) });
   for (const language of ['en', 'pt-BR']) {
-    for (const effect of [null, 'full', 'partial', 'results', 'none']) for (const problem of [null, 'invalid', 'newer']) assert.doesNotMatch((await page({ ...everything, fast: { enabled: true, problem, effect } }, { language })).text(), /MISSING/u);
-    for (const problem of [null, 'invalid', 'newer']) for (const provider of [null, 'liquid']) assert.doesNotMatch((await page({ ...everything, reports: { enabled: true, checked: 1, flagged: 1, unanswered: 1, problem, provider, model: provider && 'd1' } }, { language })).text(), /MISSING/u);
-    const p = await page(everything, { language });
+    for (const effect of [null, 'full', 'partial', 'results', 'none']) for (const problem of [null, 'invalid', 'newer']) assert.doesNotMatch((await page({ ...everything, fast: { enabled: true, problem, effect } }, { language })).everyText(), /MISSING/u);
+    for (const problem of [null, 'invalid', 'newer']) for (const provider of [null, 'liquid']) assert.doesNotMatch((await page({ ...everything, reports: { enabled: true, checked: 1, flagged: 1, unanswered: 1, problem, provider, model: provider && 'd1' } }, { language })).everyText(), /MISSING/u);
+    const p = await page(everything, { language, tab: 'metrics' });
     for (const name of ['Antigravity', 'Codex', 'Claude', 'Muse']) { await p.click(name); assert.doesNotMatch(p.text(), /MISSING/u); }
   }
   const { locales } = await page(everything);
@@ -195,6 +217,7 @@ test('Android host hides Windows and Antigravity Fast Mode, adapts tool controls
   assert.equal(p.button('toolsReadonly').props.disabled, false, 'Read-only tools stay active on Android');
   const snapSwitch = p.nodes().find(n => n.props.role === 'switch' && n.props['aria-label'] === 'toolsSnapshot');
   assert.equal(snapSwitch.props.disabled, true, 'snapshot switch disabled when no project workspace is detected');
+  p.show('metrics');
   // Default metrics provider switched automatically from antigravity to codex (first provider with data).
   assert.equal(p.button('Codex').props['aria-pressed'], true);
   assert.match(p.rows().inputTokens[0], /^2\D?500$/u);
@@ -207,6 +230,7 @@ test('Android host hides Windows and Antigravity Fast Mode, adapts tool controls
   }));
   assert.equal(termux.button('toolsFull').props.disabled, false);
   assert.ok(!termux.text().includes('toolsNoShell') && !termux.text().includes('toolsNoGit') && !termux.text().includes('toolsSnapshotUnavailable'));
+  termux.show('metrics');
   assert.equal(termux.button('Claude').props['aria-pressed'], true, 'falls back to Claude when no non-antigravity days exist');
 
   // If Fast Mode was synced as enabled from desktop, the card still renders so the user can turn it off.
