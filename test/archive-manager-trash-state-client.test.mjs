@@ -159,3 +159,135 @@ test('confirmPurge error reloads the Trash (now purging) without erasing the err
   assert.match(text(tree), /was interrupted|foi interrompida|em andamento|in progress/i, 'reloaded purging row shows the warning');
   assert.equal(buttonsWith(tree, 'Restore to archive')[0].props.disabled, true, 'reloaded purging row blocks restore');
 });
+
+test('Trash selection, Delete selected confirmation, cancellation, and batch purge', async () => {
+  const entries = [
+    { entryId: 'e1', sessionId: 's1', revision: 1, title: 'First', projectTitle: 'Alpha', state: 'trash', trashedAt: 3 },
+    { entryId: 'e2', sessionId: 's2', revision: 2, title: 'Second', projectTitle: 'Alpha', state: 'trash', trashedAt: 2 },
+    { entryId: 'e3', sessionId: 's3', revision: 1, title: 'Third', projectTitle: 'Alpha', state: 'trash', trashedAt: 1 },
+  ];
+  const calls = [];
+  const rpc = async (method, payload) => {
+    calls.push({ method, payload });
+    if (method === 'spig-archive.capabilities') return { physicalDeleteSupported: true };
+    if (method === 'spig-archive.listTrash') return { items: entries };
+    if (method === 'spig-archive.preparePurge') return { token: `tok-${payload.entryId}`, entryId: payload.entryId, physicalDeleteSupported: true };
+    if (method === 'spig-archive.confirmPurge') return { entryId: payload.token.slice(4), state: 'purged', physicallyDeleted: true };
+    return {};
+  };
+  const render = mountPanel(rpc, { get: () => undefined });
+  let tree = await openTrashTab(render);
+
+  // Initially no selected items: Delete selected is absent, Select all & Delete all are shown
+  assert.equal(find(tree, (n) => n.props?.['data-spig-archive-action'] === 'purge-selected').length, 0);
+  assert.equal(find(tree, (n) => n.props?.['data-spig-archive-action'] === 'purge-all').length, 1);
+  const [list] = find(tree, (n) => n.type === 'ul');
+  const boxes = find(list, (n) => n.type === 'input' && n.props.type === 'checkbox');
+  assert.equal(boxes.length, 3);
+
+  // Select first and third rows
+  boxes[0].props.onChange();
+  boxes[2].props.onChange();
+  tree = render();
+  const [purgeSelBtn] = find(tree, (n) => n.props?.['data-spig-archive-action'] === 'purge-selected');
+  assert.ok(purgeSelBtn);
+  assert.equal(text(purgeSelBtn), 'Delete selected (2)');
+
+  // Open confirmation dialog and cancel -> no purge RPCs
+  purgeSelBtn.props.onClick();
+  tree = render();
+  const [dialog1] = find(tree, (n) => n.type === 'dialog' && n.props?.['data-spig-archive-dialog'] === 'batch-purge');
+  assert.ok(dialog1);
+  assert.match(text(dialog1), /2 selected conversation.*cannot be undone/);
+  const [cancelBtn] = buttonsWith(dialog1, 'Cancel');
+  assert.equal(cancelBtn.props.autoFocus, true);
+  cancelBtn.props.onClick();
+  tree = render();
+  assert.equal(find(tree, (n) => n.type === 'dialog').length, 0);
+  assert.ok(!calls.some((c) => c.method === 'spig-archive.preparePurge' || c.method === 'spig-archive.confirmPurge'));
+
+  // Re-open and confirm -> purges only e1 and e3, keeps e2
+  find(tree, (n) => n.props?.['data-spig-archive-action'] === 'purge-selected')[0].props.onClick();
+  tree = render();
+  find(tree, (n) => n.props?.['data-spig-archive-action'] === 'confirm-batch-purge')[0].props.onClick();
+  await flush(6);
+  tree = render();
+  assert.deepEqual(
+    calls.filter((c) => c.method === 'spig-archive.preparePurge').map((c) => c.payload),
+    [{ entryId: 'e1', revision: 1 }, { entryId: 'e3', revision: 1 }],
+  );
+  assert.deepEqual(
+    calls.filter((c) => c.method === 'spig-archive.confirmPurge').map((c) => c.payload),
+    [{ token: 'tok-e1' }, { token: 'tok-e3' }],
+  );
+  assert.ok(!text(tree).includes('First'));
+  assert.ok(text(tree).includes('Second'));
+  assert.ok(!text(tree).includes('Third'));
+  assert.match(text(tree), /Permanently deleted 2 conversation\(s\) from disk\./);
+});
+
+test('Trash Select all toggle, Delete all confirmation, hidden during search, and partial failure reload', async () => {
+  let purgeFailed = false;
+  const entries = [
+    { entryId: 'e1', sessionId: 's1', revision: 1, title: 'One', projectTitle: 'Alpha', state: 'trash', trashedAt: 2 },
+    { entryId: 'e2', sessionId: 's2', revision: 1, title: 'Two', projectTitle: 'Alpha', state: 'trash', trashedAt: 1 },
+  ];
+  const calls = [];
+  const rpc = async (method, payload) => {
+    calls.push({ method, payload });
+    if (method === 'spig-archive.capabilities') return { physicalDeleteSupported: false };
+    if (method === 'spig-archive.listTrash') {
+      if (payload?.term) return { items: [entries[0]] };
+      return { items: purgeFailed ? [{ ...entries[1], state: 'purging', revision: 2 }] : entries };
+    }
+    if (method === 'spig-archive.preparePurge') return { token: `tok-${payload.entryId}`, entryId: payload.entryId, physicalDeleteSupported: false };
+    if (method === 'spig-archive.confirmPurge') {
+      if (payload.token === 'tok-e2') { purgeFailed = true; throw new Error('disk locked on e2'); }
+      return { entryId: 'e1', state: 'purged', physicallyDeleted: false };
+    }
+    return {};
+  };
+  const render = mountPanel(rpc, { get: () => undefined });
+  let tree = await openTrashTab(render);
+
+  // Select all / Clear selection toggle
+  const [selAllBtn] = find(tree, (n) => n.props?.['data-spig-archive-action'] === 'trash-select-all');
+  assert.equal(text(selAllBtn), 'Select all (2)');
+  selAllBtn.props.onClick();
+  tree = render();
+  assert.equal(text(find(tree, (n) => n.props?.['data-spig-archive-action'] === 'trash-select-all')[0]), 'Clear selection');
+  assert.equal(text(find(tree, (n) => n.props?.['data-spig-archive-action'] === 'purge-selected')[0]), 'Delete selected (2)');
+
+  // Searching Trash clears selection and hides Delete all
+  const [searchInput] = find(tree, (n) => n.props?.['data-spig-archive-input'] === 'trash-search');
+  searchInput.props.onChange({ target: { value: 'One' } });
+  tree = render();
+  find(tree, (n) => n.props?.['data-spig-archive-form'] === 'trash-search')[0].props.onSubmit({ preventDefault() {} });
+  await flush(4);
+  tree = render();
+  assert.equal(find(tree, (n) => n.props?.['data-spig-archive-action'] === 'purge-all').length, 0, 'Delete all hidden while Trash search filter is active');
+  assert.equal(find(tree, (n) => n.props?.['data-spig-archive-action'] === 'purge-selected').length, 0, 'selection cleared on Trash search');
+
+  // Clear search -> Delete all returns
+  buttonsWith(tree, 'Clear')[0].props.onClick();
+  await flush(4);
+  tree = render();
+  const [purgeAllBtn] = find(tree, (n) => n.props?.['data-spig-archive-action'] === 'purge-all');
+  assert.ok(purgeAllBtn);
+  purgeAllBtn.props.onClick();
+  tree = render();
+  const [dialog] = find(tree, (n) => n.type === 'dialog' && n.props?.['data-spig-archive-dialog'] === 'batch-purge');
+  assert.ok(dialog);
+  assert.match(text(dialog), /Delete all 2 conversation\(s\) permanently\?/);
+  assert.match(text(dialog), /files on disk are not deleted/);
+
+  // Confirm Delete all -> e1 succeeds, e2 fails -> error preserved & Trash reloaded
+  find(tree, (n) => n.props?.['data-spig-archive-action'] === 'confirm-batch-purge')[0].props.onClick();
+  await flush(8);
+  tree = render();
+  await flush(4);
+  tree = render();
+  assert.match(text(tree), /disk locked on e2/);
+  assert.match(text(tree), /was interrupted|in progress/i);
+  assert.ok(!text(tree).includes('One'));
+});

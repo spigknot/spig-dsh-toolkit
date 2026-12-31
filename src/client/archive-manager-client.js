@@ -63,6 +63,8 @@ function createArchiveManagerClient(require) {
       restoring: 'Restoring…',
       purge: 'Delete permanently',
       purging: 'Deleting…',
+      purgeSelected: 'Delete selected ({count})',
+      purgeAll: 'Delete all',
       purgeInterrupted: 'Permanent deletion was interrupted or is in progress. Restore is unavailable — retry the deletion to finish.',
       retryPurge: 'Retry deletion',
       loadMore: 'Load more',
@@ -72,10 +74,18 @@ function createArchiveManagerClient(require) {
       unarchivedNote: 'Unarchived and returned to the sidebar.',
       purgedNote: 'Removed from trash permanently (files on disk are not deleted).',
       purgedPhysicalNote: 'Permanently deleted from disk.',
+      purgedManyNote: 'Removed {count} conversation(s) from trash permanently (files on disk are not deleted).',
+      purgedManyPhysicalNote: 'Permanently deleted {count} conversation(s) from disk.',
       confirmTitle: 'Delete permanently?',
       confirmBody: 'This permanently hides "{title}" ({project}) from Archive Manager and Toolkit Session Search. You will not be able to restore it here. Session files on disk are not deleted.',
       confirmPhysicalBody: 'This permanently deletes "{title}" ({project}), its logs, cache, and subagent descendants from disk. This cannot be undone.',
       confirmDescendantsNote: 'Includes {count} known subagent descendant(s).',
+      confirmPurgeSelectedTitle: 'Delete {count} selected conversation(s) permanently?',
+      confirmPurgeSelectedBody: 'This permanently hides {count} selected conversation(s) from Archive Manager and Toolkit Session Search. You will not be able to restore them here. Session files on disk are not deleted.',
+      confirmPurgeSelectedPhysicalBody: 'This permanently deletes {count} selected conversation(s), along with their logs, cache, and subagent descendants from disk. This cannot be undone.',
+      confirmPurgeAllTitle: 'Delete all {count} conversation(s) permanently?',
+      confirmPurgeAllBody: 'This permanently hides all {count} conversation(s) in Trash from Archive Manager and Toolkit Session Search. You will not be able to restore them here. Session files on disk are not deleted.',
+      confirmPurgeAllPhysicalBody: 'This permanently deletes all {count} conversation(s) in Trash, along with their logs, cache, and subagent descendants from disk. This cannot be undone.',
       confirmAction: 'Delete permanently',
       cancel: 'Cancel',
       errorPrefix: 'Error: {error}',
@@ -254,6 +264,8 @@ function createArchiveManagerClient(require) {
       restoring: 'Restaurando…',
       purge: 'Excluir permanentemente',
       purging: 'Excluindo…',
+      purgeSelected: 'Excluir selecionadas ({count})',
+      purgeAll: 'Excluir todas',
       purgeInterrupted: 'A exclusão permanente foi interrompida ou está em andamento. A restauração está indisponível — tente a exclusão novamente para concluir.',
       retryPurge: 'Tentar exclusão novamente',
       loadMore: 'Carregar mais',
@@ -263,10 +275,18 @@ function createArchiveManagerClient(require) {
       unarchivedNote: 'Desarquivada e devolvida à barra lateral.',
       purgedNote: 'Removida da lixeira para sempre (os arquivos no disco não são apagados).',
       purgedPhysicalNote: 'Excluída permanentemente do disco.',
+      purgedManyNote: '{count} conversa(s) removida(s) da lixeira para sempre (os arquivos no disco não são apagados).',
+      purgedManyPhysicalNote: '{count} conversa(s) excluída(s) permanentemente do disco.',
       confirmTitle: 'Excluir permanentemente?',
       confirmBody: 'Isso oculta permanentemente "{title}" ({project}) no Archive Manager e no Session Search do Toolkit. Não será possível restaurar por aqui. Os arquivos no disco não são apagados.',
       confirmPhysicalBody: 'Isso apaga permanentemente "{title}" ({project}), seus logs, cache e subagentes do disco. Esta ação não pode ser desfeita.',
       confirmDescendantsNote: 'Inclui {count} subagente(s) descendente(s) conhecido(s).',
+      confirmPurgeSelectedTitle: 'Excluir {count} conversa(s) selecionada(s) permanentemente?',
+      confirmPurgeSelectedBody: 'Isso oculta permanentemente {count} conversa(s) selecionada(s) no Archive Manager e no Session Search do Toolkit. Não será possível restaurá-las por aqui. Os arquivos no disco não são apagados.',
+      confirmPurgeSelectedPhysicalBody: 'Isso apaga permanentemente {count} conversa(s) selecionada(s), seus logs, cache e subagentes do disco. Esta ação não pode ser desfeita.',
+      confirmPurgeAllTitle: 'Excluir todas as {count} conversa(s) permanentemente?',
+      confirmPurgeAllBody: 'Isso oculta permanentemente todas as {count} conversa(s) da Lixeira no Archive Manager e no Session Search do Toolkit. Não será possível restaurá-las por aqui. Os arquivos no disco não são apagados.',
+      confirmPurgeAllPhysicalBody: 'Isso apaga permanentemente todas as {count} conversa(s) da Lixeira, seus logs, cache e subagentes do disco. Esta ação não pode ser desfeita.',
       confirmAction: 'Excluir permanentemente',
       cancel: 'Cancelar',
       errorPrefix: 'Erro: {error}',
@@ -737,7 +757,9 @@ function createArchiveManagerClient(require) {
     const [notice, setNotice] = useState(null);
     const [confirming, setConfirming] = useState(null);
     const [confirmingTrashAll, setConfirmingTrashAll] = useState(false);
+    const [confirmingBatchPurge, setConfirmingBatchPurge] = useState(null);
     const [selectedIds, setSelectedIds] = useState(() => new Set());
+    const [selectedTrashIds, setSelectedTrashIds] = useState(() => new Set());
     const [busyRow, setBusyRow] = useState(null);
     const [batchProgress, setBatchProgress] = useState(null);
     const [previewData, setPreviewData] = useState(null);
@@ -981,7 +1003,9 @@ function createArchiveManagerClient(require) {
       setIdleLoading(false);
       closePreview();
       setConfirmingTrashAll(false);
+      setConfirmingBatchPurge(null);
       setSelectedIds(new Set());
+      setSelectedTrashIds(new Set());
       setFolderInput('');
       setFolderTerm('');
       setFolderCursor(undefined);
@@ -1097,19 +1121,40 @@ function createArchiveManagerClient(require) {
     }, [items]);
 
     useEffect(() => {
-      if (!confirming && !confirmingTrashAll && !previewData) return;
+      const visible = new Set(trashItems.map((it) => it.entryId));
+      setSelectedTrashIds((prev) => {
+        let changed = false;
+        for (const id of prev) { if (!visible.has(id)) { changed = true; break; } }
+        if (!changed) return prev;
+        const next = new Set();
+        for (const id of prev) { if (visible.has(id)) next.add(id); }
+        return next;
+      });
+    }, [trashItems]);
+
+    useEffect(() => {
+      if (!confirming && !confirmingTrashAll && !confirmingBatchPurge && !previewData) return;
       const onKey = (e) => {
-        if (e.key === 'Escape') { setConfirming(null); setConfirmingTrashAll(false); closePreview(); }
+        if (e.key === 'Escape') { setConfirming(null); setConfirmingTrashAll(false); setConfirmingBatchPurge(null); closePreview(); }
       };
       window.addEventListener('keydown', onKey);
       return () => window.removeEventListener('keydown', onKey);
-    }, [confirming, confirmingTrashAll, previewData]);
+    }, [confirming, confirmingTrashAll, confirmingBatchPurge, previewData]);
 
     function toggleSelect(sessionId) {
       setSelectedIds((prev) => {
         const next = new Set(prev);
         if (next.has(sessionId)) next.delete(sessionId);
         else next.add(sessionId);
+        return next;
+      });
+    }
+
+    function toggleTrashSelect(entryId) {
+      setSelectedTrashIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(entryId)) next.delete(entryId);
+        else next.add(entryId);
         return next;
       });
     }
@@ -1565,6 +1610,8 @@ function createArchiveManagerClient(require) {
     function searchTrash(query) {
       if (busy) return;
       setTrashTerm(query);
+      setSelectedTrashIds(new Set());
+      setConfirmingBatchPurge(null);
       setNotice(null);
       closePreview();
       void loadTrash({ query });
@@ -1718,6 +1765,50 @@ function createArchiveManagerClient(require) {
       } finally { setBusyRow(null); }
     }
 
+    function openBatchPurgeConfirm(mode, entries) {
+      if (!entries || entries.length === 0 || busy || loading) return;
+      setConfirming(null);
+      setConfirmingBatchPurge({ mode, entries: [...entries] });
+    }
+
+    async function handleConfirmBatchPurge() {
+      const plan = confirmingBatchPurge;
+      if (!plan || plan.entries.length === 0) return;
+      setConfirmingBatchPurge(null);
+      setError(null);
+      setBatchProgress({ done: 0, total: plan.entries.length });
+      let done = 0;
+      let anyPhysical = false;
+      try {
+        for (const entry of plan.entries) {
+          if (panelSignal.current?.aborted) break;
+          const prep = await rpc('spig-archive.preparePurge', { entryId: entry.entryId, revision: entry.revision });
+          const res = await rpc('spig-archive.confirmPurge', { token: prep.token });
+          done += 1;
+          if (res?.physicallyDeleted) anyPhysical = true;
+          invalidatePendingList();
+          setTrashItems((prev) => prev.filter((it) => it.entryId !== entry.entryId));
+          setSelectedTrashIds((prev) => {
+            if (!prev.has(entry.entryId)) return prev;
+            const next = new Set(prev);
+            next.delete(entry.entryId);
+            return next;
+          });
+          setBatchProgress({ done, total: plan.entries.length });
+        }
+        if (done > 0) {
+          setNotice({ text: t(anyPhysical ? 'purgedManyPhysicalNote' : 'purgedManyNote', { count: done }) });
+          void loadProjects();
+        }
+      } catch (e) {
+        setError(e.message);
+        if (done > 0) void loadProjects();
+        void loadTrash({ preserveError: true });
+      } finally {
+        setBatchProgress(null);
+      }
+    }
+
     async function handleScanOrphans() {
       setError(null);
       setLoading(true);
@@ -1798,6 +1889,7 @@ function createArchiveManagerClient(require) {
     const selectedProject = projects.find((p) => p.id === projectId);
     const busy = Boolean(busyRow) || Boolean(batchProgress);
     const visibleSelected = items.filter((it) => selectedIds.has(it.sessionId));
+    const visibleTrashSelected = trashItems.filter((it) => selectedTrashIds.has(it.entryId));
     const trashAllFiltered = Boolean(favoritesOnly || dateFrom || dateTo);
     const currentProjectLabel = projectId === ALL_PROJECTS
       ? t('allProjects')
@@ -2355,6 +2447,26 @@ function createArchiveManagerClient(require) {
             onClick: () => void archiveBatch(visibleSelected.map((it) => it.sessionId), projectId !== ALL_PROJECTS ? { workspaceId: projectId } : {}),
           }, t('archiveSelected', { count: visibleSelected.length })),
         ),
+        tab === 'trash' && trashItems.length > 0 && h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
+          h('button', {
+            type: 'button', 'data-spig-archive-action': 'trash-select-all',
+            style: btnStyle(false, busy || loading), disabled: busy || loading,
+            onClick: () => {
+              if (visibleTrashSelected.length === trashItems.length) setSelectedTrashIds(new Set());
+              else setSelectedTrashIds(new Set(trashItems.map((i) => i.entryId)));
+            },
+          }, visibleTrashSelected.length === trashItems.length ? t('clearSelection') : t('selectAllVisible', { count: trashItems.length })),
+          visibleTrashSelected.length > 0 && h('button', {
+            type: 'button', 'data-spig-archive-action': 'purge-selected',
+            style: btnStyle(true, busy || loading), disabled: busy || loading,
+            onClick: () => openBatchPurgeConfirm('selected', visibleTrashSelected),
+          }, t('purgeSelected', { count: visibleTrashSelected.length })),
+          !trashTerm && h('button', {
+            type: 'button', 'data-spig-archive-action': 'purge-all',
+            style: btnStyle(true, busy || loading), disabled: busy || loading,
+            onClick: () => openBatchPurgeConfirm('all', trashItems),
+          }, t('purgeAll')),
+        ),
       ),
       confirmingTrashAll && h('div', { role: 'dialog', 'aria-modal': 'true', 'aria-label': t('confirmTrashAllTitle'), style: { padding: '12px 14px', borderRadius: '8px', border: '1px solid rgba(239,68,68,0.45)', background: 'rgba(239,68,68,0.08)', display: 'flex', flexDirection: 'column', gap: '10px' } },
         h('strong', { style: { fontSize: '13px' } }, t('confirmTrashAllTitle')),
@@ -2562,7 +2674,14 @@ function createArchiveManagerClient(require) {
                 const purging = entry.state === 'purging';
                 return h('li', { key: entry.entryId, style: { padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--dsw-alias-border-l2, rgba(148,163,184,0.22))', display: 'flex', flexDirection: 'column', gap: '6px', opacity: rowBusy ? 0.65 : 1 } },
                   h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-                    h('strong', { style: { fontSize: '13px' } }, entry.title || t('untitled')),
+                    h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px' } },
+                      h('input', {
+                        type: 'checkbox', checked: selectedTrashIds.has(entry.entryId), disabled: busy,
+                        'aria-label': entry.title || t('untitled'),
+                        onChange: () => toggleTrashSelect(entry.entryId),
+                      }),
+                      h('strong', { style: { fontSize: '13px' } }, entry.title || t('untitled')),
+                    ),
                     h('span', { style: { fontSize: '11px', opacity: 0.65 } }, `${entry.projectTitle || t('unassigned')} · ${fmtDate(entry.trashedAt)}`),
                   ),
                   entry.snippet && h('span', { style: { fontSize: '12px', color: secondary } }, renderHighlighted(h, entry.snippet, trashTerm)),
@@ -2609,6 +2728,32 @@ function createArchiveManagerClient(require) {
         h('div', { style: { display: 'flex', justifyContent: 'flex-end', flexWrap: 'wrap', gap: '8px' } },
           h('button', { type: 'button', autoFocus: true, style: btnStyle(), onClick: () => setConfirming(null) }, t('cancel')),
           h('button', { type: 'button', style: btnStyle(true), onClick: () => void handleConfirmPurge() }, t('confirmAction')),
+        ),
+      ),
+      confirmingBatchPurge && h('dialog', {
+        'data-spig-archive-dialog': 'batch-purge',
+        'aria-label': t(confirmingBatchPurge.mode === 'all' ? 'confirmPurgeAllTitle' : 'confirmPurgeSelectedTitle', { count: confirmingBatchPurge.entries.length }),
+        ref: node => { if (node && !node.open) node.showModal(); },
+        onCancel: event => { event.preventDefault(); setConfirmingBatchPurge(null); },
+        onKeyDown: event => { if (event.key === 'Escape') event.stopPropagation(); },
+        style: {
+          margin: 'auto', padding: '20px', borderRadius: '10px', color: 'inherit',
+          background: 'var(--dsw-alias-bg-layer-1, Canvas)', border: '1px solid var(--dsw-alias-border-l2)',
+          boxSizing: 'border-box', maxWidth: 'min(440px, 92vw)', maxHeight: '90vh', overflow: 'auto', overflowWrap: 'anywhere',
+        },
+      },
+        h('strong', { style: { fontSize: '13px' } }, t(confirmingBatchPurge.mode === 'all' ? 'confirmPurgeAllTitle' : 'confirmPurgeSelectedTitle', { count: confirmingBatchPurge.entries.length })),
+        h('p', { style: { margin: '12px 0 16px', fontSize: '12px' } },
+          t(
+            confirmingBatchPurge.mode === 'all'
+              ? (caps.physicalDeleteSupported ? 'confirmPurgeAllPhysicalBody' : 'confirmPurgeAllBody')
+              : (caps.physicalDeleteSupported ? 'confirmPurgeSelectedPhysicalBody' : 'confirmPurgeSelectedBody'),
+            { count: confirmingBatchPurge.entries.length },
+          ),
+        ),
+        h('div', { style: { display: 'flex', justifyContent: 'flex-end', flexWrap: 'wrap', gap: '8px' } },
+          h('button', { type: 'button', autoFocus: true, style: btnStyle(), onClick: () => setConfirmingBatchPurge(null) }, t('cancel')),
+          h('button', { type: 'button', 'data-spig-archive-action': 'confirm-batch-purge', style: btnStyle(true), onClick: () => void handleConfirmBatchPurge() }, t('confirmAction')),
         ),
       ),
     );
