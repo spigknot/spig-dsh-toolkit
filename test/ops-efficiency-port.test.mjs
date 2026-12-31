@@ -92,10 +92,10 @@ test('routes exist only with the web services and only for the owner', async t =
     ctx.reflect.provide('connection.authentication', {});
   } });
   await web.await(); await new Promise(setImmediate);
-  assert.deepEqual([...routes.keys()].sort(), ['answers', 'fast', 'metrics', 'powershell', 'reports', 'status', 'tools'].map(e => `/api/spig-operations.${e}`));
+  assert.deepEqual([...routes.keys()].sort(), ['answers', 'fast', 'metrics', 'powershell', 'reports', 'screens', 'status', 'tools'].map(e => `/api/spig-operations.${e}`));
   const call = (endpoint, payload) => routes.get(`/api/spig-operations.${endpoint}`).fetch(new Request('http://x/', { method: 'POST',
     headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: 'r', method: `spig-operations.${endpoint}`, payload }) }));
-  for (const endpoint of ['status', 'metrics', 'fast', 'powershell', 'tools', 'reports', 'answers']) assert.equal((await call(endpoint, {})).status, 403);
+  for (const endpoint of ['status', 'metrics', 'fast', 'powershell', 'tools', 'reports', 'answers', 'screens']) assert.equal((await call(endpoint, {})).status, 403);
   assert.equal((await call('powershell', { enabled: false })).status, 403);
   peer = browser;
   for (const bad of [null, { path: 'cmd' }, { command: 'x' }, { enabled: 1 }, { enabled: false, path: 'x' }]) {
@@ -133,7 +133,7 @@ test('no model, session event or sibling code; only the Windows module may touch
     '../operations.js', 'agent-tools.js', 'agy-fast.js', 'answer-check.js', 'batch-search.js', 'capabilities.js', 'decision-check.js',
     'edit-hints.js', 'error-hydrate.js', 'evidence.js', 'fast-mode.js', 'glob.js', 'lock.js', 'outliners.js', 'output-filter.js',
     'path-suggest.js', 'post-execute.js', 'powershell.js', 'read-slices.js', 'report-check.js', 'rpc.js',
-    'run-checks.js', 'samples.js', 'series.js', 'service.js', 'session-snapshot.js',
+    'run-checks.js', 'samples.js', 'screen-check.js', 'series.js', 'service.js', 'session-snapshot.js',
   ]);
   const source = files.map(f => readFileSync(join(dir, f), 'utf8')).join('\n');
   const imports = [...source.matchAll(/from '([^']+)'/g)].map(m => m[1]).filter(s => !s.startsWith('node:') && !s.startsWith('./'));
@@ -146,6 +146,7 @@ test('no model, session event or sibling code; only the Windows module may touch
     else if (file === 'agent-tools.js') assert.doesNotMatch(code, /\.get\('(?!tools'|systemPrompt'|sessions')|tools\/pre-execute|\.guard\(|node:child_process/);
     else if (file === 'run-checks.js') assert.doesNotMatch(code, /\.get\('(?!shell'|sessions'|sandboxPolicy')|tools\/pre-execute|\.guard\(|node:child_process/);
     else if (['report-check.js', 'answer-check.js', 'decision-check.js', 'evidence.js'].includes(file)) assert.doesNotMatch(code, /\.get\('|tools\/pre-execute|\.guard\(|node:child_process/);
+    else if (file === 'screen-check.js') assert.doesNotMatch(code, /\.get\('(?!tools'|fs'|workingDirectory')|tools\/pre-execute|\.guard\(|node:/);
     else if (file === 'capabilities.js') assert.doesNotMatch(code, /\.get\('(?!shell')|tools\/pre-execute|\.guard\(/);
     else if (file === 'batch-search.js' || file === 'session-snapshot.js') assert.doesNotMatch(code, /(?:ctx|web)\.get\(|tools\/pre-execute|\.guard\(/);
     else assert.doesNotMatch(code, /(?:ctx|web)\.get\('(?!connection')|tools\/pre-execute|\.guard\(/);

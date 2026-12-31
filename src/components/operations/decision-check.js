@@ -16,7 +16,7 @@ const STATUS_TIMEOUT_MS = 1000;
 /** Rejects after `ms`, for a service that may never answer. */
 async function within(work, ms) {
 	let timer;
-	const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('late')), ms); });
+	const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('The decision provider did not answer in time.')), ms); });
 	try { return await Promise.race([work, late]); } finally { clearTimeout(timer); }
 }
 
@@ -50,18 +50,25 @@ export class DecisionCheck {
 	/** For a check that keeps something only while it is on. */
 	onSwitch() {}
 
-	/** The findings `judge` draws from the answers, or none when nobody answers in time. */
-	async ask(request, { signal, createdAt }, judge) {
+	/** The answers of the provider. Throws when nobody answers in time. */
+	async decide(request, { signal, createdAt }) {
 		let answers;
 		try {
 			const service = this.ctx.get(DECISION_SERVICE);
-			if (!service?.live) throw new Error('no decision service');
+			if (!service?.live) throw new Error('Subscriptions is off, so no decision provider can answer.');
 			({ answers } = await within(service.decide(request, { signal, createdAt, timeoutMs: this.#timeoutMs }), this.#timeoutMs));
-		} catch {
+		} catch (error) {
 			if (!signal?.aborted) this.#counts.unanswered += 1;
-			return [];
+			throw error;
 		}
 		this.#counts.checked += 1;
+		return answers;
+	}
+
+	/** The findings `judge` draws from the answers, or none when nobody answers in time. */
+	async ask(request, scope, judge) {
+		let answers;
+		try { answers = await this.decide(request, scope); } catch { return []; }
 		const findings = judge(answers);
 		if (findings.length > 0) this.#counts.flagged += 1;
 		return findings;

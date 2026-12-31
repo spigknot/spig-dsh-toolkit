@@ -10,6 +10,7 @@ import { AgentTools } from './operations/agent-tools.js';
 import { createRunChecksTool } from './operations/run-checks.js';
 import { AnswerCheck } from './operations/answer-check.js';
 import { ReportCheck } from './operations/report-check.js';
+import { ScreenCheck } from './operations/screen-check.js';
 import { createHostCapabilities } from './operations/capabilities.js';
 
 /**
@@ -64,7 +65,8 @@ export const operationsComponent = {
       registerPostExecuteEnrichment(ctx);
       const reports = new ReportCheck(ctx, join(dirname(fast.filePath), 'operations-report-check.json'));
       const answers = new AnswerCheck(ctx, join(dirname(fast.filePath), 'operations-answer-check.json'));
-      registerOperationsRpc(ctx, series, fast, powershell, agentTools, capabilities, { reports, answers });
+      const screens = new ScreenCheck(ctx, join(dirname(fast.filePath), 'operations-screen-check.json'));
+      registerOperationsRpc(ctx, series, fast, powershell, agentTools, capabilities, { reports, answers, screens });
       return () => { agentTools.close(); capabilities.close(); close(); return series.close(); };
     },
   },

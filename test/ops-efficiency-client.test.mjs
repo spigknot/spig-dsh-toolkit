@@ -187,6 +187,8 @@ test('each decision check says what it sends, has its own switch and nothing bre
       assert.deepEqual([q.text().includes(text), toggle(q, id).props.disabled, toggle(q, other).props.disabled], [true, disabled, false]);
     }
   }
+  const screens = await page(status({ screens: { ...off, enabled: true, checked: 4, unanswered: 1 } }), { tab: 'decisions' });
+  assert.ok(screens.text().includes('screensPrivacy') && screens.text().includes('screensChecked 4 · checkUnanswered 1'));
   const alone = await page(status({ reports: { ...off, provider: null, model: null } }), { tab: 'decisions' });
   assert.ok(alone.text().includes('decisionsNone') && !alone.text().includes('decisionsUses'));
 });
@@ -195,7 +197,7 @@ test('both languages have every text and promise no savings', async () => {
   const everything = status({ paused: true, storageError: true, legacyCopy: true, days: ['antigravity', 'codex', 'claude', 'muse'].map(p => row(p)) });
   for (const language of ['en', 'pt-BR']) {
     for (const effect of [null, 'full', 'partial', 'results', 'none']) for (const problem of [null, 'invalid', 'newer']) assert.doesNotMatch((await page({ ...everything, fast: { enabled: true, problem, effect } }, { language })).everyText(), /MISSING/u);
-    for (const problem of [null, 'invalid', 'newer']) for (const provider of [null, 'liquid']) assert.doesNotMatch((await page({ ...everything, ...Object.fromEntries(['reports', 'answers'].map(id => [id, { enabled: true, checked: 1, flagged: 1, unanswered: 1, problem, provider, model: provider && 'd1' }])) }, { language })).everyText(), /MISSING/u);
+    for (const problem of [null, 'invalid', 'newer']) for (const provider of [null, 'liquid']) assert.doesNotMatch((await page({ ...everything, ...Object.fromEntries(['reports', 'answers', 'screens'].map(id => [id, { enabled: true, checked: 1, flagged: 1, unanswered: 1, problem, provider, model: provider && 'd1' }])) }, { language })).everyText(), /MISSING/u);
     const p = await page(everything, { language, tab: 'metrics' });
     for (const name of ['Antigravity', 'Codex', 'Claude', 'Muse']) { await p.click(name); assert.doesNotMatch(p.text(), /MISSING/u); }
   }
