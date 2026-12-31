@@ -194,6 +194,8 @@ function createOperationsClient(require) {
   const card = { display: "flex", flexDirection: "column", gap: "10px", padding: "14px 16px", border: ".5px solid var(--dsw-alias-border-l2)", borderRadius: "10px", minWidth: 0 };
   /** Fields of the status and endpoints at the same time. */
   const DECISION_CHECKS = ["answers", "reports", "screens"];
+  /** A long title wraps beside its switch, so the switches stay in one column. */
+  const switchRow = { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" };
   const DECISION_NAMES = { typesafe: "TypeSafe Jev", aistudio: "Google AI Studio", liquid: "Liquid AI" };
   const EFFECTS = { full: "fastFull", partial: "fastPartial", results: "fastResults", none: "fastNone" };
 
@@ -330,11 +332,11 @@ function createOperationsClient(require) {
 
     const performance = () => [
       showFastCard && h("section", { style: card },
-        h("div", { style: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "8px" } },
-          h("h3", { style: { margin: 0, fontSize: "14px", fontWeight: 600 } }, t("fastTitle")),
+        h("div", { style: switchRow },
+          h("h3", { style: { margin: 0, fontSize: "14px", fontWeight: 600, minWidth: 0 } }, t("fastTitle")),
           h("button", {
             type: "button", role: "switch", "aria-checked": state.fast.enabled, "aria-label": t("fastTitle"),
-            disabled: busy || state.fast.problem === "newer", onClick: () => call("fast", { enabled: !state.fast.enabled }), style: buttonStyle(state.fast.enabled),
+            disabled: busy || state.fast.problem === "newer", onClick: () => call("fast", { enabled: !state.fast.enabled }), style: { ...buttonStyle(state.fast.enabled), flexShrink: 0 },
           }, t(state.fast.enabled ? "fastOn" : "fastOff"))),
         h("p", { style: muted }, t("fastAbout")),
         h("p", { style: muted }, t("fastNeeds")),
@@ -369,12 +371,12 @@ function createOperationsClient(require) {
       if (!check) return null;
       const readOnly = check.problem === "newer" || check.problem === "unavailable";
       return h("section", { key: id, style: card, "aria-label": t(`${id}Title`) },
-        h("div", { style: { display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "8px" } },
-          h("h3", { style: { margin: 0, fontSize: "14px", fontWeight: 600 } }, t(`${id}Title`)),
+        h("div", { style: switchRow },
+          h("h3", { style: { margin: 0, fontSize: "14px", fontWeight: 600, minWidth: 0 } }, t(`${id}Title`)),
           h("button", {
             type: "button", role: "switch", "aria-checked": check.enabled, "aria-label": t(`${id}Title`),
             disabled: busy || readOnly, onClick: () => call(id, { enabled: !check.enabled }),
-            style: buttonStyle(check.enabled, false, readOnly),
+            style: { ...buttonStyle(check.enabled, false, readOnly), flexShrink: 0 },
           }, t(check.enabled ? "fastOn" : "fastOff"))),
         h("p", { style: muted }, t(`${id}About`)),
         h("p", { style: muted }, t(`${id}Privacy`)),

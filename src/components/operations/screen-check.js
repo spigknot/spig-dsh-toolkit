@@ -71,7 +71,7 @@ export class ScreenCheck extends DecisionCheck {
 	#tool() {
 		return defineTool({
 			name: 'check_screen',
-			description: 'Ask yes or no questions about a screenshot file and get short answers with their probability, without loading the image into the conversation. Use it to verify a user interface you changed: cut or overlapping text, covered controls, wrong colors, missing elements. Use read_image instead when you need to explore or describe the image.',
+			description: 'Ask yes or no questions about a screenshot file and get short answers with their probability, without loading the image into the conversation. Use it to verify a user interface you changed: cut or overlapping text, covered controls, wrong colors, missing elements. Ask about each possible defect by name: a general question such as "Is anything wrong?" misses subtle ones. Use read_image instead when you need to explore or describe the image.',
 			parameters: {
 				image_path: { type: 'string', required: true, description: 'Path of a PNG, JPEG or WebP file up to 4 MB.' },
 				questions: { type: 'array', items: { type: 'string' }, required: true, description: `1 to ${MAX_QUESTIONS} questions, each about one visible fact and answerable with yes or no, such as "Is any button label cut off?".` },
