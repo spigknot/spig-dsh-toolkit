@@ -793,6 +793,10 @@ function installComposerClearance(ctx, coordinator){
     // the keyboard up) sees no resize at all; its own autofocus is the signal.
     document.addEventListener('focusin', schedule, true)
     document.addEventListener('focusout', schedule, true)
+    // syncStableViewportHeight publishes --dsha-mobile-visible-vh during the
+    // coordinator's WRITE phase (after settling), so re-measure once the band
+    // is published instead of keeping pre-publish geometry.
+    if (typeof VISIBLE_BAND_EVENT === 'string') document.addEventListener(VISIBLE_BAND_EVENT, schedule)
     schedule()
 
 innerCleanup = () => {
@@ -800,6 +804,7 @@ innerCleanup = () => {
       stopCoordinator = null
       document.removeEventListener('focusin', schedule, true)
       document.removeEventListener('focusout', schedule, true)
+      if (typeof VISIBLE_BAND_EVENT === 'string') document.removeEventListener(VISIBLE_BAND_EVENT, schedule)
       if (frame !== 0) {
         cancelAnimationFrame(frame)
         frame = 0

@@ -706,9 +706,6 @@ function createSidebarSwipeCore(opts) {
     return true;
   }
 
-  let attachTouchMoveHook = null;
-  let detachTouchMoveHook = null;
-
   function resetStroke() {
     trackingPointer = 0;
     tracking = false;
@@ -717,7 +714,6 @@ function createSidebarSwipeCore(opts) {
     coveredSettings = null;
     lockFilesOpen = false;
     guard.clearStrokeLocked();
-    if (detachTouchMoveHook !== null) detachTouchMoveHook();
   }
 
   function abortStroke(ctx, immediate) {
@@ -797,7 +793,6 @@ function createSidebarSwipeCore(opts) {
     startX = event.clientX;
     startY = event.clientY;
     samples = [{ t: event.timeStamp, x: event.clientX }];
-    if (attachTouchMoveHook !== null) attachTouchMoveHook();
     return true;
   }
 
@@ -981,25 +976,20 @@ function createSidebarSwipeCore(opts) {
         if (!tracking) return;
         event.preventDefault();
       };
-      let touchMoveAttached = false;
-      const attachTouchMove = () => {
-        if (touchMoveAttached) return;
-        touchMoveAttached = true;
-        document.addEventListener('touchmove', onTouchMove, { capture: true, passive: false });
-      };
-      const detachTouchMove = () => {
-        if (!touchMoveAttached) return;
-        touchMoveAttached = false;
-        document.removeEventListener('touchmove', onTouchMove, { capture: true });
-      };
-      attachTouchMoveHook = attachTouchMove;
-      detachTouchMoveHook = detachTouchMove;
       const onBlur = () => { abortStroke(ctx, false); };
       document.addEventListener('pointerdown', onPointerDown, true);
       document.addEventListener('pointermove', onPointerMove, true);
       document.addEventListener('pointerup', onPointerUp, true);
       document.addEventListener('pointercancel', onPointerCancel, true);
       document.addEventListener('click', onClick, true);
+      // Keep the non-passive capture touchmove listener registered while
+      // MOBILE_QUERY matches (never defer to pointerdown): Blink and WebKit
+      // decide compositor touch handling and event.cancelable before
+      // pointerdown runs, so late attachment makes touchmove non-cancelable
+      // or triggers pointercancel and aborts the left-sidebar swipe. Desktop
+      // stays at zero listeners because gestureGateMobileEffect gates on
+      // MOBILE_QUERY.
+      document.addEventListener('touchmove', onTouchMove, { capture: true, passive: false });
       document.addEventListener('visibilitychange', onVisibility);
       window.addEventListener('blur', onBlur);
       return () => {
@@ -1008,9 +998,7 @@ function createSidebarSwipeCore(opts) {
         document.removeEventListener('pointerup', onPointerUp, true);
         document.removeEventListener('pointercancel', onPointerCancel, true);
         document.removeEventListener('click', onClick, true);
-        detachTouchMove();
-        attachTouchMoveHook = null;
-        detachTouchMoveHook = null;
+        document.removeEventListener('touchmove', onTouchMove, { capture: true });
         document.removeEventListener('visibilitychange', onVisibility);
         window.removeEventListener('blur', onBlur);
         if (armRevealRaf !== 0) {
@@ -1545,5 +1533,4 @@ function installImageLightboxZoom(ctx, reconciler) {
     }
   };
 }
-
 

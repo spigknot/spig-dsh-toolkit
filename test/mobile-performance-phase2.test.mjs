@@ -337,8 +337,10 @@ describe('Mobile Phase 2 — Read->Write viewport coordinator & MutationObserver
     reconciler.deactivateReconciler();
   });
 
-  it('installSidebarSwipe keeps zero non-passive document touchmove listeners outside an active stroke', () => {
+  it('installSidebarSwipe keeps zero touchmove listeners on desktop and pre-registers non-passive touchmove on mobile before pointerdown', () => {
     const docListeners = new Map();
+    const mqListeners = new Set();
+    let mobileMatches = false;
     const addListener = (type, fn, opts) => {
       if (!docListeners.has(type)) docListeners.set(type, []);
       docListeners.get(type).push({ fn, opts });
@@ -372,7 +374,11 @@ describe('Mobile Phase 2 — Read->Write viewport coordinator & MutationObserver
     const win = {
       document: doc,
       innerWidth: 390,
-      matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
+      matchMedia: () => ({
+        get matches() { return mobileMatches; },
+        addEventListener(type, fn) { if (type === 'change') mqListeners.add(fn); },
+        removeEventListener(type, fn) { if (type === 'change') mqListeners.delete(fn); },
+      }),
       getComputedStyle: () => ({ direction: 'ltr', touchAction: 'pan-y' }),
       getSelection: () => ({ isCollapsed: true, rangeCount: 0 }),
       addEventListener() {},
@@ -402,16 +408,31 @@ describe('Mobile Phase 2 — Read->Write viewport coordinator & MutationObserver
       sb,
     );
 
-    assert.equal((docListeners.get('touchmove') ?? []).length, 0, 'must not attach non-passive touchmove while idle');
+    assert.equal((docListeners.get('touchmove') ?? []).length, 0, 'desktop must register zero touchmove listeners');
+    assert.equal((docListeners.get('pointerdown') ?? []).length, 0, 'desktop must register zero pointerdown listeners');
 
-    const onPointerDown = docListeners.get('pointerdown')[0].fn;
-    const onPointerCancel = docListeners.get('pointercancel')[0].fn;
-    onPointerDown({ pointerType: 'touch', pointerId: 7, clientX: 20, clientY: 200, timeStamp: 100, target });
-    assert.equal((docListeners.get('touchmove') ?? []).length, 1, 'touchmove attaches while stroke candidate is active');
+    mobileMatches = true;
+    for (const fn of [...mqListeners]) fn();
+    assert.equal((docListeners.get('touchmove') ?? []).length, 1, 'mobile must pre-register touchmove before pointerdown so Blink/WebKit compositor sees it at touchstart');
+    assert.equal(docListeners.get('touchmove')[0].opts.capture, true);
     assert.equal(docListeners.get('touchmove')[0].opts.passive, false);
 
+    const onPointerDown = docListeners.get('pointerdown')[0].fn;
+    const onPointerMove = docListeners.get('pointermove')[0].fn;
+    const onPointerCancel = docListeners.get('pointercancel')[0].fn;
+    const onTouchMove = docListeners.get('touchmove')[0].fn;
+    onPointerDown({ pointerType: 'touch', pointerId: 7, clientX: 20, clientY: 200, timeStamp: 100, target });
+    onPointerMove({ pointerType: 'touch', pointerId: 7, clientX: 50, clientY: 202, timeStamp: 116, target });
+    let prevented = false;
+    onTouchMove({ touches: [{ clientX: 50, clientY: 202 }], cancelable: true, preventDefault() { prevented = true; } });
+    assert.equal(prevented, true, 'locked horizontal swipe must preventDefault on touchmove');
+
     onPointerCancel({ pointerId: 7 });
-    assert.equal((docListeners.get('touchmove') ?? []).length, 0, 'touchmove must detach immediately after stroke ends');
+    assert.equal((docListeners.get('touchmove') ?? []).length, 1, 'mobile touchmove stays armed for the next touchstart');
+
+    mobileMatches = false;
+    for (const fn of [...mqListeners]) fn();
+    assert.equal((docListeners.get('touchmove') ?? []).length, 0, 'leaving MOBILE_QUERY must remove touchmove');
 
     stop();
     assert.equal((docListeners.get('touchmove') ?? []).length, 0);
@@ -468,5 +489,185 @@ describe('Mobile Phase 2 — Read->Write viewport coordinator & MutationObserver
     moCb([{ type: 'childList', target: doc.body }]);
     assert.equal(rafCount, 1);
     stop();
+  });
+
+  it('installComposerClearance re-measures post-publish geometry when VISIBLE_BAND_EVENT fires', () => {
+    const docListeners = new Map();
+    let vvHeight = 130;
+    let seatBottom = 130;
+    let tightAttr = false;
+    const header = { getBoundingClientRect: () => ({ top: 0, bottom: 70, width: 792, height: 70 }) };
+    const seat = { getBoundingClientRect: () => ({ top: seatBottom - 90, bottom: seatBottom, width: 792, height: 90 }) };
+    const frame = {
+      isConnected: true,
+      querySelector: (sel) => (sel.includes('composerSeat') ? seat : header),
+      hasAttribute: (k) => k === 'data-mobile-nav-composer-tight' && tightAttr,
+      getAttribute: (k) => (k === 'data-mobile-nav' ? 'frame' : null),
+      setAttribute: (k) => { if (k === 'data-mobile-nav-composer-tight') tightAttr = true; },
+      removeAttribute: (k) => { if (k === 'data-mobile-nav-composer-tight') tightAttr = false; },
+    };
+    const doc = {
+      querySelector: (sel) => (sel === '[data-mobile-nav="frame"]' ? frame : null),
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, new Set());
+        docListeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) { docListeners.get(type)?.delete(fn); },
+    };
+    const rafQueue = [];
+    const win = {
+      innerHeight: 500,
+      innerWidth: 792,
+      scrollY: 0,
+      matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
+      visualViewport: { get height() { return vvHeight; }, offsetTop: 0, scale: 1, addEventListener() {}, removeEventListener() {} },
+      addEventListener() {},
+      removeEventListener() {},
+      requestAnimationFrame(fn) { rafQueue.push(fn); return rafQueue.length; },
+      cancelAnimationFrame() {},
+    };
+    const sb = {
+      window: win,
+      document: doc,
+      requestAnimationFrame: win.requestAnimationFrame,
+      cancelAnimationFrame: win.cancelAnimationFrame,
+    };
+    const code = readSrc('core.js') + '\n' + readSrc('platform.js') + '\n' + readSrc('effects-composer.js') + '\n({ coord: createViewportCoordinator(), installComposerClearance })';
+    const { coord, installComposerClearance: install } = vm.runInNewContext(code, sb);
+    const stop = install({ effect: (fn) => fn() }, coord);
+
+    // Initial measure sees occluded seat (header 70 + seat 90 > band 130) -> tight = true.
+    while (rafQueue.length) rafQueue.shift()();
+    assert.equal(tightAttr, true);
+
+    // Visible band publishes and opens up so seat now fits (70 + 90 <= 320).
+    vvHeight = 320;
+    seatBottom = 320;
+    const bandListeners = docListeners.get('dsh-mobile-visible-band');
+    assert.ok(bandListeners && bandListeners.size === 1, 'must subscribe to VISIBLE_BAND_EVENT');
+    for (const fn of [...bandListeners]) fn();
+    while (rafQueue.length) rafQueue.shift()();
+    assert.equal(tightAttr, false, 'VISIBLE_BAND_EVENT must trigger post-publish clearance re-measure');
+
+    stop();
+    assert.equal(docListeners.get('dsh-mobile-visible-band')?.size ?? 0, 0, 'dispose must unsubscribe VISIBLE_BAND_EVENT');
+  });
+
+  it('createStatsLineTask re-measures on VISIBLE_BAND_EVENT and does not poison relayoutKey on read failure', () => {
+    const docListeners = new Map();
+    let failOnce = false;
+    let ringConnected = true;
+    let overlayLeft = '';
+    const reserve = {
+      isConnected: true,
+      getAttribute: (k) => (k === 'data-mobile-nav' ? 'stats-ring-reserve' : null),
+      getBoundingClientRect: () => ({ left: 200, top: 780, width: 16, height: 16 }),
+    };
+    const container = {
+      clientLeft: 0,
+      clientTop: 0,
+      getAttribute: () => null,
+      setAttribute() {},
+      style: {},
+      getBoundingClientRect: () => ({ left: 10, top: 700, width: 370, height: 100 }),
+    };
+    const trailingRow = {
+      lastElementChild: reserve,
+      querySelector: (sel) => (sel.includes('stats-ring-reserve') ? reserve : null),
+      insertBefore() {},
+    };
+    const stack = {
+      textContent: '',
+      querySelector: (sel) => (sel.includes('_trailing') ? trailingRow : null),
+    };
+    const ring = {
+      get isConnected() { return ringConnected; },
+      parentElement: container,
+      offsetParent: container,
+      style: { get left() { return overlayLeft; }, set left(v) { overlayLeft = v; }, top: '' },
+      getAttribute: (k) => (k === 'data-mobile-nav' ? 'stats-ring' : null),
+      setAttribute() {},
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 16, height: 16 }),
+    };
+    const anchor = {
+      isConnected: true,
+      getAttribute: (k) => (k === 'data-mobile-nav' ? 'stats' : null),
+      removeAttribute() {},
+      closest: (sel) => {
+        if (sel === '[data-seat-root]') return null;
+        if (sel === '[data-phase]') return {};
+        if (sel.includes('_composerStack')) return stack;
+        return null;
+      },
+      querySelector: () => null,
+      getBoundingClientRect: () => ({ left: 10, top: 780, width: 300, height: 28 }),
+    };
+    const doc = {
+      addEventListener(type, fn) {
+        if (!docListeners.has(type)) docListeners.set(type, new Set());
+        docListeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) { docListeners.get(type)?.delete(fn); },
+      querySelector: (sel) => {
+        if (sel === '[data-mobile-nav="stats"]') return anchor;
+        if (sel === '[data-mobile-nav="stats-ring-reserve"]') return reserve;
+        return null;
+      },
+      querySelectorAll: () => [],
+    };
+    const rafQueue = [];
+    const win = {
+      innerHeight: 844,
+      innerWidth: 390,
+      scrollY: 0,
+      visualViewport: { height: 844, offsetTop: 0, scale: 1, addEventListener() {}, removeEventListener() {} },
+      addEventListener() {},
+      removeEventListener() {},
+      requestAnimationFrame(fn) { rafQueue.push(fn); return rafQueue.length; },
+      cancelAnimationFrame() {},
+      getComputedStyle: () => ({ position: 'relative' }),
+    };
+    let registeredParticipant = null;
+    const coord = {
+      register(p) { registeredParticipant = p; return () => { registeredParticipant = null; }; },
+      schedule(p) { rafQueue.push(() => { try { const plan = p.read(); p.write(plan); } catch {} }); },
+    };
+    const sb = {
+      window: win,
+      document: doc,
+      getComputedStyle: win.getComputedStyle,
+      requestAnimationFrame: win.requestAnimationFrame,
+      cancelAnimationFrame: win.cancelAnimationFrame,
+      VISIBLE_BAND_EVENT: 'dsh-mobile-visible-band',
+      locateRing: () => {
+        if (failOnce) { failOnce = false; throw new Error('transient DOM failure'); }
+        return { dock: container, ring };
+      },
+    };
+    const code = readSrc('effects-compat.js') + '\ncreateStatsLineTask';
+    const createTask = vm.runInNewContext(code, sb);
+    const task = createTask(coord);
+    // Run ensure() once to register coordinator + VISIBLE_BAND_EVENT.
+    task.ensure();
+    assert.ok(registeredParticipant !== null);
+    const bandListeners = docListeners.get('dsh-mobile-visible-band');
+    assert.ok(bandListeners && bandListeners.size === 1, 'stats-line must subscribe to VISIBLE_BAND_EVENT');
+
+    // Simulate React replacing the ring and throwing transiently during readRelayout.
+    overlayLeft = '';
+    ringConnected = false;
+    failOnce = true;
+    for (const fn of [...bandListeners]) fn();
+    while (rafQueue.length) rafQueue.shift()();
+    assert.equal(overlayLeft, '');
+
+    // Trigger 2: same box key retries cleanly and writes overlay coordinates.
+    ringConnected = true;
+    for (const fn of [...bandListeners]) fn();
+    while (rafQueue.length) rafQueue.shift()();
+    assert.notEqual(overlayLeft, '', 'subsequent relayout with same key must succeed after transient read error');
+
+    task.dispose();
+    assert.equal(docListeners.get('dsh-mobile-visible-band')?.size ?? 0, 0);
   });
 });

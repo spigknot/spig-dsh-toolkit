@@ -1512,6 +1512,7 @@ function createStatsLineTask(coordinator){
     return `${Math.round(box.left)}:${Math.round(box.top)}:${Math.round(box.width)}`
   }
   let stopViewportCoordinator = null
+  let visibleBandHandler = null
   const readRelayout = ()=> {
     const anchor = document.querySelector('[data-mobile-nav="stats"]')
     if (anchor === null) return null
@@ -1523,7 +1524,6 @@ function createStatsLineTask(coordinator){
       : document.querySelector('[data-mobile-nav="stats-ring-reserve"]')
     const key = `${Math.round(rect.left)}:${Math.round(rect.top)}:${Math.round(rect.width)}:${Math.round(rect.height)}|${ringReserveBoxKey(ringReserve)}`
     if (key === relayoutKey) return null
-    relayoutKey = key
     // Pure read fast-path when overlays are already folded and positioned,
     // avoiding DOM writes during the coordinator's READ phase.
     let tps = null
@@ -1541,10 +1541,11 @@ function createStatsLineTask(coordinator){
     } else {
       ring = measureRing(anchor)
     }
-    return { tps, ring }
+    return { key, tps, ring }
   }
   const writeRelayout = (plan)=> {
     if (!plan) return
+    relayoutKey = plan.key
     if (plan.tps !== null) writeTps(plan.tps)
     if (plan.ring !== null && plan.ring.measured !== null) writeOverlay(plan.ring.measured)
   }
@@ -1588,15 +1589,24 @@ function createStatsLineTask(coordinator){
     // any DOM mutation, so the overlays need their own re-layout channel.
     if (viewportHandler === null && stopViewportCoordinator === null) {
       if (coordinator && typeof coordinator.register === 'function') {
-        stopViewportCoordinator = coordinator.register({
+        const participant = {
           events: ['resize', 'vv-resize'],
           read: readRelayout,
           write: writeRelayout,
-        })
+        }
+        stopViewportCoordinator = coordinator.register(participant)
+        if (typeof VISIBLE_BAND_EVENT === 'string') {
+          visibleBandHandler = () => { coordinator.schedule(participant) }
+          document.addEventListener(VISIBLE_BAND_EVENT, visibleBandHandler)
+        }
       } else {
         viewportHandler = relayout
         window.addEventListener('resize', relayout)
         window.visualViewport?.addEventListener('resize', relayout)
+        if (typeof VISIBLE_BAND_EVENT === 'string') {
+          visibleBandHandler = relayout
+          document.addEventListener(VISIBLE_BAND_EVENT, visibleBandHandler)
+        }
       }
     }
     // Fast path: the marked strip usually survives React rebuilds between
@@ -1750,6 +1760,12 @@ function createStatsLineTask(coordinator){
       if (stopViewportCoordinator !== null) {
         stopViewportCoordinator()
         stopViewportCoordinator = null
+      }
+      if (visibleBandHandler !== null) {
+        if (typeof VISIBLE_BAND_EVENT === 'string') {
+          document.removeEventListener(VISIBLE_BAND_EVENT, visibleBandHandler)
+        }
+        visibleBandHandler = null
       }
       if (viewportHandler !== null) {
         window.removeEventListener('resize', viewportHandler)
