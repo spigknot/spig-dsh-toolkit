@@ -958,6 +958,10 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
         if (!map.has(sessionId)) map.set(sessionId, entry);
         entry.refs += 1;
         if (entry.refs === 1) return entry.inner.start();
+        const snap = entry.inner.getSnapshot();
+        // Recover from a transient initial RPC failure when another turn mounts
+        // instead of leaving the whole session stuck on the errored snapshot.
+        if (snap.error && !snap.loading) void entry.inner.reload();
         return entry.inner.getSnapshot();
       },
       stop() {

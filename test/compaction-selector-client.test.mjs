@@ -1021,3 +1021,32 @@ test("shared notice pool isolates distinct sessions and supports StrictMode remo
   assert.equal(seenSessions[2], "sess-B");
   a1.stop(); a2.stop(); b1.stop();
 });
+
+test("shared notice pool retries when a second turn mounts after an initial RPC error", async () => {
+  const { acquireSharedNoticeSource } = loadFactory();
+  let calls = 0;
+  const connection = {
+    rpc: {
+      async call(_path, _method, payload) {
+        calls += 1;
+        if (calls === 1) throw new Error("transient network failure");
+        return { ok: true, value: { notices: [{ at: "ok-1", outcome: "primary", reasonCode: "ok", model: "p/m1", turn: 1 }], sessionId: payload.sessionId } };
+      },
+    },
+  };
+  const t1 = acquireSharedNoticeSource(connection, "sess-retry", () => undefined, []);
+  t1.start();
+  await waitForCondition(() => Boolean(t1.getSnapshot().error) && !t1.getSnapshot().loading, "initial RPC error lands");
+  assert.equal(calls, 1);
+  assert.equal(t1.getSnapshot().notices.length, 0);
+
+  // A second turn mounting must trigger recovery reload instead of staying blank forever.
+  const t2 = acquireSharedNoticeSource(connection, "sess-retry", () => undefined, []);
+  t2.start();
+  await waitForCondition(() => t1.getSnapshot().notices.length === 1 && !t1.getSnapshot().error, "second turn triggers retry and recovers both turns");
+  assert.equal(calls, 2);
+  assert.equal(t2.getSnapshot().notices[0].at, "ok-1");
+  assert.equal(t1.getSnapshot().notices[0].at, "ok-1");
+  t1.stop();
+  t2.stop();
+});
