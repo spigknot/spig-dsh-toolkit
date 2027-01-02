@@ -290,6 +290,149 @@ function cancelPendingDrawerOpen() {
  *  last resize event); effects re-measure on this instead of racing it. */
 const VISIBLE_BAND_EVENT = 'dsh-mobile-visible-band';
 
+/**
+ * Single-rAF Read->Write viewport coordinator (per apply() instance, zero
+ * module-level state). All viewport-driven effects register `{ events, read,
+ * write }` here so resize/visualViewport storms coalesce into ONE frame where
+ * every geometry read runs strictly before every DOM/style write — preventing
+ * forced synchronous layouts (read-after-write thrashing) during IME animations.
+ */
+function createViewportCoordinator() {
+  const participants = new Set();
+  const dirty = new Set();
+  let frame = 0;
+  let listening = false;
+
+  const readSnapshot = () => {
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    const innerHeight = typeof window !== 'undefined' ? window.innerHeight : 0;
+    const innerWidth = typeof window !== 'undefined' ? window.innerWidth : 0;
+    const scrollY = typeof window !== 'undefined' ? window.scrollY : 0;
+    return {
+      innerHeight,
+      innerWidth,
+      scrollY,
+      vv,
+      vvHeight: vv ? vv.height : innerHeight,
+      vvOffsetTop: vv ? vv.offsetTop : 0,
+      vvScale: vv ? vv.scale : 1,
+    };
+  };
+
+  const flush = () => {
+    frame = 0;
+    if (dirty.size === 0) return;
+    const batch = [...dirty];
+    dirty.clear();
+    const snapshot = readSnapshot();
+    // Phase 1: READ — no DOM or style writes.
+    const results = [];
+    for (const p of batch) {
+      if (!participants.has(p)) continue;
+      let data;
+      try {
+        data = typeof p.read === 'function' ? p.read(snapshot) : undefined;
+      } catch {
+        continue;
+      }
+      if (typeof p.write === 'function') results.push([p, data]);
+    }
+    // Phase 2: WRITE — no layout reads.
+    for (let i = 0; i < results.length; i++) {
+      const [p, data] = results[i];
+      if (!participants.has(p)) continue;
+      try {
+        p.write(data, snapshot);
+      } catch {
+        /* best-effort write */
+      }
+    }
+  };
+
+  const scheduleFrame = () => {
+    if (frame !== 0 || dirty.size === 0) return;
+    if (typeof requestAnimationFrame !== 'function') {
+      flush();
+      return;
+    }
+    frame = requestAnimationFrame(flush);
+  };
+
+  const scheduleEvent = (eventType) => {
+    let any = false;
+    for (const p of participants) {
+      if (!p.events || p.events.includes(eventType)) {
+        dirty.add(p);
+        any = true;
+      }
+    }
+    if (any) scheduleFrame();
+  };
+
+  const onWindowResize = () => scheduleEvent('resize');
+  const onOrientation = () => scheduleEvent('orientationchange');
+  const onVvResize = () => scheduleEvent('vv-resize');
+  const onVvScroll = () => scheduleEvent('vv-scroll');
+
+  const attachListeners = () => {
+    if (listening || typeof window === 'undefined') return;
+    listening = true;
+    window.addEventListener('resize', onWindowResize);
+    window.addEventListener('orientationchange', onOrientation);
+    if (window.visualViewport && typeof window.visualViewport.addEventListener === 'function') {
+      window.visualViewport.addEventListener('resize', onVvResize);
+      window.visualViewport.addEventListener('scroll', onVvScroll);
+    }
+  };
+
+  const detachListeners = () => {
+    if (!listening || typeof window === 'undefined') return;
+    listening = false;
+    window.removeEventListener('resize', onWindowResize);
+    window.removeEventListener('orientationchange', onOrientation);
+    if (window.visualViewport && typeof window.visualViewport.removeEventListener === 'function') {
+      window.visualViewport.removeEventListener('resize', onVvResize);
+      window.visualViewport.removeEventListener('scroll', onVvScroll);
+    }
+  };
+
+  return {
+    register(participant) {
+      participants.add(participant);
+      attachListeners();
+      let removed = false;
+      return () => {
+        if (removed) return;
+        removed = true;
+        participants.delete(participant);
+        dirty.delete(participant);
+        if (participants.size === 0) {
+          detachListeners();
+          if (frame !== 0 && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(frame);
+            frame = 0;
+          }
+        }
+      };
+    },
+    schedule(participant) {
+      if (!participants.has(participant)) return;
+      dirty.add(participant);
+      scheduleFrame();
+    },
+    flush,
+    dispose() {
+      participants.clear();
+      dirty.clear();
+      detachListeners();
+      if (frame !== 0 && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+    },
+  };
+}
+
 // ---------------------------------------------------------------------------
 // composer-anchor.ts — which element inside the composer is the "ring" readout
 // ---------------------------------------------------------------------------

@@ -730,12 +730,19 @@ function installSessionMenuDelete(ctx){
     // Re-inject whenever a menu list mounts/updates (React recreates the list
     // on every open, so the injected node must follow).
     const observer = new MutationObserver((records) => {
+      const inChatFlow = new Map()
       for (const record of records) {
         if (record.type !== 'childList') continue
         const target = record.target
         if (target === document.body) { scheduleInject(); break }
-        if (target instanceof HTMLElement
-          && (target.matches('[role="menu"]') || target.closest('[role="menu"]') !== null)) {
+        if (!(target instanceof HTMLElement)) continue
+        let insideChat = inChatFlow.get(target)
+        if (insideChat === undefined) {
+          insideChat = target.closest('[data-chat-flow]') !== null
+          inChatFlow.set(target, insideChat)
+        }
+        if (insideChat) continue
+        if (target.matches('[role="menu"]') || target.closest('[role="menu"]') !== null) {
           scheduleInject()
           break
         }
@@ -1304,7 +1311,7 @@ function tpsSlotsSettled(
   return absentNow ? absentBefore : tpsAlive && reserveAlive
 }
 
-function createStatsLineTask(){
+function createStatsLineTask(coordinator){
   // React-owned nodes must never be relocated (issue #104): on unmount React
   // calls parent.removeChild(child) against the parent it rendered the node
   // into, so a node this task moved makes that throw NotFoundError and the
@@ -1504,21 +1511,45 @@ function createStatsLineTask(){
     const box = reserve.getBoundingClientRect()
     return `${Math.round(box.left)}:${Math.round(box.top)}:${Math.round(box.width)}`
   }
-  const relayoutNow = ()=> {
+  let stopViewportCoordinator = null
+  const readRelayout = ()=> {
     const anchor = document.querySelector('[data-mobile-nav="stats"]')
-    if (anchor === null) return
+    if (anchor === null) return null
     const rect = anchor.getBoundingClientRect()
     // The resize path may run before any mark() fold, so it resolves the ring
     // reserve by query here; only the fast path is bound by the no-query rule.
-    const key = `${Math.round(rect.left)}:${Math.round(rect.top)}:${Math.round(rect.width)}:${Math.round(rect.height)}|${ringReserveBoxKey(document.querySelector('[data-mobile-nav="stats-ring-reserve"]'))}`
-    if (key === relayoutKey) return
+    const ringReserve = stillFolded(foldedRingReserve, 'stats-ring-reserve')
+      ? foldedRingReserve
+      : document.querySelector('[data-mobile-nav="stats-ring-reserve"]')
+    const key = `${Math.round(rect.left)}:${Math.round(rect.top)}:${Math.round(rect.width)}:${Math.round(rect.height)}|${ringReserveBoxKey(ringReserve)}`
+    if (key === relayoutKey) return null
     relayoutKey = key
-    // Same read-before-write ordering as mark()'s fast path.
-    const located = locateTps(anchor)
-    const tps = located === null ? null : measureTps(located)
-    const ring = measureRing(anchor)
-    if (tps !== null) writeTps(tps)
-    if (ring !== null && ring.measured !== null) writeOverlay(ring.measured)
+    // Pure read fast-path when overlays are already folded and positioned,
+    // avoiding DOM writes during the coordinator's READ phase.
+    let tps = null
+    const tpsAlive = stillFolded(foldedTps, 'stats-tps') && stillFolded(foldedTpsReserve, 'stats-tps-reserve')
+    if (tpsAlive && foldedTps !== null && foldedTpsReserve !== null && foldedTpsReserve.textContent === (foldedTps.textContent ?? '')) {
+      tps = measureTps({ el: foldedTps, reserve: foldedTpsReserve, live: foldedTps.textContent ?? '' })
+    } else {
+      const tpsStack = anchor.closest('[class*="_composerStack"]')
+      const located = resolveTpsForKey(null, '', () => tpsStack?.textContent ?? '', () => locateTps(anchor))
+      if (located !== null) tps = measureTps(located)
+    }
+    let ring = null
+    if (stillFolded(foldedRing, 'stats-ring') && ringReserve !== null && ringReserve.isConnected) {
+      ring = { ring: foldedRing, reserve: ringReserve, measured: measureOverlay(foldedRing, ringReserve) }
+    } else {
+      ring = measureRing(anchor)
+    }
+    return { tps, ring }
+  }
+  const writeRelayout = (plan)=> {
+    if (!plan) return
+    if (plan.tps !== null) writeTps(plan.tps)
+    if (plan.ring !== null && plan.ring.measured !== null) writeOverlay(plan.ring.measured)
+  }
+  const relayoutNow = ()=> {
+    writeRelayout(readRelayout())
   }
   const relayout = ()=> {
     if (relayoutRaf !== 0) return
@@ -1555,10 +1586,18 @@ function createStatsLineTask(){
   const mark = ()=> {
     // Keyboard open/close and viewport rotations relayout the composer without
     // any DOM mutation, so the overlays need their own re-layout channel.
-    if (viewportHandler === null) {
-      viewportHandler = relayout
-      window.addEventListener('resize', relayout)
-      window.visualViewport?.addEventListener('resize', relayout)
+    if (viewportHandler === null && stopViewportCoordinator === null) {
+      if (coordinator && typeof coordinator.register === 'function') {
+        stopViewportCoordinator = coordinator.register({
+          events: ['resize', 'vv-resize'],
+          read: readRelayout,
+          write: writeRelayout,
+        })
+      } else {
+        viewportHandler = relayout
+        window.addEventListener('resize', relayout)
+        window.visualViewport?.addEventListener('resize', relayout)
+      }
     }
     // Fast path: the marked strip usually survives React rebuilds between
     // tokens; re-verifying the anchor is O(1) while the full-tree hunt below
@@ -1708,6 +1747,10 @@ function createStatsLineTask(){
         relayoutRaf = 0
       }
       relayoutKey = ''
+      if (stopViewportCoordinator !== null) {
+        stopViewportCoordinator()
+        stopViewportCoordinator = null
+      }
       if (viewportHandler !== null) {
         window.removeEventListener('resize', viewportHandler)
         window.visualViewport?.removeEventListener('resize', viewportHandler)
@@ -1954,9 +1997,16 @@ function installInstalledListRows(ctx){
       // 空批次（或测试夹具不传参数）一律按「需要跑」处理 —— 只有**明确整批都在正文内**
       // 时才跳过排程。生产环境里 MutationObserver 必然带 records，这里只为稳妥。
       let relevant = records.length === 0
+      const inChatFlow = new Map()
       for (const record of records) {
         const target = record.target instanceof Element ? record.target : record.target.parentElement
-        if (target?.closest('[data-chat-flow]') == null) { relevant = true; break }
+        if (target == null) { relevant = true; break }
+        let inside = inChatFlow.get(target)
+        if (inside === undefined) {
+          inside = target.closest('[data-chat-flow]') != null
+          inChatFlow.set(target, inside)
+        }
+        if (!inside) { relevant = true; break }
       }
       if (relevant && mq.matches) scheduler.schedule(() => { if (mq.matches) apply() })
     })
@@ -1989,9 +2039,9 @@ innerCleanup = () => {
 // ---------------------------------------------------------------------------
 
 /** Register the stats-line task ('*', 'characterData' scopes) on 'reconciler'. */
-function installStatsLine(ctx, reconciler) {
+function installStatsLine(ctx, reconciler, coordinator) {
   if (!reconciler || typeof reconciler.register !== 'function') return function () {};
-  const unregister = reconciler.register(createStatsLineTask());
+  const unregister = reconciler.register(createStatsLineTask(coordinator));
   let done = false;
   return function () {
     if (done) return;

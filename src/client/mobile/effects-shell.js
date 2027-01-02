@@ -295,7 +295,7 @@ function preserveViewportMeta() {
  *  stops moving (plus the first step-change), dispatching
  *  VISIBLE_BAND_EVENT on publish. Returns a disposer removing every
  *  listener, pending frame and custom property. */
-function syncStableViewportHeight() {
+function syncStableViewportHeight(coordinator) {
   const root = document.documentElement;
   let stableVh = 0;
   let stableWidth = 0;
@@ -304,74 +304,117 @@ function syncStableViewportHeight() {
   let pendingVisibleFrames = 0;
   let pendingVisibleFrame = 0;
   let publishedFrame = null;
-  const resolveFrame = () => {
-    const frame = typeof getFrame === 'function'
+  const findCurrentFrame = () =>
+    typeof getFrame === 'function'
       ? getFrame()
       : document.querySelector('[data-mobile-nav="frame"]');
-    if (frame !== publishedFrame) {
-      // The frame was replaced or detached: do not leave an orphaned inline
-      // height on the old consumer.
-      if (publishedFrame !== null) publishedFrame.style.removeProperty(VISIBLE_BAND_VAR);
-      publishedFrame = frame;
-    }
-    return frame;
-  };
-  const publishVisible = (value) => {
-    root.style.setProperty(VISIBLE_BAND_VAR, value);
-    const frame = resolveFrame();
-    if (frame !== null) frame.style.setProperty(VISIBLE_BAND_VAR, value);
-    document.dispatchEvent(new CustomEvent(VISIBLE_BAND_EVENT));
-  };
-  const syncStableViewport = () => {
-    const height = window.innerHeight;
-    const width = window.innerWidth;
-    const visible = window.visualViewport;
-    const available = Math.max(1, Math.min(height, visible ? visible.height : height));
+  const readStep = (snap) => {
+    const height = snap ? snap.innerHeight : window.innerHeight;
+    const width = snap ? snap.innerWidth : window.innerWidth;
+    const vvHeight = snap ? snap.vvHeight : (window.visualViewport ? window.visualViewport.height : height);
+    const vvOffsetTop = snap ? snap.vvOffsetTop : (window.visualViewport ? window.visualViewport.offsetTop : 0);
+    const available = Math.max(1, Math.min(height, vvHeight));
     const visibleValue = available + 'px';
-    const topValue = (visible ? visible.offsetTop : 0) + 'px';
+    const topValue = vvOffsetTop + 'px';
     const atRest = pendingVisibleFrames >= 2;
     pendingVisibleFrames = visibleValue === pendingVisible ? pendingVisibleFrames + 1 : 0;
     pendingVisible = visibleValue;
-    const frame = resolveFrame();
-    if ((atRest || pendingVisibleFrames >= 2) &&
-        (root.style.getPropertyValue(VISIBLE_BAND_VAR) !== visibleValue ||
-         (frame !== null && frame.style.getPropertyValue(VISIBLE_BAND_VAR) !== visibleValue))) {
-      publishVisible(visibleValue);
-    }
-    if (pendingVisibleFrames < 2 && pendingVisibleFrame === 0) {
-      pendingVisibleFrame = requestAnimationFrame(() => {
-        pendingVisibleFrame = 0;
-        syncStableViewport();
-      });
-    }
-    if (root.style.getPropertyValue('--dsha-mobile-viewport-top') !== topValue) {
-      root.style.setProperty('--dsha-mobile-viewport-top', topValue);
-    }
+    const frame = findCurrentFrame();
+    const staleFrame = frame !== publishedFrame ? publishedFrame : null;
+    const shouldPublish = (atRest || pendingVisibleFrames >= 2) &&
+      (root.style.getPropertyValue(VISIBLE_BAND_VAR) !== visibleValue ||
+       (frame !== null && frame.style.getPropertyValue(VISIBLE_BAND_VAR) !== visibleValue));
+    const shouldUpdateTop = root.style.getPropertyValue('--dsha-mobile-viewport-top') !== topValue;
+    let nextStable = null;
     if (stableVh === 0 || height > stableVh || width !== stableWidth) {
       stableVh = height;
       stableWidth = width;
       const next = height + 'px';
       if (next !== stableValue) {
         stableValue = next;
-        root.style.setProperty(STABLE_VIEWPORT_VAR, next);
+        nextStable = next;
       }
     }
+    return {
+      frame,
+      staleFrame,
+      visibleValue,
+      shouldPublish,
+      topValue,
+      shouldUpdateTop,
+      nextStable,
+      needsSettle: pendingVisibleFrames < 2,
+    };
   };
-  syncStableViewport();
-  window.addEventListener('resize', syncStableViewport);
-  if (window.visualViewport) {
-    window.visualViewport.addEventListener('resize', syncStableViewport);
-    window.visualViewport.addEventListener('scroll', syncStableViewport);
+  let participant = null;
+  const scheduleNext = () => {
+    if (coordinator && participant) {
+      coordinator.schedule(participant);
+      return;
+    }
+    if (pendingVisibleFrame === 0) {
+      pendingVisibleFrame = requestAnimationFrame(() => {
+        pendingVisibleFrame = 0;
+        writeStep(readStep(null));
+      });
+    }
+  };
+  const writeStep = (plan) => {
+    if (!plan) return;
+    if (plan.staleFrame !== null) {
+      plan.staleFrame.style.removeProperty(VISIBLE_BAND_VAR);
+    }
+    publishedFrame = plan.frame;
+    if (plan.shouldPublish) {
+      root.style.setProperty(VISIBLE_BAND_VAR, plan.visibleValue);
+      if (plan.frame !== null) plan.frame.style.setProperty(VISIBLE_BAND_VAR, plan.visibleValue);
+      document.dispatchEvent(new CustomEvent(VISIBLE_BAND_EVENT));
+    }
+    if (plan.shouldUpdateTop) {
+      root.style.setProperty('--dsha-mobile-viewport-top', plan.topValue);
+    }
+    if (plan.nextStable !== null) {
+      root.style.setProperty(STABLE_VIEWPORT_VAR, plan.nextStable);
+    }
+    if (plan.needsSettle) {
+      scheduleNext();
+    }
+  };
+  let stopCoordinator = null;
+  if (coordinator && typeof coordinator.register === 'function') {
+    participant = {
+      events: ['resize', 'vv-resize', 'vv-scroll'],
+      read: readStep,
+      write: writeStep,
+    };
+    stopCoordinator = coordinator.register(participant);
+    writeStep(readStep(null));
+  } else {
+    const onViewportEvent = () => { scheduleNext(); };
+    writeStep(readStep(null));
+    window.addEventListener('resize', onViewportEvent);
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', onViewportEvent);
+      window.visualViewport.addEventListener('scroll', onViewportEvent);
+    }
+    stopCoordinator = () => {
+      window.removeEventListener('resize', onViewportEvent);
+      if (window.visualViewport) {
+        window.visualViewport.removeEventListener('resize', onViewportEvent);
+        window.visualViewport.removeEventListener('scroll', onViewportEvent);
+      }
+    };
   }
   return () => {
-    window.removeEventListener('resize', syncStableViewport);
-    if (window.visualViewport) {
-      window.visualViewport.removeEventListener('resize', syncStableViewport);
-      window.visualViewport.removeEventListener('scroll', syncStableViewport);
-    }
+    if (stopCoordinator) stopCoordinator();
+    stopCoordinator = null;
+    participant = null;
     if (pendingVisibleFrame !== 0) cancelAnimationFrame(pendingVisibleFrame);
     pendingVisibleFrame = 0;
-    resolveFrame();
+    const current = findCurrentFrame();
+    if (current !== null && current !== publishedFrame) {
+      current.style.removeProperty(VISIBLE_BAND_VAR);
+    }
     root.style.removeProperty(VISIBLE_BAND_VAR);
     if (publishedFrame !== null) publishedFrame.style.removeProperty(VISIBLE_BAND_VAR);
     publishedFrame = null;
@@ -399,7 +442,7 @@ function applyIosMarker(isIosWebKit) {
  * @param {object} [ctx] client context (only for completeness; gating is by media query)
  * @returns {Function} disposer
  */
-function installViewportMeta(ctx) {
+function installViewportMeta(ctx, coordinator) {
   return shellGateMobileEffect(() => {
     if (typeof document === 'undefined') return undefined;
     const cssSupports =
@@ -408,7 +451,7 @@ function installViewportMeta(ctx) {
         : null;
     const stopViewportMeta = preserveViewportMeta();
     const stopIosMarker = applyIosMarker(detectIosWebKit(navigator, cssSupports));
-    const stopStableViewport = syncStableViewportHeight();
+    const stopStableViewport = syncStableViewportHeight(coordinator);
     return () => {
       stopStableViewport();
       stopViewportMeta();
@@ -576,6 +619,19 @@ function createMobileReconciler(ctx) {
       const keys = new Set();
       const inChatFlow = new Map();
       for (const record of records) {
+        // Only aionui explorer/preview columns subscribe to inline `style`
+        // mutations (preview-close-sync, sheet-rise-replay). Filtering out
+        // every other element's style writes (e.g. <html>/frame CSS vars,
+        // stats overlays, host animations) prevents self-reentrancy storms.
+        if (record.type === 'attributes' && record.attributeName === 'style') {
+          const el = record.target;
+          if (!(el instanceof Element) ||
+              (!el.hasAttribute('data-aionui-preview-col') && !el.hasAttribute('data-aionui-explorer-col'))) {
+            continue;
+          }
+          keys.add('style');
+          continue;
+        }
         const target = record.target instanceof Element ? record.target : record.target.parentElement;
         if (target === null || target === undefined) continue;
         let inside = inChatFlow.get(target);
@@ -829,14 +885,31 @@ function installPhoneChrome(ctx, reconciler) {
     const prevContent = ownedMeta ? null : themeMeta.getAttribute('content');
     if (ownedMeta) themeMeta.name = 'theme-color';
     const bodyBg = () => getComputedStyle(document.body).backgroundColor;
-    themeMeta.content = bodyBg();
+    const syncThemeColor = () => {
+      const next = bodyBg();
+      if (themeMeta.content !== next) themeMeta.content = next;
+    };
+    syncThemeColor();
     if (ownedMeta && themeMeta.parentElement === null) document.head.appendChild(themeMeta);
+    let themeRaf = 0;
     const observer = new MutationObserver(() => {
-      themeMeta.content = bodyBg();
+      if (themeRaf !== 0) return;
+      if (typeof requestAnimationFrame === 'function') {
+        themeRaf = requestAnimationFrame(() => {
+          themeRaf = 0;
+          syncThemeColor();
+        });
+      } else {
+        syncThemeColor();
+      }
     });
     observer.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme', 'data-ds-theme-source', 'style'] });
     return () => {
       observer.disconnect();
+      if (themeRaf !== 0 && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(themeRaf);
+        themeRaf = 0;
+      }
       if (ownedMeta) {
         themeMeta.remove();
       } else if (prevContent === null) {

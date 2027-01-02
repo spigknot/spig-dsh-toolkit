@@ -78,6 +78,7 @@ const MOBILE_STYLE_LAYOUT = `
   [data-mobile-nav="frame"][data-sidebar-collapsed] > [class*="_sidebarCol"] {
     width: min(88vw, 280px) !important;
     transform: translateX(-110%) !important;
+    content-visibility: auto;
   }
 
   [data-mobile-nav="frame"]:not([data-sidebar-collapsed]) > [class*="_sidebarCol"] {
@@ -459,38 +460,8 @@ const MOBILE_STYLE_LAYOUT = `
     margin-right: auto !important;
   }
 
-  @media (max-height: 700px) {
-    [data-seat-model-menu]:not([data-composer-menu]) {
-      max-height: min(220px, calc(50vh - 110px)) !important;
-    }
-  }
-
-  @media (orientation: portrait) and (max-height: 505px) {
-    [data-phase] [class*="_card"]:has(textarea, [data-composer-input]) [class*="_row"]:has([class*="_trailing"]) > [class*="_trailing"] [data-seat-root] > [data-seat-panel] {
-      max-height: calc(50dvh - 45px) !important;
-      overflow-y: auto !important;
-      overscroll-behavior: contain !important;
-    }
-    [data-phase] [class*="_card"]:has(textarea, [data-composer-input]) [class*="_row"]:has([class*="_trailing"]) > [class*="_trailing"] [data-seat-root] > [data-seat-panel]:has(> [data-composer-menu]) {
-      overflow: visible !important;
-    }
-    [data-phase] [class*="_card"]:has(textarea, [data-composer-input]) [class*="_row"]:has([class*="_trailing"]) > [class*="_trailing"] [data-seat-root] > [data-seat-panel] > * {
-      flex: 0 0 auto !important;
-    }
-  }
-
-  @media (orientation: landscape) {
-    [data-phase] [class*="_card"]:has(textarea, [data-composer-input]) [class*="_row"]:has([class*="_trailing"]) > [class*="_trailing"] [data-seat-root] > [data-seat-panel] {
-      position: fixed !important;
-      left: 16px !important;
-      right: 16px !important;
-      bottom: 12px !important;
-      top: auto !important;
-      transform: none !important;
-      margin: 0 auto !important;
-      max-width: min(100%, 420px) !important;
-    }
-  }
+  /* Height/orientation @media blocks extracted to MOBILE_STYLE_VIEWPORT_MEDIA so
+     keyboard viewport resizes never invalidate the main 190 KB stylesheet RuleSet. */
 
   [data-composer-card] [data-mobile-nav="file-upload"] {
     flex: 0 0 auto !important;
@@ -1040,15 +1011,6 @@ const MOBILE_STYLE_LAYOUT = `
     }
   }
 
-  @media (max-height: 480px) and (orientation: landscape) {
-    [data-mobile-nav="frame"] [data-phase] header:has([class*="_headerLeading"]):has(> *) {
-      grid-template-rows: minmax(36px, auto) minmax(24px, auto) !important;
-    }
-    [data-mobile-nav="frame"] [data-phase] header:has([class*="_headerLeading"]) [role="tab"] {
-      min-height: 24px !important;
-    }
-  }
-
   @media (max-width: 359px) {
     [data-mobile-nav="frame"] [data-phase] header:has([class*="_headerLeading"]):has([class*="_crumbs"] [class*="_root"]):has([class*="_headerActions"] [class*="_root"]) [class*="_label"]:has(> svg) {
       display: none !important;
@@ -1057,12 +1019,6 @@ const MOBILE_STYLE_LAYOUT = `
 
   [data-mobile-nav="frame"][data-mobile-nav-composer-tight] [class*="_composerSeat"] {
     z-index: 31 !important;
-  }
-
-  @media (orientation: landscape) {
-    [data-mobile-nav="frame"][data-mobile-nav-composer-tight] [class*="_composerSeat"] [data-composer-dock] [data-mobile-nav="stats"] {
-      display: none !important;
-    }
   }
 
   [data-mobile-nav="frame"] [data-phase] [data-mobile-nav="stats"] {
@@ -1366,9 +1322,14 @@ const MOBILE_STYLE_LAYOUT = `
     to { opacity: .72; transform: translateX(100%); }
   }
 
-  [data-mobile-nav="frame"] [class*="scrollBody"] [class*="_scroll"]:not([class*="scrollBody"]) > :not([data-chat-flow-kind="turn-tail"]):not(:has([aria-expanded="true"], [role="menu"], [role="dialog"])) {
+  [data-mobile-nav="frame"] [data-chat-flow]:not([data-step-process-content]) > [data-slot="conversation.chat.flow"] > [data-chat-flow-key]:not([hidden]):not(:focus-within),
+  [data-mobile-nav="frame"] [data-chat-flow]:not([data-step-process-content]) > [data-chat-flow-key]:not([hidden]):not(:focus-within) {
     content-visibility: auto;
-    contain-intrinsic-size: auto 320px;
+    contain-intrinsic-size: auto 120px;
+  }
+  [data-mobile-nav="frame"] [data-chat-flow]:not([data-step-process-content]) > [data-slot="conversation.chat.flow"] > [data-chat-flow-key][data-chat-flow-kind="turn-tail"]:not([hidden]):not(:focus-within),
+  [data-mobile-nav="frame"] [data-chat-flow]:not([data-step-process-content]) > [data-chat-flow-key][data-chat-flow-kind="turn-tail"]:not([hidden]):not(:focus-within) {
+    contain-intrinsic-size: auto 36px;
   }
 
   [data-mobile-nav="frame"] [class*="_textDocument"] [class*="_line"] {
@@ -1861,6 +1822,61 @@ const MOBILE_STYLE_LAYOUT = `
     [data-phase] [class*="_card"]:has(textarea, [data-composer-input]) [class*="_row"]:has([class*="_trailing"]) > [class*="_trailing"] > [class*="_root"] > [class*="_trigger"],
     [data-mobile-nav="frame"] [data-phase] [data-composer-card] [data-mobile-nav="file-upload"] {
       color: var(--dsw-alias-label-secondary) !important;
+    }
+  }
+}
+`;
+
+/* Dedicated tiny stylesheet (~1.6 KB) for height/orientation @media queries.
+   Keeping these 5 blocks out of MOBILE_STYLE_LAYOUT prevents Blink from
+   rebuilding the 190 KB / 300+ :has() RuleSet on every keyboard height step. */
+const MOBILE_STYLE_VIEWPORT_MEDIA = `
+@media (max-width: 1023px) and (pointer: coarse) {
+  @media (max-height: 700px) {
+    [data-seat-model-menu]:not([data-composer-menu]) {
+      max-height: min(220px, calc(50vh - 110px)) !important;
+    }
+  }
+
+  @media (orientation: portrait) and (max-height: 505px) {
+    [data-phase] [class*="_card"]:has(textarea, [data-composer-input]) [class*="_row"]:has([class*="_trailing"]) > [class*="_trailing"] [data-seat-root] > [data-seat-panel] {
+      max-height: calc(50dvh - 45px) !important;
+      overflow-y: auto !important;
+      overscroll-behavior: contain !important;
+    }
+    [data-phase] [class*="_card"]:has(textarea, [data-composer-input]) [class*="_row"]:has([class*="_trailing"]) > [class*="_trailing"] [data-seat-root] > [data-seat-panel]:has(> [data-composer-menu]) {
+      overflow: visible !important;
+    }
+    [data-phase] [class*="_card"]:has(textarea, [data-composer-input]) [class*="_row"]:has([class*="_trailing"]) > [class*="_trailing"] [data-seat-root] > [data-seat-panel] > * {
+      flex: 0 0 auto !important;
+    }
+  }
+
+  @media (orientation: landscape) {
+    [data-phase] [class*="_card"]:has(textarea, [data-composer-input]) [class*="_row"]:has([class*="_trailing"]) > [class*="_trailing"] [data-seat-root] > [data-seat-panel] {
+      position: fixed !important;
+      left: 16px !important;
+      right: 16px !important;
+      bottom: 12px !important;
+      top: auto !important;
+      transform: none !important;
+      margin: 0 auto !important;
+      max-width: min(100%, 420px) !important;
+    }
+  }
+
+  @media (max-height: 480px) and (orientation: landscape) {
+    [data-mobile-nav="frame"] [data-phase] header:has([class*="_headerLeading"]):has(> *) {
+      grid-template-rows: minmax(36px, auto) minmax(24px, auto) !important;
+    }
+    [data-mobile-nav="frame"] [data-phase] header:has([class*="_headerLeading"]) [role="tab"] {
+      min-height: 24px !important;
+    }
+  }
+
+  @media (orientation: landscape) {
+    [data-mobile-nav="frame"][data-mobile-nav-composer-tight] [class*="_composerSeat"] [data-composer-dock] [data-mobile-nav="stats"] {
+      display: none !important;
     }
   }
 }

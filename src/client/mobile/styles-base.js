@@ -574,6 +574,33 @@ html [data-mobile-nav="frame"][data-mobile-nav-dim="1"]::after {
     transform: none;
   }
 }
+`;
+
+/* Lightweight always-on stylesheet (~6 KB, zero :has(), zero max-height/orientation
+   @media rules) so Desktop stays completely free of the 190 KB mobile stylesheet while
+   hiding mobile-only controls and keeping the composer file-upload + host file picker
+   styled across every viewport. */
+const MOBILE_STYLE_DESKTOP_GUARD = `
+@media (min-width: 1024px), (pointer: fine), (pointer: none) {
+  [data-mobile-nav="toggle"],
+  [data-mobile-nav="files"],
+  [data-mobile-nav="fab"],
+  [data-mobile-nav="hit"],
+  [data-mobile-nav="session-log"],
+  [data-mobile-nav="session-log-wrap"],
+  [data-mobile-nav="preview-full-toggle"],
+  [data-mobile-nav="question-expand"] {
+    display: none !important;
+  }
+}
+@media (pointer: fine), (pointer: none) {
+  [data-mobile-nav="session-delete"],
+  [data-mobile-nav="delete-dialog-backdrop"],
+  [data-mobile-nav="delete-dialog"],
+  [data-mobile-nav="delete-warning"] {
+    display: none !important;
+  }
+}
 [data-mobile-nav="file-upload"] {
   user-select: none;
   -webkit-user-select: none;

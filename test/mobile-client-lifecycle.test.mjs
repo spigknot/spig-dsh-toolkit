@@ -247,8 +247,9 @@ describe('Mobile client — toolkit-client lifecycle & coexistence', () => {
       { id: 'general-configs', enabled: true, active: true },
     ];
     await controller.refresh();
+    // Desktop (matchMedia.matches === false) mounts only the lightweight desktop guard, never the 190 KB mobile.css.
     assert.deepEqual(dom.styles.filter(s => s.dataset.plugin === 'spig-dsh-toolkit-mobile').map(s => s.dataset.pluginCss),
-      ['spig-dsh-toolkit/mobile-properties.css', 'spig-dsh-toolkit/mobile.css']);
+      ['spig-dsh-toolkit/mobile-desktop-guard.css']);
     assert.equal(registeredLocales.has('spigToolkit.mobile'), true);
     assert.equal(registeredLocales.has('settings.spigMobile'), true);
     assert.deepEqual(Object.keys(registeredLocales.get('spigToolkit.mobile')), ['en']);
@@ -277,7 +278,7 @@ describe('Mobile client — toolkit-client lifecycle & coexistence', () => {
     ];
     await controller.refresh();
     assert.deepEqual(dom.styles.filter(s => s.dataset.plugin === 'spig-dsh-toolkit-mobile').map(s => s.dataset.pluginCss),
-      ['spig-dsh-toolkit/mobile-properties.css', 'spig-dsh-toolkit/mobile.css']);
+      ['spig-dsh-toolkit/mobile-desktop-guard.css']);
     assert.equal(registeredLocales.has('spigToolkit.mobile'), true);
 
     // 5. Turn Mobile OFF again (2nd time)

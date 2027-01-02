@@ -692,7 +692,7 @@ const COMPOSER_CLEARANCE_SEAT_SELECTOR = '[class*="_composerSeat"]'
  *  prefix-anchored rule silently stopped matching. */
 const COMPOSER_CLEARANCE_HEADER_SELECTOR = 'header:has([class*="_headerLeading"])'
 
-function installComposerClearance(ctx){
+function installComposerClearance(ctx, coordinator){
   let innerCleanup = null;
   let disposed = false;
   const stopGate = installMobileEffect(ctx, 'dsh-web-mobile: composer clearance', () => {
@@ -713,52 +713,82 @@ function installComposerClearance(ctx){
       getFrame()?.removeAttribute(COMPOSER_CLEARANCE_TIGHT_MARKER)
     }
 
-    const measure = ()=> {
-      frame = 0
+    // Phase 1 (READ only — zero DOM writes).
+    const readClearance = (snap)=> {
       const host = getFrame()
-      if (host === null) {
-        clear()
-        return
-      }
+      if (host === null) return { clear: true, host: null, nextTight: false }
       const seat = host.querySelector(COMPOSER_CLEARANCE_SEAT_SELECTOR)
       const header = host.querySelector(COMPOSER_CLEARANCE_HEADER_SELECTOR)
       const rect = seat?.getBoundingClientRect() ?? null
       // Not laid out: hero phase, panel takeover (the host hides the seat), or
       // a host that has not mounted the composer yet. Nothing to clear up.
       if (seat === null || header === null || rect === null || rect.width === 0 || rect.height === 0) {
-        clear()
-        return
+        return { clear: true, host, nextTight: false }
       }
       if (!tight) fullHeight = rect.height
-      const viewport = window.visualViewport
+      const innerH = snap ? snap.innerHeight : window.innerHeight
+      const vvH = snap ? snap.vvHeight : (window.visualViewport?.height ?? innerH)
+      const offsetTop = snap ? snap.vvOffsetTop : (window.visualViewport?.offsetTop ?? 0)
+      const scrollY = snap ? snap.scrollY : window.scrollY
       const occluded = composerOccludedPx({
-        visibleHeight: Math.min(window.innerHeight, viewport?.height ?? window.innerHeight),
+        visibleHeight: Math.min(innerH, vvH),
         headerBottom: header.getBoundingClientRect().bottom,
         seatHeight: fullHeight > 0 ? fullHeight : rect.height,
         seatBottom: rect.bottom,
-        scrollY: window.scrollY,
-        offsetTop: viewport?.offsetTop ?? 0,
+        scrollY,
+        offsetTop,
       })
-      tight = nextComposerTight(tight, occluded)
+      return { clear: false, host, nextTight: nextComposerTight(tight, occluded) }
+    }
+
+    // Phase 2 (WRITE only — zero layout reads).
+    const writeClearance = (plan)=> {
+      if (!plan || plan.clear) {
+        clear()
+        return
+      }
+      tight = plan.nextTight
       if (tight) {
-        if (!host.hasAttribute(COMPOSER_CLEARANCE_TIGHT_MARKER)) host.setAttribute(COMPOSER_CLEARANCE_TIGHT_MARKER, '')
-      } else if (host.hasAttribute(COMPOSER_CLEARANCE_TIGHT_MARKER)) {
-        host.removeAttribute(COMPOSER_CLEARANCE_TIGHT_MARKER)
+        if (!plan.host.hasAttribute(COMPOSER_CLEARANCE_TIGHT_MARKER)) plan.host.setAttribute(COMPOSER_CLEARANCE_TIGHT_MARKER, '')
+      } else if (plan.host.hasAttribute(COMPOSER_CLEARANCE_TIGHT_MARKER)) {
+        plan.host.removeAttribute(COMPOSER_CLEARANCE_TIGHT_MARKER)
       }
     }
 
-    const schedule = ()=> {
-      if (frame === 0) frame = requestAnimationFrame(measure)
+    let stopCoordinator = null
+    let schedule
+    if (coordinator && typeof coordinator.register === 'function') {
+      const participant = {
+        events: ['resize', 'orientationchange', 'vv-resize', 'vv-scroll'],
+        read: readClearance,
+        write: writeClearance,
+      }
+      stopCoordinator = coordinator.register(participant)
+      schedule = () => { coordinator.schedule(participant) }
+    } else {
+      schedule = () => {
+        if (frame === 0) {
+          frame = requestAnimationFrame(() => {
+            frame = 0
+            writeClearance(readClearance(null))
+          })
+        }
+      }
+      // The IME animation, the rotation and the keyboard-less restore all arrive
+      // as resize storms; one measurement per frame is enough and keeps the
+      // whole effect off the streaming path. `orientationchange` is kept for the
+      // WebView sequences that fire it before the final resize.
+      window.addEventListener('resize', schedule)
+      window.addEventListener('orientationchange', schedule)
+      window.visualViewport?.addEventListener('resize', schedule)
+      window.visualViewport?.addEventListener('scroll', schedule)
+      stopCoordinator = () => {
+        window.removeEventListener('resize', schedule)
+        window.removeEventListener('orientationchange', schedule)
+        window.visualViewport?.removeEventListener('resize', schedule)
+        window.visualViewport?.removeEventListener('scroll', schedule)
+      }
     }
-
-    // The IME animation, the rotation and the keyboard-less restore all arrive
-    // as resize storms; one measurement per frame is enough and keeps the
-    // whole effect off the streaming path. `orientationchange` is kept for the
-    // WebView sequences that fire it before the final resize.
-    window.addEventListener('resize', schedule)
-    window.addEventListener('orientationchange', schedule)
-    window.visualViewport?.addEventListener('resize', schedule)
-    window.visualViewport?.addEventListener('scroll', schedule)
     // A composer that mounts under an already-shrunk band (session switch with
     // the keyboard up) sees no resize at all; its own autofocus is the signal.
     document.addEventListener('focusin', schedule, true)
@@ -766,10 +796,8 @@ function installComposerClearance(ctx){
     schedule()
 
 innerCleanup = () => {
-      window.removeEventListener('resize', schedule)
-      window.removeEventListener('orientationchange', schedule)
-      window.visualViewport?.removeEventListener('resize', schedule)
-      window.visualViewport?.removeEventListener('scroll', schedule)
+      if (stopCoordinator) stopCoordinator()
+      stopCoordinator = null
       document.removeEventListener('focusin', schedule, true)
       document.removeEventListener('focusout', schedule, true)
       if (frame !== 0) {
@@ -2460,7 +2488,7 @@ const questionReadVarPx = (name)=> {
  *
  * @param ctx - client root context: locale dictionary for the button labels.
  */
-function installQuestionFullscreen(ctx, reconciler){
+function installQuestionFullscreen(ctx, reconciler, coordinator){
   let innerCleanup = null;
   let disposed = false;
   const t = composerMakeTranslator(MOBILE_EN_LOCALE)
@@ -2546,27 +2574,27 @@ function installQuestionFullscreen(ctx, reconciler){
      *  instead of resizing the layout viewport leaves the body box below the
      *  band the user can see, so "inside bodyBottom" is not "on screen". On
      *  `adjustResize` engines `offsetTop` is 0 and the intersection is a no-op. */
-    const keepAnswerVisible = ()=> {
+    const readKeepAnswer = (snap)=> {
       // Read the focus owner first and only then walk up: on the keyboard's
       // resize storm this runs once per frame, and probing for the card with two
       // document queries would pay that cost even when no answer field is
       // focused (i.e. every keyboard episode that is not about this card).
       const active = document.activeElement
-      if (!(active instanceof HTMLElement) || !active.matches(QUESTION_ANSWER_FIELD_SELECTOR)) return
+      if (!(active instanceof HTMLElement) || !active.matches(QUESTION_ANSWER_FIELD_SELECTOR)) return null
       // 2026-11-03：手机档滚动区从 body 换成了整张卡（layout.css.ts question-card-single-scroll），
       // 所以滚卡片；卡片不滚（老样式 / 最小化）时仍退回 body。底部钉住的按钮行要从
       // 可视底边里扣掉，否则回答框会停在按钮后面。
       const cardEl = active.closest('[class*="Mbwy4a_card"]')
       const bodyEl = active.closest(QUESTION_CARD_BODY_SELECTOR)
       const body = cardEl !== null && cardEl.scrollHeight > cardEl.clientHeight + 1 ? cardEl : bodyEl
-      if (body === null) return
+      if (body === null) return null
       const pinned = body === cardEl ? cardEl.querySelector(':scope > [class*="Mbwy4a_footer"]') : null
       const field = active
       const fieldRect = field.getBoundingClientRect()
       const box = body.getBoundingClientRect()
       const pinnedTop = pinned?.getBoundingClientRect().top ?? Number.NaN
       const bodyRect = { top: box.top, bottom: Number.isFinite(pinnedTop) ? Math.min(box.bottom, pinnedTop) : box.bottom }
-      const visual = window.visualViewport
+      const visual = snap ? snap.vv : window.visualViewport
       const visibleTop = visual?.offsetTop ?? Number.NaN
       const visibleBottom = visual === null || visual === undefined ? Number.NaN : visual.offsetTop + visual.height
       const next = answerFieldScrollTop({
@@ -2580,19 +2608,18 @@ function installQuestionFullscreen(ctx, reconciler){
         visibleTop,
         visibleBottom,
       })
-      if (Math.abs(next - body.scrollTop) >= 1) body.scrollTop = next
+      if (Math.abs(next - body.scrollTop) < 1) return null
+      return { body, next }
     }
 
-    /** Measure the band, publish the reserve and the marker. One rAF per
-     *  viewport episode: the IME animation arrives as a resize storm. */
-    const measure = ()=> {
-      frame = 0
+    const writeKeepAnswer = (plan)=> {
+      if (plan !== null) plan.body.scrollTop = plan.next
+    }
+
+    const readMeasure = ()=> {
       const host = getFrame()
       const card = cardFrame()
-      if (host === null || card === null) {
-        clear()
-        return
-      }
+      if (host === null || card === null) return { clear: true }
       const seat = host.querySelector(QUESTION_SEAT_SELECTOR)
       const cardRect = card.getBoundingClientRect()
       const seatRect = seat?.getBoundingClientRect() ?? null
@@ -2607,7 +2634,22 @@ function installQuestionFullscreen(ctx, reconciler){
           Number.parseFloat(style.paddingTop) + Number.parseFloat(style.paddingBottom),
       })
       const next = nextQuestionFull(armed, requested, band.bandPx, hostCardHeightPx(visible))
-      const nextReserve = `${Math.round(band.reservePx)}px`
+      return {
+        clear: false,
+        host,
+        card,
+        visible,
+        next,
+        nextReserve: `${Math.round(band.reservePx)}px`,
+      }
+    }
+
+    const writeMeasure = (plan)=> {
+      if (!plan || plan.clear) {
+        clear()
+        return
+      }
+      const { host, card, visible, next, nextReserve } = plan
       if (published !== card) {
         published?.style.removeProperty(QUESTION_RESERVE_VAR)
         published?.style.removeProperty(QUESTION_VISIBLE_VH_VAR)
@@ -2641,13 +2683,40 @@ function installQuestionFullscreen(ctx, reconciler){
       if (!armed) requested = false
     }
 
-    const schedule = ()=> {
-      if (frame !== 0) return
-      frame = requestAnimationFrame(() => {
-        frame = 0
-        keepAnswerVisible()
-        if (requested) measure()
-      })
+    /** Measure the band, publish the reserve and the marker (synchronous for tap). */
+    const measure = ()=> {
+      frame = 0
+      writeMeasure(readMeasure())
+    }
+
+    let stopCoordinator = null
+    let schedule
+    if (coordinator && typeof coordinator.register === 'function') {
+      const participant = {
+        events: ['resize', 'orientationchange', 'vv-resize'],
+        read: (snap) => ({
+          answer: readKeepAnswer(snap),
+          band: requested ? readMeasure() : null,
+        }),
+        write: (plan) => {
+          if (!plan) return
+          writeKeepAnswer(plan.answer)
+          if (plan.band !== null) writeMeasure(plan.band)
+        },
+      }
+      stopCoordinator = coordinator.register(participant)
+      schedule = () => { coordinator.schedule(participant) }
+    } else {
+      schedule = () => {
+        if (frame !== 0) return
+        frame = requestAnimationFrame(() => {
+          frame = 0
+          const answer = readKeepAnswer(null)
+          const band = requested ? readMeasure() : null
+          writeKeepAnswer(answer)
+          if (band !== null) writeMeasure(band)
+        })
+      }
     }
 
     const onClick = ()=> {
@@ -2731,9 +2800,11 @@ function installQuestionFullscreen(ctx, reconciler){
     // signal; `scroll` is deliberately absent — panning the visual viewport
     // does not change the card body's own scroll geometry, and listening to it
     // would fight a drag inside the card.
-    window.addEventListener('resize', schedule)
-    window.addEventListener('orientationchange', schedule)
-    window.visualViewport?.addEventListener('resize', schedule)
+    if (stopCoordinator === null) {
+      window.addEventListener('resize', schedule)
+      window.addEventListener('orientationchange', schedule)
+      window.visualViewport?.addEventListener('resize', schedule)
+    }
     // 可见带变量是在键盘停稳后才发布的（viewport-meta），晚于最后一次 resize：
     // 发布那一刻再量一次，否则 reserve 停在发布前的旧几何上。
     document.addEventListener(VISIBLE_BAND_EVENT, schedule)
@@ -2742,9 +2813,14 @@ function installQuestionFullscreen(ctx, reconciler){
     schedule()
 
 innerCleanup = () => {
-      window.removeEventListener('resize', schedule)
-      window.removeEventListener('orientationchange', schedule)
-      window.visualViewport?.removeEventListener('resize', schedule)
+      if (stopCoordinator !== null) {
+        stopCoordinator()
+        stopCoordinator = null
+      } else {
+        window.removeEventListener('resize', schedule)
+        window.removeEventListener('orientationchange', schedule)
+        window.visualViewport?.removeEventListener('resize', schedule)
+      }
       document.removeEventListener(VISIBLE_BAND_EVENT, schedule)
       document.removeEventListener('focusin', schedule, true)
       document.removeEventListener('focusout', schedule, true)

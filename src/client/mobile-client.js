@@ -11,12 +11,18 @@
 function createMobileClient(require) {
   const MOBILE_SWAP_RESTORE_MS = 10_000;
   const MOBILE_STYLE_PLUGIN = "spig-dsh-toolkit-mobile";
+  const MOBILE_STYLE_GUARD_ID = "spig-dsh-toolkit/mobile-desktop-guard.css";
   const MOBILE_STYLE_PROPS_ID = "spig-dsh-toolkit/mobile-properties.css";
   const MOBILE_STYLE_CSS_ID = "spig-dsh-toolkit/mobile.css";
+  const MOBILE_STYLE_VIEWPORT_ID = "spig-dsh-toolkit/mobile-viewport.css";
   const MOBILE_CSS = [
     MOBILE_STYLE_BASE,
     MOBILE_STYLE_LAYOUT,
     MOBILE_STYLE_COMPAT,
+    MOBILE_STYLE_MISC,
+  ].join("\n\n");
+  const MOBILE_TABLET_CSS = [
+    MOBILE_STYLE_BASE,
     MOBILE_STYLE_MISC,
   ].join("\n\n");
 
@@ -396,50 +402,159 @@ function createMobileClient(require) {
         );
       }
 
-      // 2. Inject mobile stylesheet in strict base -> layout -> compat -> misc order.
+      // 2. Media-gated mobile stylesheets:
+      //    - Desktop (pointer: fine / none): only the tiny ~6 KB desktop-guard
+      //      sheet (0 :has() rules) is mounted; the 190 KB / 300+ :has() mobile
+      //      sheet is never injected on desktop.
+      //    - Touch mobile (MOBILE_QUERY): mounts mobile-properties.css (@property),
+      //      mobile.css (static base -> layout -> compat -> misc without any
+      //      max-height/orientation @media), and mobile-viewport.css (~1.6 KB
+      //      carrying the 5 height/orientation @media blocks so keyboard resize
+      //      never invalidates the 190 KB RuleSet).
+      //    - Wide touch tablet (TOUCH_QUERY && !MOBILE_QUERY): mounts only the
+      //      base + misc tablet subset instead of the phone layout/compat sheets.
       ctx.effect(() => {
         if (typeof document === "undefined" || !document.head) return () => {};
-        for (const stale of document.querySelectorAll(`style[data-plugin-css="${MOBILE_STYLE_PROPS_ID}"], style[data-plugin-css="${MOBILE_STYLE_CSS_ID}"]`)) {
+        const staleSelector = [
+          MOBILE_STYLE_GUARD_ID,
+          MOBILE_STYLE_PROPS_ID,
+          MOBILE_STYLE_CSS_ID,
+          MOBILE_STYLE_VIEWPORT_ID,
+        ].map((id) => `style[data-plugin-css="${id}"]`).join(", ");
+        for (const stale of document.querySelectorAll(staleSelector)) {
           if (!activeStyleTags.has(stale)) stale.remove();
         }
-        // Keep @property declarations in a dedicated static stylesheet,
-        // isolated from the @media (max-height) rules in MOBILE_CSS: Blink
-        // then does not rebuild the global property registry on keyboard
-        // viewport changes.
-        const propsTag = document.createElement("style");
-        propsTag.dataset.plugin = MOBILE_STYLE_PLUGIN;
-        propsTag.dataset.pluginCss = MOBILE_STYLE_PROPS_ID;
-        propsTag.textContent = typeof MOBILE_STYLE_PROPERTIES === "string" ? MOBILE_STYLE_PROPERTIES : "";
-        document.head.appendChild(propsTag);
-        const tag = document.createElement("style");
-        tag.dataset.plugin = MOBILE_STYLE_PLUGIN;
-        tag.dataset.pluginCss = MOBILE_STYLE_CSS_ID;
-        tag.textContent = MOBILE_CSS;
-        activeStyleTags.add(tag);
-        document.head.appendChild(tag);
-        const reorderTimer = setTimeout(() => {
-          if (tag.isConnected && document.head) document.head.appendChild(tag);
-        }, 0);
+
+        const makeStyleTag = (cssId, cssText) => {
+          const el = document.createElement("style");
+          el.dataset.plugin = MOBILE_STYLE_PLUGIN;
+          el.dataset.pluginCss = cssId;
+          el.textContent = cssText;
+          activeStyleTags.add(el);
+          document.head.appendChild(el);
+          return el;
+        };
+        const dropStyleTag = (el) => {
+          if (!el) return null;
+          activeStyleTags.delete(el);
+          el.remove();
+          return null;
+        };
+
+        const guardCss = typeof MOBILE_STYLE_DESKTOP_GUARD === "string" ? MOBILE_STYLE_DESKTOP_GUARD : "";
+        const guardTag = makeStyleTag(MOBILE_STYLE_GUARD_ID, guardCss);
+        let propsTag = null;
+        let mainTag = null;
+        let mainKind = "";
+        let viewportTag = null;
+        let reorderTimer = 0;
+
+        const hasMatchMedia = typeof window !== "undefined" && typeof window.matchMedia === "function";
+        const mqMobile = hasMatchMedia ? window.matchMedia(typeof MOBILE_QUERY === "string" ? MOBILE_QUERY : "(max-width: 1023px) and (pointer: coarse)") : null;
+        const mqTouch = hasMatchMedia ? window.matchMedia(typeof TOUCH_QUERY === "string" ? TOUCH_QUERY : "(pointer: coarse)") : null;
+
+        const scheduleReorder = () => {
+          if (reorderTimer) clearTimeout(reorderTimer);
+          reorderTimer = setTimeout(() => {
+            reorderTimer = 0;
+            if (!document.head) return;
+            if (mainTag && mainTag.isConnected) document.head.appendChild(mainTag);
+            if (viewportTag && viewportTag.isConnected) document.head.appendChild(viewportTag);
+          }, 0);
+        };
+
+        const syncStyles = () => {
+          const isMobile = mqMobile ? Boolean(mqMobile.matches) : true;
+          const isTouch = mqTouch ? Boolean(mqTouch.matches) : isMobile;
+          const wantProps = isMobile;
+          const wantMainKind = isMobile ? "mobile" : (isTouch ? "tablet" : "");
+          const wantViewport = isMobile;
+
+          if (wantProps) {
+            if (!propsTag) {
+              propsTag = makeStyleTag(
+                MOBILE_STYLE_PROPS_ID,
+                typeof MOBILE_STYLE_PROPERTIES === "string" ? MOBILE_STYLE_PROPERTIES : "",
+              );
+            }
+          } else {
+            propsTag = dropStyleTag(propsTag);
+          }
+
+          if (wantMainKind) {
+            const nextText = wantMainKind === "mobile" ? MOBILE_CSS : MOBILE_TABLET_CSS;
+            if (!mainTag) {
+              mainTag = makeStyleTag(MOBILE_STYLE_CSS_ID, nextText);
+              mainKind = wantMainKind;
+              scheduleReorder();
+            } else if (mainKind !== wantMainKind) {
+              mainTag.textContent = nextText;
+              mainKind = wantMainKind;
+              scheduleReorder();
+            }
+          } else {
+            mainTag = dropStyleTag(mainTag);
+            mainKind = "";
+          }
+
+          if (wantViewport) {
+            if (!viewportTag) {
+              viewportTag = makeStyleTag(
+                MOBILE_STYLE_VIEWPORT_ID,
+                typeof MOBILE_STYLE_VIEWPORT_MEDIA === "string" ? MOBILE_STYLE_VIEWPORT_MEDIA : "",
+              );
+              scheduleReorder();
+            }
+          } else {
+            viewportTag = dropStyleTag(viewportTag);
+          }
+        };
+
+        syncStyles();
+        const listenMq = (mq, fn) => {
+          if (!mq) return () => {};
+          if (typeof mq.addEventListener === "function") {
+            mq.addEventListener("change", fn);
+            return () => mq.removeEventListener("change", fn);
+          }
+          if (typeof mq.addListener === "function") {
+            mq.addListener(fn);
+            return () => mq.removeListener(fn);
+          }
+          return () => {};
+        };
+        const stopMqMobile = listenMq(mqMobile, syncStyles);
+        const stopMqTouch = listenMq(mqTouch, syncStyles);
         scrollPreserver.restore();
         return () => {
-          clearTimeout(reorderTimer);
+          if (reorderTimer) clearTimeout(reorderTimer);
+          reorderTimer = 0;
+          stopMqMobile();
+          stopMqTouch();
           scrollPreserver.remember();
-          activeStyleTags.delete(tag);
-          tag.remove();
-          propsTag.remove();
+          viewportTag = dropStyleTag(viewportTag);
+          mainTag = dropStyleTag(mainTag);
+          propsTag = dropStyleTag(propsTag);
+          dropStyleTag(guardTag);
           if (activeStyleTags.size === 0 && typeof clearComponentsFallbackNotice === "function") {
             clearComponentsFallbackNotice();
           }
         };
       }, "spig-dsh-toolkit:mobile: styles");
 
-      // 3. Viewport meta MUST come before phone-chrome and header-metrics.
-      ctx.effect(() => installViewportMeta(ctx), "spig-dsh-toolkit:mobile: viewport-meta");
+      // 3. Shared per-apply Read->Write viewport coordinator (1 rAF per resize/IME frame).
+      const viewportCoordinator = typeof createViewportCoordinator === "function"
+        ? createViewportCoordinator()
+        : null;
+      ctx.effect(() => () => viewportCoordinator?.dispose(), "spig-dsh-toolkit:mobile: viewport-coordinator");
 
-      // 4. Installed plugin list rows.
+      // 4. Viewport meta MUST come before phone-chrome and header-metrics.
+      ctx.effect(() => installViewportMeta(ctx, viewportCoordinator), "spig-dsh-toolkit:mobile: viewport-meta");
+
+      // 5. Installed plugin list rows.
       ctx.effect(() => installInstalledListRows(ctx), "spig-dsh-toolkit:mobile: installed-list");
 
-      // 5. Per-apply isolated infrastructure (zero module-level singletons).
+      // 6. Per-apply isolated infrastructure (zero module-level singletons).
       const guard = createGestureGuard();
       const reconciler = createMobileReconciler(ctx);
       const panelExit = createPanelExit(shellLayoutOf(ctx));
@@ -456,8 +571,8 @@ function createMobileClient(require) {
             guard,
           }),
           installImageLightboxZoom(ctx, reconciler),
-          installQuestionFullscreen(ctx, reconciler),
-          installStatsLine(ctx, reconciler),
+          installQuestionFullscreen(ctx, reconciler, viewportCoordinator),
+          installStatsLine(ctx, reconciler, viewportCoordinator),
           installPreviewFullscreen(ctx, reconciler),
           installFileViewerMarker(ctx, reconciler),
           installAionuiCompatTasks(ctx, reconciler),
@@ -489,7 +604,7 @@ function createMobileClient(require) {
       ctx.effect(() => installComposerKeyboardGuard(ctx), "spig-dsh-toolkit:mobile: composer-keyboard-guard");
       // Kept available for parity with upstream (disabled by default; fights native scroll).
       void installComposerKeyboardLift;
-      ctx.effect(() => installComposerClearance(ctx), "spig-dsh-toolkit:mobile: composer-clearance");
+      ctx.effect(() => installComposerClearance(ctx, viewportCoordinator), "spig-dsh-toolkit:mobile: composer-clearance");
       ctx.effect(() => installDocumentScrollLock(ctx), "spig-dsh-toolkit:mobile: document-scroll-lock");
       ctx.effect(() => installComposerPlusToggle(ctx), "spig-dsh-toolkit:mobile: composer-plus-toggle");
       ctx.effect(() => installWorkspaceChipToggle(ctx), "spig-dsh-toolkit:mobile: workspace-chip-toggle");
