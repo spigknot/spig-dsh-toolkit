@@ -16,6 +16,46 @@ import { useEffect, useRef, useState } from 'react';
 import { callSubscriptionsAuth } from './SubscriptionsSection.js';
 import { subscriptionChromeCss } from './provider-settings-styles.js';
 import { en } from './locales.js';
+const SPEED_CACHE_TTL_MS = 30_000;
+const speedStateCache = new WeakMap();
+const speedChangeListeners = new WeakMap();
+function canWeakKeySpeed(value) {
+    return value !== null && (typeof value === 'object' || typeof value === 'function');
+}
+function invalidateSpeedState(rpc, sessionId) {
+    if (!canWeakKeySpeed(rpc))
+        return;
+    speedStateCache.get(rpc)?.delete(sessionId);
+    const listeners = speedChangeListeners.get(rpc)?.get(sessionId);
+    if (listeners)
+        for (const fn of [...listeners])
+            fn();
+}
+function subscribeSpeedChange(rpc, sessionId, listener) {
+    if (!canWeakKeySpeed(rpc))
+        return () => {};
+    let bySession = speedChangeListeners.get(rpc);
+    if (!bySession) {
+        bySession = new Map();
+        speedChangeListeners.set(rpc, bySession);
+    }
+    let set = bySession.get(sessionId);
+    if (!set) {
+        set = new Set();
+        bySession.set(sessionId, set);
+    }
+    set.add(listener);
+    return () => {
+        set.delete(listener);
+        if (set.size === 0)
+            bySession.delete(sessionId);
+        if (bySession.size === 0)
+            speedChangeListeners.delete(rpc);
+    };
+}
+function sameSpeedState(a, b) {
+    return a !== null && b !== null && a.visible === b.visible && a.tier === b.tier && a.model === b.model;
+}
 /**
  * The `loadSpeed` half of the inject face: the plugin's own speed state plus
  * the host's current model selection (the visibility gate). A model-RPC
@@ -30,22 +70,44 @@ import { en } from './locales.js';
  * at all) simply keeps the toggle hidden.
  */
 export function createSpeedLoader(connection, models, sessionId) {
-    return async () => {
+    const load = async (options) => {
         const directories = models();
         const directory = directories?.directoryFor(sessionId);
         const current = (await directory?.load())?.current ?? null;
+        if (current === null || current.provider !== 'codex') {
+            if (canWeakKeySpeed(connection?.rpc))
+                speedStateCache.get(connection.rpc)?.delete(sessionId);
+            return { visible: false, tier: 'standard' };
+        }
+        const force = options?.force === true;
+        const rpc = connection?.rpc;
+        if (!force && canWeakKeySpeed(rpc)) {
+            const cached = speedStateCache.get(rpc)?.get(sessionId);
+            if (cached && cached.model === current.model && Date.now() - cached.fetchedAt < SPEED_CACHE_TTL_MS)
+                return cached.result;
+        }
         const state = await callSubscriptionsAuth(connection.rpc, 'speed', {
-            sessionId, ...(current?.provider === 'codex' ? { model: current.model } : {}),
+            sessionId, model: current.model,
         });
-        const visible = current !== null && current.provider === 'codex'
-            && state.fastModels.includes(current.model);
+        const visible = state.fastModels.includes(current.model);
         // Selection may change while the speed RPC is pending.
         const latest = (await directory?.load())?.current ?? null;
-        if (latest?.provider !== current?.provider || latest?.model !== current?.model) {
+        if (latest?.provider !== current.provider || latest?.model !== current.model) {
             throw new Error('Model changed while loading speed');
         }
-        return { visible, tier: state.tier, ...(visible && current ? { model: current.model } : {}) };
+        const result = { visible, tier: state.tier, ...(visible ? { model: current.model } : {}) };
+        if (canWeakKeySpeed(rpc)) {
+            let bySession = speedStateCache.get(rpc);
+            if (!bySession) {
+                bySession = new Map();
+                speedStateCache.set(rpc, bySession);
+            }
+            bySession.set(sessionId, { model: current.model, result, fetchedAt: Date.now() });
+        }
+        return result;
     };
+    load.subscribe = (listener) => subscribeSpeedChange(connection?.rpc, sessionId, listener);
+    return load;
 }
 /** The `setSpeed` half of the inject face: boolean outcome for the component's busy state. */
 export function createSpeedSetter(connection, sessionId, models) {
@@ -60,6 +122,7 @@ export function createSpeedSetter(connection, sessionId, models) {
             await callSubscriptionsAuth(connection.rpc, 'setSpeed', {
                 sessionId, tier, ...(current?.provider === 'codex' ? { model: current.model } : {}),
             });
+            invalidateSpeedState(connection?.rpc, sessionId);
             return true;
         }
         catch {
@@ -101,14 +164,14 @@ export function SpeedSelect({ loadSpeed, setSpeed, t }) {
     loadRef.current = loadSpeed;
     const generation = useRef(0);
     const mounted = useRef(false);
-    const refresh = async () => {
+    const refresh = async (options) => {
         if (!mounted.current)
             return;
         const id = ++generation.current;
         try {
-            const loaded = await loadRef.current?.();
+            const loaded = await (options ? loadRef.current?.(options) : loadRef.current?.());
             if (loaded && id === generation.current)
-                setState(loaded);
+                setState((previous) => sameSpeedState(previous, loaded) ? previous : loaded);
         }
         catch { /* preserve the last confirmed state; a later poll can retry */ }
     };
@@ -118,20 +181,33 @@ export function SpeedSelect({ loadSpeed, setSpeed, t }) {
         mounted.current = true;
         let cancelled = false;
         let inflight = false;
-        const reload = () => {
+        const reload = (options) => {
             const load = loadRef.current;
             if (load === undefined || inflight || cancelled)
                 return;
+            if (typeof document !== 'undefined' && document.hidden)
+                return;
             inflight = true;
-            void refresh().finally(() => { inflight = false; });
+            void refresh(options).finally(() => { inflight = false; });
         };
+        const onVisibility = () => {
+            if (typeof document !== 'undefined' && !document.hidden)
+                reload({ force: true });
+        };
+        const unsubscribeSpeed = typeof loadRef.current?.subscribe === 'function'
+            ? loadRef.current.subscribe(() => reload({ force: true })) : null;
         reload();
         const timer = setInterval(reload, POLL_INTERVAL_MS);
+        if (typeof document !== 'undefined')
+            document.addEventListener('visibilitychange', onVisibility);
         return () => {
             mounted.current = false;
             ++generation.current;
             cancelled = true;
             clearInterval(timer);
+            unsubscribeSpeed?.();
+            if (typeof document !== 'undefined')
+                document.removeEventListener('visibilitychange', onVisibility);
         };
     }, []);
     useEffect(() => {
@@ -161,15 +237,15 @@ export function SpeedSelect({ loadSpeed, setSpeed, t }) {
             setBusy(false);
             if (ok)
                 setOpen(false);
-            void refresh(); // Read the currently selected model, even when the save concerned another.
+            void refresh({ force: true }); // Read the currently selected model, even when the save concerned another.
         }, () => { if (mounted.current) {
             setBusy(false);
-            void refresh();
+            void refresh({ force: true });
         } });
     };
     const show = () => {
         setOpen(true);
-        void refresh();
+        void refresh({ force: true });
     };
     const tierName = (tier) => translate(tier === 'fast' ? 'speedFast' : 'speedStandard');
     const tierDescription = (tier) => translate(tier === 'fast' ? 'speedFastDescription' : 'speedStandardDescription');

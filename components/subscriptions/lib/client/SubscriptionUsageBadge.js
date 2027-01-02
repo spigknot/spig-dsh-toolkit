@@ -182,17 +182,36 @@ export function normalizeSubscriptionProvider(provider) {
 * not a subscription hides the badge).
 */
 export function createCurrentModelReader(models, sessionId, rpc) {
-    return async (status) => {
+    const SERVING_ACCOUNT_TTL_MS = 15_000;
+    let lastServingKey = '';
+    let lastServingAt = 0;
+    let lastServingAccount;
+    return async (status, options) => {
         const directories = models();
         if (directories === void 0) return void 0;
         const { current } = await directories.directoryFor(sessionId).load();
         const linked = current?.provider && status?.providers?.opengateway?.accounts.find(a => a.modelsRoute === current.provider);
-        if (linked) return { ...current, provider: "spig-opengateway", servingAccount: linked.key };
+        if (linked) {
+            lastServingKey = '';
+            return { ...current, provider: "spig-opengateway", servingAccount: linked.key };
+        }
         const provider = normalizeSubscriptionProvider(current?.provider);
         const multiple = provider && status?.providers?.[provider]?.accounts?.length > 1;
         if (rpc && multiple && current.model && !parseBadgeRoute(current.model)) {
+            const key = `${provider}:${current.model}`;
+            const force = options?.force === true;
+            if (!force && key === lastServingKey && Date.now() - lastServingAt < SERVING_ACCOUNT_TTL_MS) {
+                return lastServingAccount ? { ...current, servingAccount: lastServingAccount } : current;
+            }
             const affinity = await callSubscriptionsAuth(rpc, "servingAccount", { provider, sessionId, model: current.model }).catch(() => undefined);
-            if (affinity?.account) return { ...current, servingAccount: affinity.account };
+            if (affinity !== void 0) {
+                lastServingKey = key;
+                lastServingAt = Date.now();
+                lastServingAccount = affinity?.account;
+                if (affinity?.account) return { ...current, servingAccount: affinity.account };
+            }
+        } else {
+            lastServingKey = '';
         }
         return current ?? void 0;
     };
@@ -547,34 +566,62 @@ export function SubscriptionUsageBadge({ rpc, currentModel, t }) {
     useEffect(() => {
         if (displayMode === 'hidden')
             return;
-        void refresh();
-        const timer = setInterval(() => { void refresh(); }, USAGE_POLL_INTERVAL_MS);
-        return () => { clearInterval(timer); };
+        let lastRefresh = 0;
+        const isHidden = () => typeof document !== 'undefined' && document.hidden === true;
+        const refreshIfDue = (force = false) => {
+            if (isHidden())
+                return;
+            const now = Date.now();
+            if (!force && lastRefresh !== 0 && now - lastRefresh < USAGE_POLL_INTERVAL_MS)
+                return;
+            lastRefresh = now;
+            void refresh();
+        };
+        refreshIfDue(true);
+        const timer = setInterval(() => { refreshIfDue(true); }, USAGE_POLL_INTERVAL_MS);
+        const onVisibility = () => { refreshIfDue(); };
+        if (typeof document !== 'undefined')
+            document.addEventListener('visibilitychange', onVisibility);
+        return () => {
+            clearInterval(timer);
+            if (typeof document !== 'undefined')
+                document.removeEventListener('visibilitychange', onVisibility);
+        };
     }, [refresh, displayMode]);
     useEffect(() => {
-        if (currentRef.current === undefined)
+        if (displayMode === 'hidden' || currentRef.current === undefined)
             return;
         let cancelled = false;
         let inflight = false;
-        const reload = () => {
+        const reload = (options) => {
             const read = currentRef.current;
-            if (read === undefined || inflight)
+            if (read === undefined || inflight || cancelled)
+                return;
+            if (typeof document !== 'undefined' && document.hidden)
                 return;
             inflight = true;
-            void read(statusRef.current).then((model) => {
+            void (options ? read(statusRef.current, options) : read(statusRef.current)).then((model) => {
                 if (cancelled)
                     return;
                 setLastSubscription(previous => retainSubscriptionSelection(previous, model));
-                setSelection(model);
+                setSelection((previous) => previous?.provider === model?.provider && previous?.model === model?.model && previous?.servingAccount === model?.servingAccount ? previous : model);
             }, () => { }).finally(() => { inflight = false; });
+        };
+        const onVisibility = () => {
+            if (typeof document !== 'undefined' && !document.hidden)
+                reload({ force: true });
         };
         reload();
         const timer = setInterval(reload, MODEL_POLL_INTERVAL_MS);
+        if (typeof document !== 'undefined')
+            document.addEventListener('visibilitychange', onVisibility);
         return () => {
             cancelled = true;
             clearInterval(timer);
+            if (typeof document !== 'undefined')
+                document.removeEventListener('visibilitychange', onVisibility);
         };
-    }, []);
+    }, [displayMode]);
     const pos = useBadgePosition(open, rootRef, panelRef, PANEL_GAP, PANEL_MARGIN);
     useDismissOnOutsidePointer(rootRef, open, setOpen, panelRef);
     useEffect(() => {
@@ -603,8 +650,15 @@ export function SubscriptionUsageBadge({ rpc, currentModel, t }) {
         if (scope === null)
             return;
         const find = () => scope.querySelector('[data-composer-stats]');
-        setStatsRow(find());
-        const observer = new MutationObserver(() => { setStatsRow(find()); });
+        let currentRow = find();
+        setStatsRow(currentRow);
+        const observer = new MutationObserver(() => {
+            const nextRow = find();
+            if (nextRow !== currentRow) {
+                currentRow = nextRow;
+                setStatsRow(nextRow);
+            }
+        });
         observer.observe(scope, { childList: true, subtree: true });
         return () => { observer.disconnect(); };
     }, []);

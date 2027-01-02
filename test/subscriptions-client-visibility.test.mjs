@@ -49,7 +49,7 @@ function createWindow() {
 function loadSubscriptionsClient(react) {
   const patched = bundleSource.replace(
     'exports.apply = apply;',
-    'exports.SpeedSelect = SpeedSelect; exports.SubscriptionUsageBadge = SubscriptionUsageBadge; exports.apply = apply;',
+    'exports.SpeedSelect = SpeedSelect; exports.createSpeedLoader = createSpeedLoader; exports.createSpeedSetter = createSpeedSetter; exports.createCurrentModelReader = createCurrentModelReader; exports.SubscriptionUsageBadge = SubscriptionUsageBadge; exports.apply = apply;',
   );
   assert.notEqual(patched, bundleSource, 'bundle export marker must exist');
   const win = createWindow();
@@ -307,4 +307,155 @@ test('SubscriptionUsageBadge skips the initial refresh on a hidden page and runs
   assert.equal(doc.count('visibilitychange'), 1);
   runtime.unmount();
   assert.equal(timers.size(), 0);
+});
+
+test('createSpeedLoader skips speed RPC on non-Codex models and caches Codex speed for 30 s with instant setSpeed invalidation', async (t) => {
+  const { runtime, exports, doc, timers } = setup(t);
+  const realNow = Date.now;
+  let now = 5_000_000;
+  Date.now = () => now;
+  t.after(() => { Date.now = realNow; });
+
+  let current = { provider: 'deepseek', model: 'deepseek-v4' };
+  let speedCalls = 0;
+  let setSpeedCalls = 0;
+  let tier = 'standard';
+  const rpc = {
+    async call(_channel, endpoint, payload) {
+      if (endpoint === 'subscriptions-auth.speed') {
+        speedCalls += 1;
+        return { ok: true, value: { tier, fastModels: ['gpt-5.4', 'gpt-5.4-mini'] } };
+      }
+      if (endpoint === 'subscriptions-auth.setSpeed') {
+        setSpeedCalls += 1;
+        tier = payload.tier;
+        return { ok: true, value: { ok: true } };
+      }
+      return { ok: true, value: {} };
+    },
+  };
+  const models = () => ({ directoryFor: () => ({ load: async () => ({ current }) }) });
+  const loadSpeed = exports.createSpeedLoader({ rpc }, models, 'sess-1');
+  const setSpeed = exports.createSpeedSetter({ rpc }, 'sess-1', models);
+
+  runtime.mount(exports.SpeedSelect, { loadSpeed, setSpeed, t: (key) => key });
+  await settle();
+  for (let i = 0; i < 5; i++) {
+    now += 3000;
+    timers.tick(3000);
+    await settle();
+  }
+  assert.equal(speedCalls, 0, 'non-Codex session must fire zero subscriptions-auth.speed RPCs');
+
+  // Switching to null/empty model also issues zero RPCs.
+  current = null;
+  now += 3000;
+  timers.tick(3000);
+  await settle();
+  assert.equal(speedCalls, 0);
+
+  // Switching to a Codex model triggers exactly 1 speed RPC; subsequent ticks within 30 s hit cache.
+  current = { provider: 'codex', model: 'gpt-5.4' };
+  now += 3000;
+  timers.tick(3000);
+  await settle();
+  assert.equal(speedCalls, 1, 'switching to Codex loads speed once');
+  const stateUpdatesAtFirstCodex = runtime.updates.filter((u) => u.index === 0).length;
+  for (let i = 0; i < 8; i++) {
+    now += 3000;
+    timers.tick(3000);
+    await settle();
+  }
+  assert.equal(speedCalls, 1, '8 idle ticks within 30 s reuse cached Codex speed without RPC');
+  assert.equal(runtime.updates.filter((u) => u.index === 0).length, stateUpdatesAtFirstCodex, 'unchanged speed state skips redundant setState');
+
+  // Switching Codex model invalidates immediately.
+  current = { provider: 'codex', model: 'gpt-5.4-mini' };
+  now += 3000;
+  timers.tick(3000);
+  await settle();
+  assert.equal(speedCalls, 2, 'switching Codex model refetches speed immediately');
+
+  // Calling setSpeed (e.g. via /fast) invalidates cache and notifies SpeedSelect immediately.
+  assert.equal(await setSpeed('fast', 'gpt-5.4-mini'), true);
+  await settle();
+  assert.equal(setSpeedCalls, 1);
+  assert.equal(speedCalls, 3, 'setSpeed invalidates cache and triggers immediate refresh');
+  assert.equal(runtime.state(0).value.tier, 'fast');
+
+  // Returning from hidden tab forces a fresh lookup.
+  doc.hidden = true;
+  doc.hidden = false;
+  doc.dispatch('visibilitychange');
+  await settle();
+  assert.equal(speedCalls, 4, 'visibilitychange forces a fresh Codex speed lookup');
+
+  // After 30 s TTL expires, the next visible tick refreshes.
+  now += 31_000;
+  timers.tick(3000);
+  await settle();
+  assert.equal(speedCalls, 5, 'expired 30 s cache refreshes on the next visible tick');
+
+  runtime.unmount();
+  assert.equal(timers.size(), 0);
+});
+
+test('createCurrentModelReader caches servingAccount for 15 s and SubscriptionUsageBadge skips model polling when hidden', async (t) => {
+  const { runtime, exports, win, timers } = setup(t);
+  const realNow = Date.now;
+  let now = 8_000_000;
+  Date.now = () => now;
+  t.after(() => { Date.now = realNow; });
+
+  let current = { provider: 'codex', model: 'gpt-5.4' };
+  let servingCalls = 0;
+  const rpc = {
+    async call(_channel, endpoint) {
+      if (endpoint === 'subscriptions-auth.servingAccount') {
+        servingCalls += 1;
+        return { ok: true, value: { account: 'acc-1' } };
+      }
+      return { ok: true, value: {} };
+    },
+  };
+  const models = () => ({ directoryFor: () => ({ load: async () => ({ current }) }) });
+  const read = exports.createCurrentModelReader(models, 'sess-multi', rpc);
+  const status = { providers: { codex: { accounts: [{ key: 'acc-1' }, { key: 'acc-2' }] } } };
+
+  const first = await read(status);
+  assert.equal(first.servingAccount, 'acc-1');
+  assert.equal(servingCalls, 1);
+  for (let i = 0; i < 4; i++) {
+    now += 3000;
+    const next = await read(status);
+    assert.equal(next.servingAccount, 'acc-1');
+  }
+  assert.equal(servingCalls, 1, 'servingAccount reuses 15 s cache across idle 3 s reads');
+
+  // Force refresh bypasses cache.
+  await read(status, { force: true });
+  assert.equal(servingCalls, 2);
+
+  // Model change bypasses cache immediately.
+  current = { provider: 'codex', model: 'gpt-5.4-mini' };
+  await read(status);
+  assert.equal(servingCalls, 3);
+
+  // After 15 s TTL expires, servingAccount refreshes.
+  now += 16_000;
+  await read(status);
+  assert.equal(servingCalls, 4);
+
+  // When badge displayMode is hidden, SubscriptionUsageBadge registers zero 3 s model polls.
+  win.localStorage = { getItem: (k) => (k === 'dsh.subscriptions.usageBadgeMode' ? 'hidden' : null), setItem() {} };
+  let modelReads = 0;
+  runtime.mount(exports.SubscriptionUsageBadge, {
+    rpc: undefined,
+    currentModel: async () => { modelReads += 1; return current; },
+    t: (key) => key,
+  });
+  await settle();
+  assert.equal(modelReads, 0, 'hidden displayMode skips initial model read');
+  assert.equal(timers.count(3000), 0, 'hidden displayMode does not schedule 3 s model polling');
+  runtime.unmount();
 });

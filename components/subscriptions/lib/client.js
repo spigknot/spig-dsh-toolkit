@@ -7425,6 +7425,41 @@ function VideoGenerateToolview(props) {
 
 //#endregion
 //#region src/client/SpeedSelect.tsx
+/** Cache Codex speed responses across 3 s model-switch checks; invalidated immediately on setSpeed, model switch, menu open, or tab visibility return. */
+const SPEED_CACHE_TTL_MS = 3e4;
+const speedStateCache = new WeakMap();
+const speedChangeListeners = new WeakMap();
+function canWeakKeySpeed(value) {
+	return value !== null && (typeof value === "object" || typeof value === "function");
+}
+function invalidateSpeedState(rpc, sessionId) {
+	if (!canWeakKeySpeed(rpc)) return;
+	speedStateCache.get(rpc)?.delete(sessionId);
+	const listeners = speedChangeListeners.get(rpc)?.get(sessionId);
+	if (listeners) for (const fn of [...listeners]) fn();
+}
+function subscribeSpeedChange(rpc, sessionId, listener) {
+	if (!canWeakKeySpeed(rpc)) return () => {};
+	let bySession = speedChangeListeners.get(rpc);
+	if (!bySession) {
+		bySession = new Map();
+		speedChangeListeners.set(rpc, bySession);
+	}
+	let set = bySession.get(sessionId);
+	if (!set) {
+		set = new Set();
+		bySession.set(sessionId, set);
+	}
+	set.add(listener);
+	return () => {
+		set.delete(listener);
+		if (set.size === 0) bySession.delete(sessionId);
+		if (bySession.size === 0) speedChangeListeners.delete(rpc);
+	};
+}
+function sameSpeedState(a, b) {
+	return a !== null && b !== null && a.visible === b.visible && a.tier === b.tier && a.model === b.model;
+}
 /**
 * The `loadSpeed` half of the inject face: the plugin's own speed state plus
 * the host's current model selection (the visibility gate). A model-RPC
@@ -7439,22 +7474,50 @@ function VideoGenerateToolview(props) {
 * at all) simply keeps the toggle hidden.
 */
 function createSpeedLoader(connection, models, sessionId) {
-	return async () => {
+	const load = async (options) => {
 		const directory = models()?.directoryFor(sessionId);
 		const current = (await directory?.load())?.current ?? null;
+		if (current === null || current.provider !== "codex") {
+			if (canWeakKeySpeed(connection?.rpc)) speedStateCache.get(connection.rpc)?.delete(sessionId);
+			return {
+				visible: false,
+				tier: "standard"
+			};
+		}
+		const force = options?.force === true;
+		const rpc = connection?.rpc;
+		if (!force && canWeakKeySpeed(rpc)) {
+			const cached = speedStateCache.get(rpc)?.get(sessionId);
+			if (cached && cached.model === current.model && Date.now() - cached.fetchedAt < SPEED_CACHE_TTL_MS) return cached.result;
+		}
 		const state = await callSubscriptionsAuth(connection.rpc, "speed", {
 			sessionId,
-			...current?.provider === "codex" ? { model: current.model } : {}
+			model: current.model
 		});
-		const visible = current !== null && current.provider === "codex" && state.fastModels.includes(current.model);
+		const visible = state.fastModels.includes(current.model);
 		const latest = (await directory?.load())?.current ?? null;
-		if (latest?.provider !== current?.provider || latest?.model !== current?.model) throw new Error("Model changed while loading speed");
-		return {
+		if (latest?.provider !== current.provider || latest?.model !== current.model) throw new Error("Model changed while loading speed");
+		const result = {
 			visible,
 			tier: state.tier,
-			...visible && current ? { model: current.model } : {}
+			...visible ? { model: current.model } : {}
 		};
+		if (canWeakKeySpeed(rpc)) {
+			let bySession = speedStateCache.get(rpc);
+			if (!bySession) {
+				bySession = new Map();
+				speedStateCache.set(rpc, bySession);
+			}
+			bySession.set(sessionId, {
+				model: current.model,
+				result,
+				fetchedAt: Date.now()
+			});
+		}
+		return result;
 	};
+	load.subscribe = (listener) => subscribeSpeedChange(connection?.rpc, sessionId, listener);
+	return load;
 }
 /** The `setSpeed` half of the inject face: boolean outcome for the component's busy state. */
 function createSpeedSetter(connection, sessionId, models) {
@@ -7469,6 +7532,7 @@ function createSpeedSetter(connection, sessionId, models) {
 				tier,
 				...current?.provider === "codex" ? { model: current.model } : {}
 			});
+			invalidateSpeedState(connection?.rpc, sessionId);
 			return true;
 		} catch {
 			return false;
@@ -7506,12 +7570,12 @@ function SpeedSelect({ loadSpeed, setSpeed, t }) {
 	loadRef.current = loadSpeed;
 	const generation = (0, react.useRef)(0);
 	const mounted = (0, react.useRef)(false);
-	const refresh = async () => {
+	const refresh = async (options) => {
 		if (!mounted.current) return;
 		const id = ++generation.current;
 		try {
-			const loaded = await loadRef.current?.();
-			if (loaded && id === generation.current) setState(loaded);
+			const loaded = await (options ? loadRef.current?.(options) : loadRef.current?.());
+			if (loaded && id === generation.current) setState((previous) => sameSpeedState(previous, loaded) ? previous : loaded);
 		} catch {}
 	};
 	(0, react.useEffect)(() => {
@@ -7519,17 +7583,18 @@ function SpeedSelect({ loadSpeed, setSpeed, t }) {
 		mounted.current = true;
 		let cancelled = false;
 		let inflight = false;
-		const reload = () => {
+		const reload = (options) => {
 			if (loadRef.current === void 0 || inflight || cancelled) return;
 			if (typeof document !== "undefined" && document.hidden) return;
 			inflight = true;
-			refresh().finally(() => {
+			refresh(options).finally(() => {
 				inflight = false;
 			});
 		};
 		const onVisibility = () => {
-			if (typeof document !== "undefined" && !document.hidden) reload();
+			if (typeof document !== "undefined" && !document.hidden) reload({ force: true });
 		};
+		const unsubscribeSpeed = typeof loadRef.current?.subscribe === "function" ? loadRef.current.subscribe(() => reload({ force: true })) : null;
 		reload();
 		const timer = setInterval(reload, POLL_INTERVAL_MS);
 		if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
@@ -7538,6 +7603,7 @@ function SpeedSelect({ loadSpeed, setSpeed, t }) {
 			++generation.current;
 			cancelled = true;
 			clearInterval(timer);
+			unsubscribeSpeed?.();
 			if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
 		};
 	}, []);
@@ -7563,17 +7629,17 @@ function SpeedSelect({ loadSpeed, setSpeed, t }) {
 			if (!mounted.current) return;
 			setBusy(false);
 			if (ok) setOpen(false);
-			refresh();
+			refresh({ force: true });
 		}, () => {
 			if (mounted.current) {
 				setBusy(false);
-				refresh();
+				refresh({ force: true });
 			}
 		});
 	};
 	const show = () => {
 		setOpen(true);
-		refresh();
+		refresh({ force: true });
 	};
 	const tierName = (tier) => translate(tier === "fast" ? "speedFast" : "speedStandard");
 	const tierDescription = (tier) => translate(tier === "fast" ? "speedFastDescription" : "speedStandardDescription");
@@ -7893,17 +7959,36 @@ function normalizeSubscriptionProvider(provider) {
 * not a subscription hides the badge).
 */
 function createCurrentModelReader(models, sessionId, rpc) {
-	return async (status) => {
+	const SERVING_ACCOUNT_TTL_MS = 15e3;
+	let lastServingKey = "";
+	let lastServingAt = 0;
+	let lastServingAccount;
+	return async (status, options) => {
 		const directories = models();
 		if (directories === void 0) return void 0;
 		const { current } = await directories.directoryFor(sessionId).load();
 		const linked = current?.provider && status?.providers?.opengateway?.accounts.find(a => a.modelsRoute === current.provider);
-		if (linked) return { ...current, provider: "spig-opengateway", servingAccount: linked.key };
+		if (linked) {
+			lastServingKey = "";
+			return { ...current, provider: "spig-opengateway", servingAccount: linked.key };
+		}
 		const provider = normalizeSubscriptionProvider(current?.provider);
 		const multiple = provider && status?.providers?.[provider]?.accounts?.length > 1;
 		if (rpc && multiple && current.model && !parseBadgeRoute(current.model)) {
+			const key = `${provider}:${current.model}`;
+			const force = options?.force === true;
+			if (!force && key === lastServingKey && Date.now() - lastServingAt < SERVING_ACCOUNT_TTL_MS) {
+				return lastServingAccount ? { ...current, servingAccount: lastServingAccount } : current;
+			}
 			const affinity = await callSubscriptionsAuth(rpc, "servingAccount", { provider, sessionId, model: current.model }).catch(() => undefined);
-			if (affinity?.account) return { ...current, servingAccount: affinity.account };
+			if (affinity !== void 0) {
+				lastServingKey = key;
+				lastServingAt = Date.now();
+				lastServingAccount = affinity?.account;
+				if (affinity?.account) return { ...current, servingAccount: affinity.account };
+			}
+		} else {
+			lastServingKey = "";
 		}
 		return current ?? void 0;
 	};
@@ -8301,15 +8386,15 @@ function SubscriptionUsageBadge({ rpc, currentModel, t }) {
 		};
 	}, [refresh, displayMode]);
 	(0, react.useEffect)(() => {
-		if (currentRef.current === void 0) return;
+		if (displayMode === "hidden" || currentRef.current === void 0) return;
 		let cancelled = false;
 		let inflight = false;
-		const reload = () => {
+		const reload = (options) => {
 			const read = currentRef.current;
 			if (read === void 0 || inflight || cancelled) return;
 			if (typeof document !== "undefined" && document.hidden) return;
 			inflight = true;
-			read(statusRef.current).then((model) => {
+			(options ? read(statusRef.current, options) : read(statusRef.current)).then((model) => {
 				if (cancelled) return;
 				setLastSubscription((previous) => retainSubscriptionSelection(previous, model));
 				setSelection((previous) => sameSubscriptionSelection(previous, model) ? previous : model);
@@ -8318,7 +8403,7 @@ function SubscriptionUsageBadge({ rpc, currentModel, t }) {
 			});
 		};
 		const onVisibility = () => {
-			if (typeof document !== "undefined" && !document.hidden) reload();
+			if (typeof document !== "undefined" && !document.hidden) reload({ force: true });
 		};
 		reload();
 		const timer = setInterval(reload, MODEL_POLL_INTERVAL_MS);
@@ -8328,7 +8413,7 @@ function SubscriptionUsageBadge({ rpc, currentModel, t }) {
 			clearInterval(timer);
 			if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
 		};
-	}, []);
+	}, [displayMode]);
 	const pos = useBadgePosition(open, rootRef, panelRef, PANEL_GAP, PANEL_MARGIN);
 	(0, __deepseek_ai_dsh_client_ui_primitives.useDismissOnOutsidePointer)(rootRef, open, setOpen, panelRef);
 	(0, react.useEffect)(() => {
@@ -8348,9 +8433,14 @@ function SubscriptionUsageBadge({ rpc, currentModel, t }) {
 		const scope = statsScopeOf(seat$1);
 		if (scope === null) return;
 		const find = () => scope.querySelector("[data-composer-stats]");
-		setStatsRow(find());
+		let currentRow = find();
+		setStatsRow(currentRow);
 		const observer = new MutationObserver(() => {
-			setStatsRow(find());
+			const nextRow = find();
+			if (nextRow !== currentRow) {
+				currentRow = nextRow;
+				setStatsRow(nextRow);
+			}
 		});
 		observer.observe(scope, {
 			childList: true,
@@ -8374,7 +8464,7 @@ function SubscriptionUsageBadge({ rpc, currentModel, t }) {
 	(0, react.useEffect)(() => {
 		if (!rpc || !selectedMuse) return;
 		const timer = setInterval(() => {
-			if (!document.hidden) callSubscriptionsAuth(rpc, "usage", { provider: "muse", account: selectedMuse }).catch(() => {});
+			if (typeof document === "undefined" || !document.hidden) callSubscriptionsAuth(rpc, "usage", { provider: "muse", account: selectedMuse }).catch(() => {});
 		}, 10000);
 		return () => clearInterval(timer);
 	}, [rpc, selectedMuse]);
