@@ -92,11 +92,16 @@ export class PerformanceStore {
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         throw new Error('invalid performance settings document');
       }
-      if (typeof parsed.version === 'number' && parsed.version > STORE_VERSION) {
-        this.readOnly = true;
-        this.problem = 'newer-version';
-        this.onWarn(`ignoring newer performance settings (version ${parsed.version}); keeping defaults without overwriting`);
-        return normalizeUiSettings(null);
+      if (Object.hasOwn(parsed, 'version') && parsed.version !== undefined) {
+        if (typeof parsed.version === 'number' && Number.isInteger(parsed.version) && parsed.version > STORE_VERSION) {
+          this.readOnly = true;
+          this.problem = 'newer-version';
+          this.onWarn(`ignoring newer performance settings (version ${parsed.version}); keeping defaults without overwriting`);
+          return normalizeUiSettings(null);
+        }
+        if (parsed.version !== STORE_VERSION) {
+          throw new Error(`unsupported performance settings version: ${String(parsed.version)}`);
+        }
       }
       const payload = Object.hasOwn(parsed, 'ui') ? parsed.ui : parsed.settings?.ui;
       if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {

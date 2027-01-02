@@ -170,7 +170,7 @@ test('injects exact validated CSS rules per toggle, respects master pause, and c
 
   await controller.updateUi({ sidebarContentVisibility: true });
   assert.deepEqual(m.doc.tags.map((tag) => tag.dataset.spigPerf), ['chat-cv', 'sidebar-cv']);
-  assert.match(m.doc.tags[1].textContent, /\[role="tree"\] \[role="treeitem"\]\[data-row-key\^="session:"\]/);
+  assert.match(m.doc.tags[1].textContent, /\[class\*="_sidebarCol"\] \[role="tree"\] \[role="treeitem"\]\[data-row-key\^="session:"\]/);
 
   await controller.updateUi({ masterEnabled: false });
   assert.equal(m.doc.tags.length, 0);
@@ -195,4 +195,43 @@ test('injects exact validated CSS rules per toggle, respects master pause, and c
   m.dispose();
   assert.equal(m.tabs.length, 0);
   assert.equal(m.doc.tags.length, 0);
+});
+
+test('in-flight diagnostics never reverts a concurrent UI toggle and stale style tags are cleaned when off', async (t) => {
+  let ui = { masterEnabled: true, chatContentVisibility: false, sidebarContentVisibility: false, containToolBlocks: false };
+  let resolveDiag;
+  const diagPromise = new Promise((r) => { resolveDiag = r; });
+  const m = mountClient(t, async (method, payload) => {
+    if (method === 'spig-performance.status') return { ok: true, value: { ui, readOnly: false, problem: null, host: { available: false, targets: {} } } };
+    if (method === 'spig-performance.updateUi') {
+      ui = { ...ui, ...payload };
+      return { ok: true, value: { ui, readOnly: false, problem: null, host: { available: false, targets: {} } } };
+    }
+    if (method === 'spig-performance.diagnostics') {
+      const staleUi = { ...ui };
+      await diagPromise;
+      return { ok: true, value: { ui: staleUi, readOnly: false, problem: null, host: { available: false, targets: {} }, diagnostics: { collectedAt: 1, advisories: [], heavyPlugins: [], storage: { sessions: { count: 1, totalBytes: 10, largestBytes: 10 }, searchDb: { dbBytes: 0, walBytes: 0, shmBytes: 0 }, projCacheBytes: 0 } } } };
+    }
+    return { ok: false, error: { code: 'unknown', message: method } };
+  });
+  const orphan = m.doc.createElement('style');
+  orphan.dataset.spigPerf = 'sidebar-cv';
+  m.doc.head.appendChild(orphan);
+
+  await tick();
+  assert.equal(m.doc.tags.length, 0, 'orphan style tag must be cleaned when option is off');
+
+  const { controller } = m.tabs[0].inject();
+  const diagRun = controller.loadDiagnostics();
+  await tick();
+  await controller.updateUi({ chatContentVisibility: true });
+  assert.equal(controller.getSnapshot().ui.chatContentVisibility, true);
+  assert.deepEqual(m.doc.tags.map((tag) => tag.dataset.spigPerf), ['chat-cv']);
+
+  resolveDiag();
+  await diagRun;
+  assert.equal(controller.getSnapshot().ui.chatContentVisibility, true, 'late diagnostics reply must not revert chatContentVisibility');
+  assert.deepEqual(m.doc.tags.map((tag) => tag.dataset.spigPerf), ['chat-cv'], 'late diagnostics reply must not remove injected CSS');
+  assert.equal(controller.getSnapshot().diagnostics?.storage?.sessions?.count, 1);
+  m.dispose();
 });

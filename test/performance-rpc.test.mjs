@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -161,4 +162,25 @@ test('handles status, updateUi, updateHost, applyPreset, and diagnostics end-to-
   assert.equal(def.value.ui.chatContentVisibility, false);
   assert.equal(def.value.host.targets.inspectorCaptureFetch.live, true);
   assert.equal(def.value.host.targets.preparedSessionCacheSize.live, 5);
+});
+
+test('diagnostics scans nested session and projcache subdirectories instead of returning 0', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'spig-perf-diag-nested-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const nestedSessionDir = join(dir, 'sessions', 'proj-a', 'sess-1');
+  const nestedProjDir = join(dir, 'storages', 'session_projcache', 'sessions');
+  mkdirSync(nestedSessionDir, { recursive: true });
+  mkdirSync(nestedProjDir, { recursive: true });
+  writeFileSync(join(nestedSessionDir, 'session.v4.jsonl.zstd'), Buffer.alloc(1024));
+  writeFileSync(join(dir, 'sessions', 'proj-a', 'meta.json'), Buffer.alloc(256));
+  writeFileSync(join(nestedProjDir, 'cache-1.bin'), Buffer.alloc(512));
+
+  const store = new PerformanceStore({ filePath: join(dir, 'performance-settings.json'), onWarn() {} });
+  const tuner = createHostTuner({}, { configEditor: null });
+  const diagnostics = createDiagnosticsCollector({}, { dshHomeDir: dir, configEditor: null });
+  const report = await diagnostics.collect({ ui: store.snapshot().ui, host: tuner.readStatus() });
+  assert.equal(report.storage.sessions.count, 2);
+  assert.equal(report.storage.sessions.totalBytes, 1280);
+  assert.equal(report.storage.sessions.largestBytes, 1024);
+  assert.equal(report.storage.projCacheBytes, 512);
 });

@@ -96,6 +96,15 @@ test('fails closed (readOnly) without overwriting corrupt or newer-version files
   await assert.rejects(() => newerStore.updateUi({ chatContentVisibility: true }), { code: 'performance/read-only' });
   assert.equal(readFileSync(newerPath, 'utf8'), newerContent);
   assert.equal(warnings.length, 2);
+
+  const badVersionPath = join(dir, 'bad-version.json');
+  const badVersionContent = JSON.stringify({ version: '2', ui: { chatContentVisibility: true } });
+  writeFileSync(badVersionPath, badVersionContent);
+  const badVersionStore = new PerformanceStore({ filePath: badVersionPath, onWarn: (m) => warnings.push(m) });
+  assert.equal(badVersionStore.snapshot().readOnly, true);
+  assert.equal(badVersionStore.snapshot().problem, 'corrupt');
+  await assert.rejects(() => badVersionStore.updateUi({ chatContentVisibility: true }), { code: 'performance/read-only' });
+  assert.equal(readFileSync(badVersionPath, 'utf8'), badVersionContent);
 });
 
 test('validateUiPatch rejects empty, unknown, and non-boolean patches', () => {

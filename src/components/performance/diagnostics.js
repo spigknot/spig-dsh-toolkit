@@ -32,27 +32,51 @@ async function safeStatSize(filePath) {
   }
 }
 
-async function scanDirBytes(dirPath, { maxFiles = MAX_STAT_FILES } = {}) {
-  let entries;
+const MAX_SCAN_DEPTH = 4;
+
+async function scanDirBytes(dirPath, { maxFiles = MAX_STAT_FILES, maxDepth = MAX_SCAN_DEPTH } = {}) {
+  let rootEntries;
   try {
-    entries = await readdir(dirPath, { withFileTypes: true });
+    rootEntries = await readdir(dirPath, { withFileTypes: true });
   } catch {
     return { count: 0, totalBytes: 0, largestBytes: 0, truncated: false, available: false };
   }
-  const files = entries.filter((entry) => entry.isFile());
-  const truncated = files.length > maxFiles;
-  const slice = truncated ? files.slice(0, maxFiles) : files;
+  const filePaths = [];
+  let totalCount = 0;
+  let truncated = false;
+  const queue = [{ dir: dirPath, entries: rootEntries, depth: 0 }];
+  while (queue.length > 0) {
+    const { dir, entries, depth } = queue.shift();
+    for (const entry of entries) {
+      if (entry.isFile()) {
+        totalCount += 1;
+        if (filePaths.length < maxFiles) {
+          filePaths.push(join(dir, entry.name));
+        } else {
+          truncated = true;
+        }
+      } else if (entry.isDirectory() && depth < maxDepth) {
+        const childDir = join(dir, entry.name);
+        try {
+          const childEntries = await readdir(childDir, { withFileTypes: true });
+          queue.push({ dir: childDir, entries: childEntries, depth: depth + 1 });
+        } catch {
+          // Ignore unreadable subdirectories.
+        }
+      }
+    }
+  }
   let totalBytes = 0;
   let largestBytes = 0;
-  for (let i = 0; i < slice.length; i += STAT_BATCH_SIZE) {
-    const batch = slice.slice(i, i + STAT_BATCH_SIZE);
-    const sizes = await Promise.all(batch.map((entry) => safeStatSize(join(dirPath, entry.name))));
+  for (let i = 0; i < filePaths.length; i += STAT_BATCH_SIZE) {
+    const batch = filePaths.slice(i, i + STAT_BATCH_SIZE);
+    const sizes = await Promise.all(batch.map((filePath) => safeStatSize(filePath)));
     for (const size of sizes) {
       totalBytes += size;
       if (size > largestBytes) largestBytes = size;
     }
   }
-  return { count: files.length, totalBytes, largestBytes, truncated, available: true };
+  return { count: totalCount, totalBytes, largestBytes, truncated, available: true };
 }
 
 function resolveDshHome(ctx, dshHomePathFn, explicitHome) {
