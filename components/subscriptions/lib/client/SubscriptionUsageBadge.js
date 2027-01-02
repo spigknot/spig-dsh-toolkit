@@ -200,7 +200,9 @@ export function createCurrentModelReader(models, sessionId, rpc) {
         if (rpc && multiple && current.model && !parseBadgeRoute(current.model)) {
             const key = `${provider}:${current.model}`;
             const force = options?.force === true;
-            if (!force && key === lastServingKey && Date.now() - lastServingAt < SERVING_ACCOUNT_TTL_MS) {
+            const accounts = status?.providers?.[provider]?.accounts;
+            const cachedAccountPresent = !lastServingAccount || (Array.isArray(accounts) && accounts.some(a => a.key === lastServingAccount));
+            if (!force && cachedAccountPresent && key === lastServingKey && Date.now() - lastServingAt < SERVING_ACCOUNT_TTL_MS) {
                 return lastServingAccount ? { ...current, servingAccount: lastServingAccount } : current;
             }
             const affinity = await callSubscriptionsAuth(rpc, "servingAccount", { provider, sessionId, model: current.model }).catch(() => undefined);
@@ -366,6 +368,7 @@ export function SubscriptionUsageBadge({ rpc, currentModel, t }) {
     // re-render; the model poll mounts once and reads through this ref.
     const currentRef = useRef(currentModel);
     currentRef.current = currentModel;
+    const forceModelReloadRef = useRef(null);
     // Last-known usage and freshness per account (keyed `provider:accountKey`), kept
     // across a failed poll (e.g. a 429 during the server's own negative-cache
     // cooldown) so a row doesn't flicker away — it only disappears once the
@@ -593,20 +596,33 @@ export function SubscriptionUsageBadge({ rpc, currentModel, t }) {
             return;
         let cancelled = false;
         let inflight = false;
+        let pendingForce = false;
         const reload = (options) => {
             const read = currentRef.current;
-            if (read === undefined || inflight || cancelled)
+            if (read === undefined || cancelled)
                 return;
             if (typeof document !== 'undefined' && document.hidden)
                 return;
+            if (inflight) {
+                if (options?.force === true)
+                    pendingForce = true;
+                return;
+            }
             inflight = true;
             void (options ? read(statusRef.current, options) : read(statusRef.current)).then((model) => {
                 if (cancelled)
                     return;
                 setLastSubscription(previous => retainSubscriptionSelection(previous, model));
                 setSelection((previous) => previous?.provider === model?.provider && previous?.model === model?.model && previous?.servingAccount === model?.servingAccount ? previous : model);
-            }, () => { }).finally(() => { inflight = false; });
+            }, () => { }).finally(() => {
+                inflight = false;
+                if (!cancelled && pendingForce) {
+                    pendingForce = false;
+                    reload({ force: true });
+                }
+            });
         };
+        forceModelReloadRef.current = () => reload({ force: true });
         const onVisibility = () => {
             if (typeof document !== 'undefined' && !document.hidden)
                 reload({ force: true });
@@ -617,6 +633,7 @@ export function SubscriptionUsageBadge({ rpc, currentModel, t }) {
             document.addEventListener('visibilitychange', onVisibility);
         return () => {
             cancelled = true;
+            forceModelReloadRef.current = null;
             clearInterval(timer);
             if (typeof document !== 'undefined')
                 document.removeEventListener('visibilitychange', onVisibility);
@@ -681,8 +698,10 @@ export function SubscriptionUsageBadge({ rpc, currentModel, t }) {
     const toggle = () => {
         const next = !open;
         setOpen(next);
-        if (next)
+        if (next) {
             void refresh();
+            forceModelReloadRef.current?.();
+        }
     };
     const pill = (_jsxs("span", { ref: rootRef, style: styles.anchor, children: [_jsx("style", { children: subscriptionChromeCss }), _jsxs("button", { type: "button", className: "dsh-subscription-usage-pill", style: { ...styles.pill, ...(hover || open ? styles.pillActive : {}) }, "aria-haspopup": "dialog", "aria-expanded": open, "aria-label": `${title} · ${label}`, title: title, onMouseEnter: () => { setHover(true); }, onMouseLeave: () => { setHover(false); }, onClick: toggle, children: [_jsx(UsageBadgeIcon, {}), _jsx("span", { style: styles.label, children: label })] }), open && createPortal(_jsxs("div", { ref: panelRef, role: "dialog", "aria-label": title, className: "dsh-subscription-usage-panel", style: { ...styles.panel, ...(pos ?? MEASURE_STYLE) }, children: [_jsx("div", { style: styles.title, children: _jsxs("span", { style: styles.titleLabel, children: [_jsx(UsageBadgeIcon, {}), title] }) }), _jsx("div", { style: styles.titleRule, "aria-hidden": true }), expanded.map((d, index) => (_jsxs("section", { style: index === 0 ? undefined : styles.section, children: [_jsxs("div", { style: styles.providerRow, children: [_jsxs("span", { style: styles.providerName, children: [d.name, d.provider === current && _jsx("span", { style: styles.currentTag, children: translate('usageBadgeCurrent') })] }), d.accounts.length === 1 && _jsx(AccountMeta, { account: d.accounts[0], translate: translate })] }), _jsx("p", { style: { ...styles.providerMeta, whiteSpace: 'normal', overflow: 'visible' }, children: translate('quotaAccountsHint') }), _jsx(CodexExhaustionNotice, { display: d, translate: translate }), d.accounts.map((account, accountIndex) => (_jsxs("div", { style: accountIndex === 0 ? undefined : styles.accountBlock, children: [d.accounts.length > 1 && (_jsx("div", { style: styles.accountRow, children: _jsx(AccountMeta, { account: account, translate: translate }) })), _jsx(UsageFreshness, { usage: account.usage, failed: account.loadFailed === true, t: translate }), d.provider === 'codex' && creditBalanceText(account.usage?.credits, translate) !== undefined && (_jsx("p", { style: styles.providerMeta, children: creditBalanceText(account.usage?.credits, translate) })), !!account.usage?.windows?.length && _jsx(AccountWindows, { windows: account.windows, model: d.provider === badgeSelection?.provider ? badgeSelection.model : undefined, provider: d.provider, translate: translate, mode: quotaMode }, `${d.provider}:${badgeSelection?.model ?? ''}`)] }, account.key)))] }, d.provider)))] }), document.body)] }));
     return (_jsxs(_Fragment, { children: [seat, statsRow !== null && statsRow.isConnected ? createPortal(pill, statsRow) : pill] }));

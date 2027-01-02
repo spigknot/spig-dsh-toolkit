@@ -124,7 +124,7 @@ export function apply(ctx) {
             ui: {
                 kind: 'popupSelect',
                 options: async (session) => {
-                    const state = await createSpeedLoader(connection, models, session.sessionId)();
+                    const state = await createSpeedLoader(connection, models, session.sessionId)({ force: true });
                     if (!state.visible)
                         throw new Error(t('commandFastUnavailable'));
                     return [

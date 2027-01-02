@@ -49,7 +49,7 @@ function createWindow() {
 function loadSubscriptionsClient(react) {
   const patched = bundleSource.replace(
     'exports.apply = apply;',
-    'exports.SpeedSelect = SpeedSelect; exports.createSpeedLoader = createSpeedLoader; exports.createSpeedSetter = createSpeedSetter; exports.createCurrentModelReader = createCurrentModelReader; exports.SubscriptionUsageBadge = SubscriptionUsageBadge; exports.apply = apply;',
+    'exports.SpeedSelect = SpeedSelect; exports.createSpeedLoader = createSpeedLoader; exports.createSpeedSetter = createSpeedSetter; exports.invalidateAllSpeedState = invalidateAllSpeedState; exports.createCurrentModelReader = createCurrentModelReader; exports.SubscriptionUsageBadge = SubscriptionUsageBadge; exports.apply = apply;',
   );
   assert.notEqual(patched, bundleSource, 'bundle export marker must exist');
   const win = createWindow();
@@ -446,6 +446,11 @@ test('createCurrentModelReader caches servingAccount for 15 s and SubscriptionUs
   await read(status);
   assert.equal(servingCalls, 4);
 
+  // Removing the cached servingAccount from status forces an immediate cache miss.
+  const rotatedStatus = { providers: { codex: { accounts: [{ key: 'acc-2' }, { key: 'acc-3' }] } } };
+  await read(rotatedStatus);
+  assert.equal(servingCalls, 5, 'missing cached servingAccount must bypass 15 s TTL immediately');
+
   // When badge displayMode is hidden, SubscriptionUsageBadge registers zero 3 s model polls.
   win.localStorage = { getItem: (k) => (k === 'dsh.subscriptions.usageBadgeMode' ? 'hidden' : null), setItem() {} };
   let modelReads = 0;
@@ -457,5 +462,64 @@ test('createCurrentModelReader caches servingAccount for 15 s and SubscriptionUs
   await settle();
   assert.equal(modelReads, 0, 'hidden displayMode skips initial model read');
   assert.equal(timers.count(3000), 0, 'hidden displayMode does not schedule 3 s model polling');
+  runtime.unmount();
+});
+
+test('SpeedSelect forced invalidation during an in-flight poll never drops or re-seeds stale cache', async (t) => {
+  const { runtime, exports } = setup(t);
+  const realNow = Date.now;
+  let now = 9_000_000;
+  Date.now = () => now;
+  t.after(() => { Date.now = realNow; });
+
+  let speedCalls = 0;
+  let releaseFirstSpeed;
+  const firstSpeedGate = new Promise((r) => { releaseFirstSpeed = r; });
+  let tier = 'standard';
+  const rpc = {
+    async call(_channel, endpoint, payload) {
+      if (endpoint === 'subscriptions-auth.speed') {
+        speedCalls += 1;
+        const callNum = speedCalls;
+        if (callNum === 1) await firstSpeedGate;
+        return { ok: true, value: { tier: callNum === 1 ? 'standard' : tier, fastModels: ['gpt-5.4'] } };
+      }
+      if (endpoint === 'subscriptions-auth.setSpeed') {
+        tier = payload.tier;
+        return { ok: true, value: { ok: true } };
+      }
+      return { ok: true, value: {} };
+    },
+  };
+  const models = () => ({ directoryFor: () => ({ load: async () => ({ current: { provider: 'codex', model: 'gpt-5.4' } }) }) });
+  const loadSpeed = exports.createSpeedLoader({ rpc }, models, 'sess-race');
+  const setSpeed = exports.createSpeedSetter({ rpc }, 'sess-race', models);
+
+  runtime.mount(exports.SpeedSelect, { loadSpeed, setSpeed, t: (key) => key });
+  await settle();
+  assert.equal(speedCalls, 1, 'initial speed RPC is in flight');
+
+  // While initial poll is in flight, /fast calls setSpeed -> invalidates cache & notifies SpeedSelect.
+  assert.equal(await setSpeed('fast', 'gpt-5.4'), true);
+  // Now release the stale first speed RPC.
+  releaseFirstSpeed();
+  await settle();
+  await settle();
+
+  assert.equal(speedCalls, 2, 'forced invalidation queued while inflight must trigger follow-up fetch');
+  assert.equal(runtime.state(0).value.tier, 'fast', 'SpeedSelect must settle on post-change tier, not stale in-flight tier');
+
+  // A subsequent cached read must also see fast (stale response must not have seeded cache).
+  const cached = await loadSpeed();
+  assert.equal(cached.tier, 'fast');
+  assert.equal(speedCalls, 2);
+
+  // Global invalidation (e.g. setCodexFast in Settings) clears cache and notifies all mounted SpeedSelects.
+  tier = 'standard';
+  exports.invalidateAllSpeedState(rpc);
+  await settle();
+  assert.equal(speedCalls, 3, 'invalidateAllSpeedState must trigger immediate reload');
+  assert.equal(runtime.state(0).value.tier, 'standard');
+
   runtime.unmount();
 });

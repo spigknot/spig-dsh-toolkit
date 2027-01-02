@@ -4995,6 +4995,7 @@ function SubscriptionsSection(props) {
 		setCodexFastBusy(true);
 		try {
 			await callSubscriptionsAuth(rpc, "setCodexFast", { value: enabled });
+			invalidateAllSpeedState(rpc);
 			await refresh();
 		} catch (error) {
 			setProviderError("codex", error instanceof Error ? error.message : String(error));
@@ -7427,16 +7428,34 @@ function VideoGenerateToolview(props) {
 //#region src/client/SpeedSelect.tsx
 /** Cache Codex speed responses across 3 s model-switch checks; invalidated immediately on setSpeed, model switch, menu open, or tab visibility return. */
 const SPEED_CACHE_TTL_MS = 3e4;
+const SPEED_CACHE_MAX_ENTRIES = 64;
 const speedStateCache = new WeakMap();
+const speedCacheEpoch = new WeakMap();
 const speedChangeListeners = new WeakMap();
 function canWeakKeySpeed(value) {
 	return value !== null && (typeof value === "object" || typeof value === "function");
 }
+function getSpeedEpoch(rpc) {
+	return canWeakKeySpeed(rpc) ? speedCacheEpoch.get(rpc) ?? 0 : 0;
+}
+function bumpSpeedEpoch(rpc) {
+	if (!canWeakKeySpeed(rpc)) return;
+	speedCacheEpoch.set(rpc, (speedCacheEpoch.get(rpc) ?? 0) + 1);
+}
 function invalidateSpeedState(rpc, sessionId) {
 	if (!canWeakKeySpeed(rpc)) return;
+	bumpSpeedEpoch(rpc);
 	speedStateCache.get(rpc)?.delete(sessionId);
 	const listeners = speedChangeListeners.get(rpc)?.get(sessionId);
 	if (listeners) for (const fn of [...listeners]) fn();
+}
+function invalidateAllSpeedState(rpc) {
+	if (!canWeakKeySpeed(rpc)) return;
+	bumpSpeedEpoch(rpc);
+	speedStateCache.delete(rpc);
+	const bySession = speedChangeListeners.get(rpc);
+	if (!bySession) return;
+	for (const listeners of [...bySession.values()]) for (const fn of [...listeners]) fn();
 }
 function subscribeSpeedChange(rpc, sessionId, listener) {
 	if (!canWeakKeySpeed(rpc)) return () => {};
@@ -7487,9 +7506,14 @@ function createSpeedLoader(connection, models, sessionId) {
 		const force = options?.force === true;
 		const rpc = connection?.rpc;
 		if (!force && canWeakKeySpeed(rpc)) {
-			const cached = speedStateCache.get(rpc)?.get(sessionId);
-			if (cached && cached.model === current.model && Date.now() - cached.fetchedAt < SPEED_CACHE_TTL_MS) return cached.result;
+			const bySession = speedStateCache.get(rpc);
+			const cached = bySession?.get(sessionId);
+			if (cached) {
+				if (Date.now() - cached.fetchedAt >= SPEED_CACHE_TTL_MS) bySession.delete(sessionId);
+				else if (cached.model === current.model) return cached.result;
+			}
 		}
+		const startEpoch = getSpeedEpoch(rpc);
 		const state = await callSubscriptionsAuth(connection.rpc, "speed", {
 			sessionId,
 			model: current.model
@@ -7502,11 +7526,15 @@ function createSpeedLoader(connection, models, sessionId) {
 			tier: state.tier,
 			...visible ? { model: current.model } : {}
 		};
-		if (canWeakKeySpeed(rpc)) {
+		if (canWeakKeySpeed(rpc) && getSpeedEpoch(rpc) === startEpoch) {
 			let bySession = speedStateCache.get(rpc);
 			if (!bySession) {
 				bySession = new Map();
 				speedStateCache.set(rpc, bySession);
+			}
+			if (!bySession.has(sessionId) && bySession.size >= SPEED_CACHE_MAX_ENTRIES) {
+				const oldest = bySession.keys().next().value;
+				if (oldest !== void 0) bySession.delete(oldest);
 			}
 			bySession.set(sessionId, {
 				model: current.model,
@@ -7516,6 +7544,7 @@ function createSpeedLoader(connection, models, sessionId) {
 		}
 		return result;
 	};
+	load.sessionId = sessionId;
 	load.subscribe = (listener) => subscribeSpeedChange(connection?.rpc, sessionId, listener);
 	return load;
 }
@@ -7578,17 +7607,27 @@ function SpeedSelect({ loadSpeed, setSpeed, t }) {
 			if (loaded && id === generation.current) setState((previous) => sameSpeedState(previous, loaded) ? previous : loaded);
 		} catch {}
 	};
+	const loadSessionKey = loadSpeed?.sessionId;
 	(0, react.useEffect)(() => {
 		if (loadRef.current === void 0) return;
 		mounted.current = true;
 		let cancelled = false;
 		let inflight = false;
+		let pendingForce = false;
 		const reload = (options) => {
-			if (loadRef.current === void 0 || inflight || cancelled) return;
+			if (loadRef.current === void 0 || cancelled) return;
 			if (typeof document !== "undefined" && document.hidden) return;
+			if (inflight) {
+				if (options?.force === true) pendingForce = true;
+				return;
+			}
 			inflight = true;
 			refresh(options).finally(() => {
 				inflight = false;
+				if (!cancelled && pendingForce) {
+					pendingForce = false;
+					reload({ force: true });
+				}
 			});
 		};
 		const onVisibility = () => {
@@ -7606,7 +7645,7 @@ function SpeedSelect({ loadSpeed, setSpeed, t }) {
 			unsubscribeSpeed?.();
 			if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
 		};
-	}, []);
+	}, [loadSessionKey]);
 	(0, react.useEffect)(() => {
 		if (!open) return;
 		const closeOutside = (event) => {
@@ -7977,7 +8016,9 @@ function createCurrentModelReader(models, sessionId, rpc) {
 		if (rpc && multiple && current.model && !parseBadgeRoute(current.model)) {
 			const key = `${provider}:${current.model}`;
 			const force = options?.force === true;
-			if (!force && key === lastServingKey && Date.now() - lastServingAt < SERVING_ACCOUNT_TTL_MS) {
+			const accounts = status?.providers?.[provider]?.accounts;
+			const cachedAccountPresent = !lastServingAccount || Array.isArray(accounts) && accounts.some((a) => a.key === lastServingAccount);
+			if (!force && cachedAccountPresent && key === lastServingKey && Date.now() - lastServingAt < SERVING_ACCOUNT_TTL_MS) {
 				return lastServingAccount ? { ...current, servingAccount: lastServingAccount } : current;
 			}
 			const affinity = await callSubscriptionsAuth(rpc, "servingAccount", { provider, sessionId, model: current.model }).catch(() => undefined);
@@ -8160,6 +8201,7 @@ function SubscriptionUsageBadge({ rpc, currentModel, t }) {
 	const seatRef = (0, react.useRef)(null);
 	const currentRef = (0, react.useRef)(currentModel);
 	currentRef.current = currentModel;
+	const forceModelReloadRef = (0, react.useRef)(null);
 	const lastKnownRef = (0, react.useRef)(/* @__PURE__ */ new Map());
 	const failedAccountsRef = (0, react.useRef)(/* @__PURE__ */ new Set());
 	const namesRevision = (0, react.useRef)(0);
@@ -8389,10 +8431,15 @@ function SubscriptionUsageBadge({ rpc, currentModel, t }) {
 		if (displayMode === "hidden" || currentRef.current === void 0) return;
 		let cancelled = false;
 		let inflight = false;
+		let pendingForce = false;
 		const reload = (options) => {
 			const read = currentRef.current;
-			if (read === void 0 || inflight || cancelled) return;
+			if (read === void 0 || cancelled) return;
 			if (typeof document !== "undefined" && document.hidden) return;
+			if (inflight) {
+				if (options?.force === true) pendingForce = true;
+				return;
+			}
 			inflight = true;
 			(options ? read(statusRef.current, options) : read(statusRef.current)).then((model) => {
 				if (cancelled) return;
@@ -8400,8 +8447,13 @@ function SubscriptionUsageBadge({ rpc, currentModel, t }) {
 				setSelection((previous) => sameSubscriptionSelection(previous, model) ? previous : model);
 			}, () => {}).finally(() => {
 				inflight = false;
+				if (!cancelled && pendingForce) {
+					pendingForce = false;
+					reload({ force: true });
+				}
 			});
 		};
+		forceModelReloadRef.current = () => reload({ force: true });
 		const onVisibility = () => {
 			if (typeof document !== "undefined" && !document.hidden) reload({ force: true });
 		};
@@ -8410,6 +8462,7 @@ function SubscriptionUsageBadge({ rpc, currentModel, t }) {
 		if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
 		return () => {
 			cancelled = true;
+			forceModelReloadRef.current = null;
 			clearInterval(timer);
 			if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
 		};
@@ -8478,7 +8531,10 @@ function SubscriptionUsageBadge({ rpc, currentModel, t }) {
 	const toggle = () => {
 		const next = !open;
 		setOpen(next);
-		if (next) refresh();
+		if (next) {
+			refresh();
+			forceModelReloadRef.current?.();
+		}
 	};
 	const pill = /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("span", {
 		ref: rootRef,
@@ -9008,7 +9064,7 @@ function apply(ctx, host) {
 			ui: {
 				kind: "popupSelect",
 				options: async (session) => {
-					const state = await createSpeedLoader(connection, models, session.sessionId)();
+					const state = await createSpeedLoader(connection, models, session.sessionId)({ force: true });
 					if (!state.visible) throw new Error(t("commandFastUnavailable"));
 					return [{
 						id: "standard",

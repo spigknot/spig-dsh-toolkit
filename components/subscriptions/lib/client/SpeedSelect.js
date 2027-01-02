@@ -17,19 +17,42 @@ import { callSubscriptionsAuth } from './SubscriptionsSection.js';
 import { subscriptionChromeCss } from './provider-settings-styles.js';
 import { en } from './locales.js';
 const SPEED_CACHE_TTL_MS = 30_000;
+const SPEED_CACHE_MAX_ENTRIES = 64;
 const speedStateCache = new WeakMap();
+const speedCacheEpoch = new WeakMap();
 const speedChangeListeners = new WeakMap();
 function canWeakKeySpeed(value) {
     return value !== null && (typeof value === 'object' || typeof value === 'function');
 }
+function getSpeedEpoch(rpc) {
+    return canWeakKeySpeed(rpc) ? (speedCacheEpoch.get(rpc) ?? 0) : 0;
+}
+function bumpSpeedEpoch(rpc) {
+    if (!canWeakKeySpeed(rpc)) return;
+    speedCacheEpoch.set(rpc, (speedCacheEpoch.get(rpc) ?? 0) + 1);
+}
 function invalidateSpeedState(rpc, sessionId) {
     if (!canWeakKeySpeed(rpc))
         return;
+    bumpSpeedEpoch(rpc);
     speedStateCache.get(rpc)?.delete(sessionId);
     const listeners = speedChangeListeners.get(rpc)?.get(sessionId);
     if (listeners)
         for (const fn of [...listeners])
             fn();
+}
+export function invalidateAllSpeedState(rpc) {
+    if (!canWeakKeySpeed(rpc))
+        return;
+    bumpSpeedEpoch(rpc);
+    speedStateCache.delete(rpc);
+    const bySession = speedChangeListeners.get(rpc);
+    if (!bySession)
+        return;
+    for (const listeners of [...bySession.values()]) {
+        for (const fn of [...listeners])
+            fn();
+    }
 }
 function subscribeSpeedChange(rpc, sessionId, listener) {
     if (!canWeakKeySpeed(rpc))
@@ -82,10 +105,18 @@ export function createSpeedLoader(connection, models, sessionId) {
         const force = options?.force === true;
         const rpc = connection?.rpc;
         if (!force && canWeakKeySpeed(rpc)) {
-            const cached = speedStateCache.get(rpc)?.get(sessionId);
-            if (cached && cached.model === current.model && Date.now() - cached.fetchedAt < SPEED_CACHE_TTL_MS)
-                return cached.result;
+            const bySession = speedStateCache.get(rpc);
+            const cached = bySession?.get(sessionId);
+            if (cached) {
+                if (Date.now() - cached.fetchedAt >= SPEED_CACHE_TTL_MS) {
+                    bySession.delete(sessionId);
+                }
+                else if (cached.model === current.model) {
+                    return cached.result;
+                }
+            }
         }
+        const startEpoch = getSpeedEpoch(rpc);
         const state = await callSubscriptionsAuth(connection.rpc, 'speed', {
             sessionId, model: current.model,
         });
@@ -96,16 +127,22 @@ export function createSpeedLoader(connection, models, sessionId) {
             throw new Error('Model changed while loading speed');
         }
         const result = { visible, tier: state.tier, ...(visible ? { model: current.model } : {}) };
-        if (canWeakKeySpeed(rpc)) {
+        if (canWeakKeySpeed(rpc) && getSpeedEpoch(rpc) === startEpoch) {
             let bySession = speedStateCache.get(rpc);
             if (!bySession) {
                 bySession = new Map();
                 speedStateCache.set(rpc, bySession);
             }
+            if (!bySession.has(sessionId) && bySession.size >= SPEED_CACHE_MAX_ENTRIES) {
+                const oldest = bySession.keys().next().value;
+                if (oldest !== undefined)
+                    bySession.delete(oldest);
+            }
             bySession.set(sessionId, { model: current.model, result, fetchedAt: Date.now() });
         }
         return result;
     };
+    load.sessionId = sessionId;
     load.subscribe = (listener) => subscribeSpeedChange(connection?.rpc, sessionId, listener);
     return load;
 }
@@ -175,20 +212,33 @@ export function SpeedSelect({ loadSpeed, setSpeed, t }) {
         }
         catch { /* preserve the last confirmed state; a later poll can retry */ }
     };
+    const loadSessionKey = loadSpeed?.sessionId;
     useEffect(() => {
         if (loadRef.current === undefined)
             return;
         mounted.current = true;
         let cancelled = false;
         let inflight = false;
+        let pendingForce = false;
         const reload = (options) => {
             const load = loadRef.current;
-            if (load === undefined || inflight || cancelled)
+            if (load === undefined || cancelled)
                 return;
             if (typeof document !== 'undefined' && document.hidden)
                 return;
+            if (inflight) {
+                if (options?.force === true)
+                    pendingForce = true;
+                return;
+            }
             inflight = true;
-            void refresh(options).finally(() => { inflight = false; });
+            void refresh(options).finally(() => {
+                inflight = false;
+                if (!cancelled && pendingForce) {
+                    pendingForce = false;
+                    reload({ force: true });
+                }
+            });
         };
         const onVisibility = () => {
             if (typeof document !== 'undefined' && !document.hidden)
@@ -209,7 +259,7 @@ export function SpeedSelect({ loadSpeed, setSpeed, t }) {
             if (typeof document !== 'undefined')
                 document.removeEventListener('visibilitychange', onVisibility);
         };
-    }, []);
+    }, [loadSessionKey]);
     useEffect(() => {
         if (!open)
             return;
