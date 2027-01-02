@@ -49,6 +49,7 @@ const loaded = [
   await loadComponent("./mobile.js", "mobileComponent", "mobile"),
   await loadComponent("./stt.js", "sttComponent", "stt"),
   await loadComponent("./operations.js", "operationsComponent", "operations", false),
+  await loadComponent("./performance.js", "performanceComponent", "performance", false),
 ];
 
 export const DEFAULT_COMPONENTS = loaded.filter((component) => component !== null);

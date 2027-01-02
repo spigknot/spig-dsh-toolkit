@@ -28,7 +28,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ORDER = [
   'subscriptions', 'thinking-provider', 'session-search', 'general-configs',
   'subagent-selection', 'archive-manager', 'compaction-selector', 'mobile', 'stt',
-  'operations',
+  'operations', 'performance',
 ];
 
 // Physical unit of each component: host wrapper + subtree + owned client
@@ -75,6 +75,10 @@ const UNITS = {
   operations: [
     'src/components/operations.js', 'src/components/operations',
     'src/client/operations-client.js',
+  ],
+  performance: [
+    'src/components/performance.js', 'src/components/performance',
+    'src/client/performance-client.js',
   ],
 };
 const CORE_CLIENT_FILES = new Set([

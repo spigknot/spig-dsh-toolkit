@@ -68,7 +68,7 @@ if (executable) {
       timer: { setTimeout: () => () => {}, setInterval: () => () => {} },
     };
     for (const [name, value] of Object.entries(services)) ctx.reflect.provide(name, value);
-    for (const id of ['stt', 'mobile', 'session-search', 'archive-manager', 'compaction-selector', 'subagent-selection', 'subscriptions', 'operations']) {
+    for (const id of ['stt', 'mobile', 'session-search', 'archive-manager', 'compaction-selector', 'subagent-selection', 'subscriptions', 'operations', 'performance']) {
       await ctx.plugin(DEFAULT_COMPONENTS.find(c => c.id === id).hostPlugin, {}).await();
     }
     const transport = ctx.connection.createSharedFetchHandler('/api');
@@ -97,6 +97,10 @@ if (executable) {
       ['spig-operations.metrics', 'operations/bad-request', 403],
       ['spig-operations.fast', 'operations/bad-request', 403],
       ['spig-operations.powershell', process.platform === 'win32' ? 'ok' : 'operations/unsupported', 403],
+      ['spig-performance.status', 'ok', 403],
+      ['spig-performance.updateUi', 'performance/bad-request', 403],
+      ['spig-performance.updateHost', 'performance/bad-request', 403],
+      ['spig-performance.applyPreset', 'performance/bad-request', 403],
       ['spig-archive.capabilities', 'ok', 'archive/forbidden'],
       ['spig-compaction.set', 'compaction/bad-request', 'compaction/forbidden'],
       ['spig-subagent.get', 'ok', 'spig-subagent/forbidden'],
@@ -263,7 +267,7 @@ if (executable) {
 
     // Exercise all real host wrappers with offline business services and no legacy Mobile.
     const allIds = ['subscriptions', 'thinking-provider', 'session-search', 'general-configs',
-      'subagent-selection', 'archive-manager', 'compaction-selector', 'mobile', 'stt', 'operations'];
+      'subagent-selection', 'archive-manager', 'compaction-selector', 'mobile', 'stt', 'operations', 'performance'];
     assert.deepEqual([...ids].sort(), [...allIds].sort());
     await mount(requireDsh('@deepseek-ai/dsh-llm').default);
     const adapters = ctx.get('llm').adapters;
@@ -280,7 +284,8 @@ if (executable) {
       if (!ctx.get(key)) ctx.reflect.provide(key, service);
     }
     const allConfig = { statePath, generalConfigs: { statePath: join(home, 'general-test.json') },
-      operations: { statePath: join(home, 'operations-test.json') } };
+      operations: { statePath: join(home, 'operations-test.json') },
+      performance: { settingsPath: join(home, 'performance-test.json') } };
     const allHost = await mount(toolkit, allConfig);
     for (const id of allIds) {
       const row = await toggle(id, true);
@@ -294,6 +299,7 @@ if (executable) {
       assert.ok(routes.has('/api/mobile-nav.session.delete'));
       assert.ok(routes.has('/api/spig-stt.ticket'));
       assert.ok(routes.has('/api/spig-operations.status'));
+      assert.ok(routes.has('/api/spig-performance.status'));
       assertConsumer();
     };
     await assertTogether();

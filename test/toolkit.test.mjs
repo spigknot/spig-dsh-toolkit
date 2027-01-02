@@ -646,6 +646,7 @@ test("DEFAULT_COMPONENTS lists only toggleable components", () => {
     subscriptions: true, 'thinking-provider': true, 'session-search': false,
     'general-configs': true, 'subagent-selection': true, 'archive-manager': false,
     'compaction-selector': true, mobile: true, stt: true, operations: false,
+    performance: false,
   });
 });
 
@@ -687,6 +688,7 @@ test('components link to their registered client settings sections', () => {
   assert.equal(registry.get('compaction-selector').settingsSectionId, 'spig-compaction-selector');
   assert.equal(registry.get('stt').settingsSectionId, 'spig-stt');
   assert.equal(registry.get('operations')?.settingsSectionId, 'spig-operations');
+  assert.equal(registry.get('performance')?.settingsSectionId, 'spig-performance');
   assert.equal(registry.get('mobile')?.settingsSectionId, 'spig-mobile');
 });
 

@@ -91,6 +91,12 @@ const CLIENT_COMPONENTS = [
     factoryFn: "createOperationsClient",
   },
   {
+    id: "performance",
+    path: join(root, "src", "client", "performance-client.js"),
+    kind: "inline-factory",
+    factoryFn: "createPerformanceClient",
+  },
+  {
     id: "archive-manager",
     path: join(root, "src", "client", "archive-manager-client.js"),
     kind: "inline-factory",

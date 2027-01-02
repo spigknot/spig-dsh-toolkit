@@ -20,6 +20,8 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
       generalConfigsDescription: "Small utilities, each with its own switch: sidebar settings gear and to-do list reminder.",
       operationsTitle: "SPIG Ops",
       operationsDescription: "Optional efficiency for agent work, with the local usage metrics. Turning it off never affects access to models.",
+      performanceTitle: "Performance",
+      performanceDescription: "Optional UI rendering and host tuning fixes with individual switches, 1-click presets, and on-demand diagnostics. Off by default.",
       compactionSelectorTitle: "Compaction",
       compactionSelectorDescription: "Choose the model that summarizes history when a conversation is compacted, with an optional fallback.",
       subagentSelectionTitle: "Subagents",
@@ -87,6 +89,8 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
       generalConfigsDescription: "Pequenas utilidades, cada uma com seu próprio interruptor: engrenagem na barra lateral e lembrete da to-do list.",
       operationsTitle: "SPIG Ops",
       operationsDescription: "Eficiência opcional para o trabalho do agente, com as métricas locais de uso. Desligar nunca afeta o acesso aos modelos.",
+      performanceTitle: "Performance",
+      performanceDescription: "Otimizações opcionais de interface e do Host com interruptores individuais, presets de 1 clique e diagnóstico sob demanda. Desligado por padrão.",
       compactionSelectorTitle: "Compaction",
       compactionSelectorDescription: "Escolha o modelo que resume o histórico ao compactar uma conversa, com fallback opcional.",
       subagentSelectionTitle: "Subagents",
@@ -252,6 +256,7 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
     "spig-stt": "stt",
     "spig-general": "general",
     "spig-operations": "operations",
+    "spig-performance": "performance",
     "spig-mobile": "mobile",
   };
 
@@ -368,7 +373,7 @@ function createToolkitClient(require, componentFactories, clientIdentity = null)
     }, [controller]);
 
     const textFor = (component, field) => {
-      const prefix = { "session-search": "sessionSearch", "subagent-selection": "subagentSelection", "general-configs": "generalConfigs", "operations": "operations", "archive-manager": "archiveManager", "compaction-selector": "compactionSelector", "mobile": "mobile", "stt": "stt" }[component.id];
+      const prefix = { "session-search": "sessionSearch", "subagent-selection": "subagentSelection", "general-configs": "generalConfigs", "operations": "operations", "performance": "performance", "archive-manager": "archiveManager", "compaction-selector": "compactionSelector", "mobile": "mobile", "stt": "stt" }[component.id];
       return prefix ? t(prefix + (field === "title" ? "Title" : "Description")) : component[field];
     };
     const allDisabled = components.length > 0 && components.every((c) => !c.enabled);
