@@ -901,6 +901,83 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
     };
   }
 
+  const EMPTY_NOTICE_SNAPSHOT = Object.freeze({ notices: Object.freeze([]), loading: false, error: undefined, revision: 0 });
+  const EMPTY_NOTICE_SOURCE = Object.freeze({
+    getSnapshot: () => EMPTY_NOTICE_SNAPSHOT,
+    subscribe: () => () => {},
+    start: () => EMPTY_NOTICE_SNAPSHOT,
+    stop: () => {},
+    reload: async () => EMPTY_NOTICE_SNAPSHOT,
+    reloadStale: async () => EMPTY_NOTICE_SNAPSHOT,
+  });
+  // Per-factory shared notice source pool keyed weakly by connection and
+  // strongly by sessionId while at least one turn-tail consumer holds a lease.
+  // Prevents N rendered turns in a conversation from firing N simultaneous
+  // `spig-compaction.notices` RPCs and N duplicate eventSource subscriptions.
+  const sharedNoticePool = new WeakMap();
+
+  function acquireSharedNoticeSource(connection, sessionId, sessionsOf, attachDelays = ATTACH_RETRY_DELAYS_MS) {
+    if (!connection || typeof connection !== "object" || typeof sessionId !== "string" || sessionId.length === 0) {
+      return EMPTY_NOTICE_SOURCE;
+    }
+    let bySession = sharedNoticePool.get(connection);
+    if (!bySession) {
+      bySession = new Map();
+      sharedNoticePool.set(connection, bySession);
+    }
+    let entry = bySession.get(sessionId);
+    if (!entry) {
+      let latestSessionsOf = sessionsOf;
+      const resolveSessions = () => (typeof latestSessionsOf === "function" ? latestSessionsOf() : undefined);
+      const inner = createNoticeSource(connection, sessionId, resolveSessions, undefined, attachDelays);
+      entry = {
+        inner,
+        refs: 0,
+        setSessionsOf(fn) {
+          if (typeof fn === "function") latestSessionsOf = fn;
+        },
+      };
+      bySession.set(sessionId, entry);
+    } else {
+      entry.setSessionsOf(sessionsOf);
+    }
+    let held = false;
+    return {
+      getSnapshot: () => entry.inner.getSnapshot(),
+      subscribe: (fn) => entry.inner.subscribe(fn),
+      start() {
+        if (held) return entry.inner.getSnapshot();
+        held = true;
+        // Re-register if React StrictMode re-runs the effect on the same
+        // memoized lease after a 1->0 cleanup and no newer entry replaced it.
+        let map = sharedNoticePool.get(connection);
+        if (!map) {
+          map = new Map();
+          sharedNoticePool.set(connection, map);
+        }
+        if (!map.has(sessionId)) map.set(sessionId, entry);
+        entry.refs += 1;
+        if (entry.refs === 1) return entry.inner.start();
+        return entry.inner.getSnapshot();
+      },
+      stop() {
+        if (!held) return;
+        held = false;
+        entry.refs = Math.max(0, entry.refs - 1);
+        if (entry.refs === 0) {
+          entry.inner.stop();
+          const map = sharedNoticePool.get(connection);
+          if (map && map.get(sessionId) === entry) {
+            map.delete(sessionId);
+            if (map.size === 0) sharedNoticePool.delete(connection);
+          }
+        }
+      },
+      reload: () => entry.inner.reload(),
+      reloadStale: () => entry.inner.reloadStale(),
+    };
+  }
+
   function routeLabel(route, providers) {
     if (!isRoute(route)) return "";
     const provider = (providers ?? []).find((p) => p.id === route.provider);
@@ -1221,7 +1298,7 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
     const h = React.createElement;
     const anchor = isTurnNumber(turnNumber) ? turnNumber : turnNumberOf({ turn });
     const source = React.useMemo(
-      () => createNoticeSource(connection, sessionId, sessionsOf, undefined, ATTACH_RETRY_DELAYS_MS),
+      () => acquireSharedNoticeSource(connection, sessionId, sessionsOf, ATTACH_RETRY_DELAYS_MS),
       // eslint-disable-next-line react-hooks/exhaustive-deps
       [connection, sessionId, sessionsOf],
     );
@@ -1338,6 +1415,7 @@ function createCompactionSelectorClient(require, Slider, ModelSelect, { Settings
     editorFieldReducer,
     createCompactionSelectorController,
     createNoticeSource,
+    acquireSharedNoticeSource,
     Section: SelectorCard,
     ChatNoticeLine,
     CompactionChatNotice,

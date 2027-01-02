@@ -905,3 +905,119 @@ test("turn anchor: the chat line shows only on the turn the compaction ran in", 
   assert.equal(turnNumberOf({ turn: { turn: -1 } }), undefined);
   assert.equal(turnNumberOf({ turn: { turn: 1.5 } }), undefined);
 });
+
+async function waitForCondition(pred, label, timeoutMs = 1500) {
+  const end = Date.now() + timeoutMs;
+  while (!pred()) {
+    if (Date.now() > end) throw new Error(`timeout: ${label}`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+test("shared notice pool deduplicates 17 simultaneous turns into 1 RPC and 1 subscription, then cleans up on last unmount", async () => {
+  const { acquireSharedNoticeSource, noticesForTurn } = loadFactory();
+  let calls = 0;
+  let releaseRpc;
+  const gate = new Promise((resolve) => { releaseRpc = resolve; });
+  const board = [
+    { at: "1", outcome: "primary", reasonCode: "ok", model: "p/m1", turn: 3 },
+    { at: "2", outcome: "primary", reasonCode: "ok", model: "p/m2", turn: 12 },
+  ];
+  const connection = {
+    rpc: {
+      async call(path, method, payload) {
+        assert.equal(path, "/api");
+        assert.equal(method, "spig-compaction.notices");
+        calls += 1;
+        await gate;
+        return { ok: true, value: { notices: [...board], sessionId: payload.sessionId } };
+      },
+    },
+  };
+  const es = fakeEventSource();
+  const sessionsOf = () => ({ binding: (id) => (id === "sess-long" ? { eventSource: es } : undefined) });
+
+  // 17 rendered turns mount simultaneously for the same session.
+  const leases = Array.from({ length: 17 }, () => acquireSharedNoticeSource(connection, "sess-long", sessionsOf, []));
+  const seen = Array.from({ length: 17 }, () => 0);
+  const unsubs = leases.map((lease, idx) => lease.subscribe(() => { seen[idx] += 1; }));
+  for (const lease of leases) lease.start();
+
+  assert.equal(calls, 1, "17 simultaneous turns must issue exactly 1 spig-compaction.notices RPC");
+  assert.equal(es.listenerCount(), 1, "17 simultaneous turns must share 1 eventSource subscription");
+
+  releaseRpc();
+  await waitForCondition(() => leases[0].getSnapshot().notices.length === 2, "shared snapshot updates all turns");
+  for (let i = 0; i < 17; i++) {
+    assert.equal(leases[i].getSnapshot().notices.length, 2);
+    assert.ok(seen[i] >= 1);
+  }
+  assert.equal(noticesForTurn(leases[2].getSnapshot().notices, 3).length, 1);
+  assert.equal(noticesForTurn(leases[11].getSnapshot().notices, 12).length, 1);
+
+  // An 18th turn mounting later joins the live source with zero extra RPCs.
+  const lease18 = acquireSharedNoticeSource(connection, "sess-long", sessionsOf, []);
+  lease18.start();
+  assert.equal(calls, 1, "late-mounting turn must reuse live notice source without refetching");
+  assert.equal(lease18.getSnapshot().notices.length, 2);
+
+  // A compaction/end event reloads once across all 18 turns.
+  board.push({ at: "3", outcome: "primary", reasonCode: "ok", model: "p/m3", turn: 18 });
+  es.emit({ kind: "append", entries: [endEntry(50, { turn: 18 })] });
+  await waitForCondition(() => lease18.getSnapshot().notices.length === 3, "shared reload lands for all turns");
+  assert.equal(calls, 2, "compaction/end must trigger 1 shared reload, not 18");
+  assert.equal(leases[0].getSnapshot().notices.length, 3);
+
+  // Unmounting 17 turns keeps the shared subscription alive; unmounting the last stops & evicts.
+  for (let i = 0; i < 17; i++) {
+    unsubs[i]();
+    leases[i].stop();
+  }
+  assert.equal(es.listenerCount(), 1, "subscription stays active while last consumer remains");
+  lease18.stop();
+  assert.equal(es.listenerCount(), 0, "last unmount stops source and detaches eventSource");
+
+  // Re-entering the session after full unmount fetches fresh state.
+  const fresh = acquireSharedNoticeSource(connection, "sess-long", sessionsOf, []);
+  fresh.start();
+  await waitForCondition(() => calls === 3, "re-entering session after full unmount fetches fresh notices");
+  fresh.stop();
+  assert.equal(es.listenerCount(), 0);
+
+  // Missing/empty sessionId is inert (0 RPCs).
+  const empty = acquireSharedNoticeSource(connection, "", sessionsOf, []);
+  empty.start();
+  empty.stop();
+  const undef = acquireSharedNoticeSource(connection, undefined, sessionsOf, []);
+  undef.start();
+  undef.stop();
+  assert.equal(calls, 3, "empty or missing sessionId must never issue notices RPC");
+});
+
+test("shared notice pool isolates distinct sessions and supports StrictMode remount", async () => {
+  const { acquireSharedNoticeSource } = loadFactory();
+  const seenSessions = [];
+  const connection = {
+    rpc: {
+      async call(_path, _method, payload) {
+        seenSessions.push(payload.sessionId);
+        return { ok: true, value: { notices: [{ at: payload.sessionId, outcome: "primary", reasonCode: "ok", turn: 1 }] } };
+      },
+    },
+  };
+  const a1 = acquireSharedNoticeSource(connection, "sess-A", () => undefined, []);
+  const a2 = acquireSharedNoticeSource(connection, "sess-A", () => undefined, []);
+  const b1 = acquireSharedNoticeSource(connection, "sess-B", () => undefined, []);
+  a1.start(); a2.start(); b1.start();
+  await waitForCondition(() => a1.getSnapshot().notices.length === 1 && b1.getSnapshot().notices.length === 1, "both sessions load");
+  assert.deepEqual(seenSessions, ["sess-A", "sess-B"]);
+  assert.equal(a1.getSnapshot().notices[0].at, "sess-A");
+  assert.equal(b1.getSnapshot().notices[0].at, "sess-B");
+
+  // StrictMode double-effect on single-turn session B: stop -> start on same lease.
+  b1.stop();
+  b1.start();
+  await waitForCondition(() => seenSessions.length === 3, "StrictMode remount restarts cleanly");
+  assert.equal(seenSessions[2], "sess-B");
+  a1.stop(); a2.stop(); b1.stop();
+});
