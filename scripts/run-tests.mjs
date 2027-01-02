@@ -34,6 +34,10 @@ const env = { ...process.env };
 if (!env.DSH_AGY_DEBUG) {
 	env.DSH_AGY_DEBUG = '0';
 }
+// Isolate test fixture git repos from hook-exported worktree state.
+for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_NAMESPACE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_PREFIX']) {
+	delete env[key];
+}
 
 const concurrency = Number.parseInt(env.SPIG_TEST_CONCURRENCY ?? '', 10);
 const concurrencyArgs = Number.isInteger(concurrency) && concurrency > 0 && !userArgs.some(arg => arg.startsWith('--test-concurrency'))

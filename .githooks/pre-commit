@@ -1,6 +1,10 @@
 #!/usr/bin/env sh
 set -e
 
+# Linked worktrees export GIT_DIR/GIT_INDEX_FILE into hooks; strip them so
+# fixture repos created by tests never mutate the real repo/worktree.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_NAMESPACE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX
+
 echo "[pre-commit] running npm run check && npm test..."
 npm run check
 npm test
