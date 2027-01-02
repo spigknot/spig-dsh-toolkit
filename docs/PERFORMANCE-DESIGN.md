@@ -145,3 +145,81 @@ Para manter a regra de isolamento e commits focados, as correções de bugs raiz
 
 ### Fase 4 — Validação Antes/Depois
 Reexecutar a suíte da Fase 0 (`Bench 0.1`, `Bench 0.2`, `Bench 0.3`, `Bench 0.4/0.5`) em ambiente isolado com o pacote compilado do worktree e anexar a tabela comparativa Antes × Depois antes de qualquer merge na `main`.
+
+---
+
+## 6. Validação Empírica Final — Fase 4 (Antes × Depois)
+
+Medições executadas sobre o tarball real compilado do branch `feat/performance-component` (`fb36537`, contendo Fases 1, 2 e 3 em commits isolados), instalado offline via `dsh plugin --profile web add --offline` sobre `DSH 0.3.0-rc.5` e Chrome CDP em `DSH_HOME` 100% isolado com as mesmas fixtures sintéticas v4 da Fase 0 (`sess-300`, `sess-300-b`, `sess-500`). Zero erros de console em todos os cenários.
+
+### 6.1 Teclado Virtual Mobile (`Bench 0.3` → `Bench 4.3` — 390×844, CPU 4×, `sess-300`, `performance` desligado)
+
+Medido **out-of-the-box** (apenas otimizações da Fase 2 em `mobile` + Fase 3, sem ligar `performance`):
+
+| Cenário | Métrica | Fase 0 Baseline | **Fase 4 (Medido)** | Ganho |
+|---|---|---:|---:|---:|
+| **5 ciclos (foco programático)** | **Ciclo total (mediana)** | **20.705 ms** | **7.955 ms** | **−61,6%** |
+| | `UpdateLayoutTree` | 12.030 ms | **5.594 ms** | **−53,5%** |
+| | `Paint` | 583 ms | **269 ms** | **−53,8%** |
+| | Long Tasks (>50 ms) | 19.272 ms | **6.119 ms** | **−68,2%** |
+| | rAF p95 / max | 1.700 / 2.017 ms | **700 / 950 ms** | **−58,8% / −52,9%** |
+| | **Forced Reflows / ms** | **28 / 181,5 ms** | **5 / 30,6 ms** | **−82,1% / −83,1%** |
+| **3 ciclos (toque real CDP no Lexical)** | **Ciclo total (mediana)** | **21.194 ms** | **5.482 ms** | **−74,1% (3,9×)** |
+| | `UpdateLayoutTree` | 12.106 ms | **3.663 ms** | **−69,7%** |
+| | `Paint` | — | **178 ms** | — |
+| | Long Tasks (>50 ms) | — | **3.444 ms** | — |
+| | rAF p95 / max | — | **467 / 633 ms** | — |
+| | **Forced Reflows / ms** | **28** | **6 / 24,0 ms** | **−78,6%** |
+| **Cobertura `content-visibility`** | `.flowItem` (125 nós) | `visible: 97, hidden: 28` | **`auto: 97, hidden: 28`** | **100% visíveis virtualizados** |
+
+*(Nota: os 5–6 reflows e ~38–46 callbacks de `MutationObserver` residuais pertencem aos observadores nativos do próprio shell DSH sobre `scrollBody`/`HTML`, não ao código de `mobile`.)*
+
+### 6.2 Abertura e Troca de Sessões Longas (`Bench 0.2` → `Bench 4.2` — CPU 4×)
+
+Comparação direta entre Baseline Fase 0, Fase 4 Default (`performance` desligado) e Fase 4 com **`performance` ativado + `applyPreset('recommended')`** (`<style data-spig-perf='chat-cv'>` e `sidebar-cv` montados automaticamente):
+
+| Cenário (CPU 4×) | Fase 0 Baseline | Fase 4 Default (`perf` OFF) | **Fase 4 Recomendado (`perf` ON)** | Ganho vs Baseline |
+|---|---:|---:|---:|---:|
+| Desktop `D4` — Abertura `sess-300` (`painted` / `Layout`) | 6.651 ms (`1.379 ms`) | 6.681 ms (`1.576 ms`) | **5.599 ms (`582 ms`)** | **−15,8%** (`Layout −57,8%`, reflows `1.192 → 351 ms`) |
+| Desktop `D4` — Abertura `sess-500` (`painted` / `Layout`) | 6.708 ms (`1.416 ms`) | 6.736 ms (`1.388 ms`) | **5.905 ms (`585 ms`)** | **−12,0%** (`Layout −58,7%`, reflows `1.001 → 352 ms`) |
+| Desktop `D4` — Troca `sess-300 → sess-300-b` | 4.282 ms | 4.555 ms (`Layout 1.634 ms`) | **2.999 ms (`Layout 451 ms`)** | **−30,0%** (`Layout −72,4%`, `ULT −68,7%`) |
+| Desktop `D4` — Troca `sess-300-b → sess-300` | 4.746 ms | 3.778 ms (`Layout 814 ms`) | **2.498 ms (`Layout 373 ms`)** | **−47,4%** (`Layout −54,2%`, `ULT −65,7%`) |
+| Mobile `M4` — `Layout` abertura `sess-300` / `sess-500` | 2.377 / 2.327 ms | **808 / 755 ms** | **856 / 633 ms** | **Layout −66% a −73%** (já out-of-the-box) |
+| Mobile `M4` — Abertura `sess-500` (`paintedMs`) | 8.321 ms | 9.223 ms | **6.802 ms** | **−18,3%** |
+| Mobile `M4` — Troca `A → B` / `B → A` (`paintedMs`) | 6.188 / 4.229 ms | **5.633 / 4.010 ms** | **5.786 / 4.064 ms** | **−9,0% / −5,2%** (`auto: 97, hidden: 28`) |
+
+### 6.3 Rede, CSS no Desktop e Tráfego Ocioso (`Bench 0.4` → `Bench 4.4`)
+
+| Métrica | Fase 0 Baseline (`P2`) | **Fase 4 (Medido)** | Ganho |
+|---|---:|---:|---:|
+| CSS `mobile` no Desktop (`1440×900`) | 195.696 B / **328 `:has(`** | **6.680 B / 0 `:has(`** (`mobile-desktop-guard.css`) | **−96,6% bytes, −100% `:has(`** |
+| `@media (max-height / orientation)` no Mobile | Embutido em 195 KB | Isolado em **`mobile-viewport.css` (2.128 B)** | Regra estática de 188 KB preservada |
+| `spig-compaction.notices` na abertura (`sess-300`) | 17 RPCs (17 turnos) | **1 RPC** (Desktop e Mobile, 23 turnos) | **−94% a −96%** |
+| `subscriptions-auth.speed` na abertura | 2 RPCs | **0 RPCs** (Desktop e Mobile) | **−100%** |
+| `idle15` Desktop (15 s ocioso) | 5 RPCs (`speed` ×5) | **0 RPCs** (`total: 0`) | **−100%** |
+| `idle15` Mobile (15 s ocioso) | 5 RPCs (`speed` ×5) | **0 RPCs** (`total: 0`) | **−100%** |
+
+### 6.4 Host E2E via RPC Real (`Bench 4.1` — `spig-dsh-toolkit` + `experimental-inspector-profile`)
+
+Validado de ponta a ponta via navegador autenticado (`admittedBrowserOwner` + `same-origin`) sobre o perfil `web` isolado:
+
+- **Opt-in preservado:** componente `performance` inicia `enabled: false`; zero estilos injetados e zero alterações em `cordis.patch.yml` até ação explícita.
+- **Privacidade do Diagnóstico (`spig-performance.diagnostics`):** zero paths absolutos do Host, zero nomes de usuário, zero IDs de sessão.
+- **Aplicação ao vivo (`spig-performance.applyPreset { preset: 'recommended' }`, sem reiniciar o Host):**
+  - `inspector.captureFetch`: `live: true → false` (volátil imediato).
+  - `inspector.profileStalls`: `live: true → false` (volátil imediato).
+  - `session-query-sqlite.preparedSessionCacheSize`: `live: 5 → 32` (reconciliado ao vivo).
+  - Latência `fetch` browser→host (40 amostras): média **`6,70 → 4,21 ms` (−37,2%)**, pico **`116,3 → 20,3 ms` (−82,5%)**.
+  - Chaves irmãs em `cordis.patch.yml` (`welcomeNoticeVersion`) preservadas intactas.
+- **Reversibilidade completa (`spig-performance.applyPreset { preset: 'defaults' }`):**
+  - `ui` voltou para tudo `false`; `host.live` voltou para `true / true / 5 / 10`; overrides vazios de `experimental-inspector` e `session-query-sqlite` foram removidos de `cordis.patch.yml` mantendo `welcomeNoticeVersion` intacto.
+
+### 6.5 Resumo de Commits Isolados no Branch `feat/performance-component`
+
+Todos validados pelo pre-commit completo (`npm run check` + **2.151 testes** passando, 0 falhas, 0 pulados):
+
+1. `c4f00da` — `fix(hooks): isolate pre-commit test runner from worktree GIT_* env`
+2. `50facf8` — `feat(performance): add opt-in performance component, host tuning and diagnostics`
+3. `3ac926c` — `perf(mobile): media-gate desktop CSS, split viewport @media, fix CV and unify viewport rAF`
+4. `7adc697` — `perf(compaction-selector): share per-session notice source across rendered turns`
+5. `fb36537` — `perf(subscriptions): eliminate idle speed RPCs and throttle multi-account badge polling`
